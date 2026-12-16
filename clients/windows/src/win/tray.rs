@@ -12,16 +12,18 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::Mode;
+use freefall_client_core::runner::MicRead;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_SPACE,
+    EnableWindow, GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey,
+    VK_CONTROL, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -29,7 +31,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-use crate::tray::{self, HOTKEY_LABEL, Log, MODES};
+use super::mic::Mic;
+use crate::tray::{self, Chunker, HOTKEY_LABEL, Log, MODES, TAP_MS};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_WORKER: u32 = WM_APP + 2;
@@ -56,7 +59,17 @@ const WM_SHOW_ASK: u32 = WM_APP + 3;
 /// What the worker thread reports.
 enum Worker {
     Line(String),
+    /// The talk shortcut was only tapped: open the Ask window instead.
+    Tapped,
     Finished(Result<(), String>),
+}
+
+/// What the recording thread tells the voice worker.
+enum MicMsg {
+    /// Held past the tap threshold: a voice request follows.
+    Held,
+    Tapped,
+    Read(MicRead),
 }
 
 #[derive(Clone, Copy)]
@@ -146,7 +159,9 @@ fn run_inner() -> Result<(), String> {
             VK_SPACE.0 as u32,
         );
         log_line(&if hotkey.is_ok() {
-            format!("Press {HOTKEY_LABEL} anywhere, or click the Freefall tray icon, to ask.")
+            format!(
+                "Hold {HOTKEY_LABEL} anywhere and speak; let go when you are done. Tap it, or click the tray icon, to type."
+            )
         } else {
             format!("{HOTKEY_LABEL} is taken by another app. Click the Freefall tray icon to ask.")
         });
@@ -200,7 +215,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             Ok::<HWND, String>(h)
         };
         let tab = WS_TABSTOP.0;
-        let label = format!("What should Freefall do? ({HOTKEY_LABEL} opens this window)");
+        let label = format!("Hold {HOTKEY_LABEL} and speak, or type here (a tap opens this window)");
         child(w!("STATIC"), &label, 0, -1, 12, 10, 520, 18)?;
         let request = child(w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, ID_REQUEST, 12, 30, 430, 24)?;
         let go = child(
@@ -512,6 +527,187 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(), String> {
     Err("the brain did not answer within a minute; open the \"Freefall brain\" window on the taskbar to see why".into())
 }
 
+/// The task is over: Go comes back, Stop goes away, the window stops
+/// floating over other apps.
+fn end_task() {
+    RX.with(|r| *r.borrow_mut() = None);
+    STOP.with(|s| *s.borrow_mut() = None);
+    if let Some(ui) = UI.get() {
+        set_running(&ui, false);
+        // SAFETY: a window this thread owns; no activation, no move.
+        unsafe {
+            let _ = SetWindowPos(
+                ui.window,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// The talk shortcut went down: record while it is held, then run the
+/// request by voice. A tap opens the Ask window instead. The window shows
+/// without taking focus from the app the user is talking about.
+fn talk() {
+    let Some(ui) = UI.get() else { return };
+    show_passive(ui.window);
+    if RX.with(|rx| rx.borrow().is_some()) {
+        log_line("A task is running. Stop it first (Esc twice or the Stop button).");
+        return;
+    }
+    let args = match tray::voice_args(selected_mode(&ui), Some(&text_of(ui.private))) {
+        Ok(a) => a,
+        Err(e) => {
+            log_line(&e);
+            return;
+        }
+    };
+    let (tx, rx) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    RX.with(|r| *r.borrow_mut() = Some(rx));
+    STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
+    set_running(&ui, true);
+    let window = ui.window.0 as isize;
+    std::thread::spawn(move || {
+        let post = |tx: &Sender<Worker>, m: Worker| {
+            let _ = tx.send(m);
+            // SAFETY: posting to a window handle; a stale one just fails.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0));
+            }
+        };
+        let talk_started = Instant::now();
+        let (mic_tx, mic_rx) = channel();
+        std::thread::spawn(move || record(mic_tx));
+        match mic_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(MicMsg::Held) => {}
+            Ok(MicMsg::Tapped) => return post(&tx, Worker::Tapped),
+            Ok(MicMsg::Read(MicRead::Failed(e))) => {
+                return post(&tx, Worker::Finished(Err(format!("microphone: {e}"))));
+            }
+            _ => return post(&tx, Worker::Finished(Err("the microphone did not start".into()))),
+        }
+        post(&tx, Worker::Line(String::new()));
+        post(
+            &tx,
+            Worker::Line(format!("Listening… let go of {HOTKEY_LABEL} when you are done.")),
+        );
+        post(
+            &tx,
+            Worker::Line(crate::disclosure_for(&args, "press Stop in this window")),
+        );
+        post(&tx, Worker::Line(tray::VOICE_DISCLOSURE.into()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            if stop.load(Ordering::SeqCst) {
+                return Err(STOPPED_EARLY.to_string());
+            }
+            // Seconds of audio against seconds held: they match when Windows
+            // really delivers 24 kHz.
+            let mut bytes = 0usize;
+            let mic = || match mic_rx.try_recv() {
+                Ok(MicMsg::Read(MicRead::Chunk(c))) => {
+                    bytes += c.len();
+                    MicRead::Chunk(c)
+                }
+                Ok(MicMsg::Read(MicRead::Released)) => {
+                    post(&tx, Worker::Line(tray::recorded_line(bytes, talk_started.elapsed())));
+                    MicRead::Released
+                }
+                Ok(MicMsg::Read(r)) => r,
+                Ok(_) | Err(TryRecvError::Empty) => MicRead::Waiting,
+                Err(TryRecvError::Disconnected) => MicRead::Failed("the recording stopped".into()),
+            };
+            super::run_voice(&args, stop.clone(), mic, |line| post(&tx, Worker::Line(line)))
+        }))
+        .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
+        post(&tx, Worker::Finished(result));
+    });
+}
+
+/// Ctrl and Space are both still down (the talk shortcut is held).
+fn talk_keys_down() -> bool {
+    // SAFETY: reads the global key state; no side effects.
+    unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }
+}
+
+/// The recording thread: open the microphone at once, decide tap or hold at
+/// [`TAP_MS`], then hand over 40 ms chunks until the keys are let go. Stops
+/// when the voice worker is gone (its session ended).
+fn record(tx: Sender<MicMsg>) {
+    let fail = |tx: &Sender<MicMsg>, e: String| {
+        let _ = tx.send(MicMsg::Read(MicRead::Failed(e)));
+    };
+    if let Err(e) = super::init() {
+        return fail(&tx, e);
+    }
+    let mut mic = match Mic::open() {
+        Ok(m) => m,
+        Err(e) => return fail(&tx, e),
+    };
+    let start = Instant::now();
+    let tap = Duration::from_millis(TAP_MS);
+    let mut chunker = Chunker::default();
+    let mut early = Vec::new();
+    let mut held = false;
+    loop {
+        let pcm = match mic.read() {
+            Ok(p) => p,
+            Err(e) => return fail(&tx, e),
+        };
+        let chunks = chunker.push(&pcm);
+        let down = talk_keys_down();
+        if held {
+            for c in chunks {
+                if tx.send(MicMsg::Read(MicRead::Chunk(c))).is_err() {
+                    return;
+                }
+            }
+        } else {
+            early.extend(chunks);
+            if !down && start.elapsed() < tap {
+                let _ = tx.send(MicMsg::Tapped);
+                return;
+            }
+            if start.elapsed() >= tap {
+                held = true;
+                let _ = tx.send(MicMsg::Held);
+                for c in early.drain(..) {
+                    let _ = tx.send(MicMsg::Read(MicRead::Chunk(c)));
+                }
+            }
+        }
+        if held && !down {
+            if let Some(tail) = chunker.flush() {
+                let _ = tx.send(MicMsg::Read(MicRead::Chunk(tail)));
+            }
+            let _ = tx.send(MicMsg::Read(MicRead::Released));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Show the window over other apps without taking focus from them.
+fn show_passive(window: HWND) {
+    // SAFETY: a window this thread owns.
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
 fn drain_worker() {
     let messages: Vec<Worker> = RX.with(|rx| match rx.borrow().as_ref() {
         Some(rx) => rx.try_iter().collect(),
@@ -520,12 +716,16 @@ fn drain_worker() {
     for m in messages {
         match m {
             Worker::Line(line) => log_line(&line),
+            Worker::Tapped => {
+                end_task();
+                if let Some(ui) = UI.get() {
+                    show(ui.window);
+                }
+            }
             Worker::Finished(result) => {
                 log_line(&tray::outcome_line(&result));
-                RX.with(|r| *r.borrow_mut() = None);
-                STOP.with(|s| *s.borrow_mut() = None);
+                end_task();
                 if let Some(ui) = UI.get() {
-                    set_running(&ui, false);
                     if QUITTING.get() {
                         quit(ui.window);
                     }
@@ -558,7 +758,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
-                show(window);
+                talk();
                 LRESULT(0)
             }
             WM_TRAY => {

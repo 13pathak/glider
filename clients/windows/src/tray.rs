@@ -22,6 +22,14 @@ pub const HOTKEY_LABEL: &str = "Ctrl+Shift+Space";
 /// How long one request may run before the tray gives up on it.
 pub const TASK_SECONDS: u64 = 120;
 
+/// Push to talk: the microphone rate the brain expects (PCM16 mono).
+pub const MIC_RATE: u32 = 24_000;
+/// 40 ms of audio per media frame, as on macOS.
+pub const CHUNK_BYTES: usize = MIC_RATE as usize * 2 * 40 / 1000;
+/// Held shorter than this, the talk shortcut is a tap: it opens the Ask
+/// window and nothing recorded is sent.
+pub const TAP_MS: u64 = 300;
+
 /// The modes the tray offers, in the order of its radio buttons.
 pub const MODES: [(Mode, &str); 3] = [
     (Mode::DryRun, "Dry-run (shows what it would do)"),
@@ -60,6 +68,78 @@ fn mode_flag(mode: Mode) -> &'static str {
         Mode::Background => "background",
         Mode::Guide => "guide",
         Mode::Drive => "drive",
+    }
+}
+
+/// The runner's arguments for a push-to-talk request: the mode and Private
+/// app from the Ask window, no text (the brain transcribes the audio).
+pub fn voice_args(mode: Mode, private: Option<&str>) -> Result<Args, String> {
+    let mut args = vec![
+        "--brain".to_string(),
+        DEFAULT_BRAIN_URL.to_string(),
+        "--mode".to_string(),
+        mode_flag(mode).to_string(),
+        "--seconds".to_string(),
+        TASK_SECONDS.to_string(),
+    ];
+    if let Some(app) = private.map(str::trim).filter(|a| !a.is_empty()) {
+        args.push("--private".into());
+        args.push(app.trim_end_matches(".exe").to_string());
+    }
+    runner::parse_args(&args)
+}
+
+/// Said before a push-to-talk run, after the screen disclosure: where the
+/// voice goes.
+pub const VOICE_DISCLOSURE: &str = "While you hold the talk shortcut, your voice goes to the brain, \
+    which sends it to the speech-to-text service it is set up with (or a speech model on this PC).";
+
+/// Microphone audio in [`CHUNK_BYTES`] pieces; the rest waits for more, or
+/// for [`Chunker::flush`] when the keys are let go.
+#[derive(Debug, Default)]
+pub struct Chunker {
+    pending: Vec<u8>,
+}
+
+impl Chunker {
+    pub fn push(&mut self, pcm: &[u8]) -> Vec<Vec<u8>> {
+        self.pending.extend_from_slice(pcm);
+        let whole = self.pending.len() / CHUNK_BYTES * CHUNK_BYTES;
+        let out = self.pending[..whole].chunks(CHUNK_BYTES).map(<[u8]>::to_vec).collect();
+        self.pending.drain(..whole);
+        out
+    }
+
+    /// What is left, cut to whole samples.
+    pub fn flush(&mut self) -> Option<Vec<u8>> {
+        let mut rest = std::mem::take(&mut self.pending);
+        rest.truncate(rest.len() / 2 * 2);
+        (!rest.is_empty()).then_some(rest)
+    }
+}
+
+/// After the talk keys are let go: how much audio went to the brain, and
+/// for how long the keys were held. The two match when the microphone runs
+/// at [`MIC_RATE`].
+pub fn recorded_line(bytes: usize, held: std::time::Duration) -> String {
+    let seconds = bytes as f64 / (MIC_RATE as f64 * 2.0);
+    format!("Recorded {seconds:.1} s of audio (held {:.1} s).", held.as_secs_f64())
+}
+
+/// A microphone failure in words the user can act on. `code` is the HRESULT.
+pub fn mic_error(code: i32, message: &str) -> String {
+    const E_ACCESSDENIED: i32 = 0x8007_0005_u32 as i32;
+    const E_NOTFOUND: i32 = 0x8007_0490_u32 as i32;
+    const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004_u32 as i32;
+    const AUDCLNT_E_DEVICE_IN_USE: i32 = 0x8889_000A_u32 as i32;
+    match code {
+        E_ACCESSDENIED => "Windows blocked the microphone. Turn on Settings > Privacy & security > Microphone > \
+            \"Let desktop apps access your microphone\", then try again."
+            .into(),
+        E_NOTFOUND => "No microphone found. Plug one in or pick one in Settings > System > Sound > Input.".into(),
+        AUDCLNT_E_DEVICE_INVALIDATED => "The microphone was unplugged or switched off.".into(),
+        AUDCLNT_E_DEVICE_IN_USE => "Another app is using the microphone exclusively. Close it and try again.".into(),
+        _ => format!("microphone error 0x{:08X}: {}", code as u32, message.trim()),
     }
 }
 
@@ -210,6 +290,50 @@ mod tests {
             r#"/d /c start "Freefall brain" /min "C:\Program Files\Freefall\freefall-brain.cmd""#
         );
         assert!(brain_start_args(Path::new(r#"C:\a"&calc&"\b.cmd"#)).is_err());
+    }
+
+    #[test]
+    fn voice_args_carry_mode_and_private_app_but_no_text() {
+        let a = voice_args(Mode::Guide, Some("notepad.exe")).unwrap();
+        assert_eq!(
+            (a.mode, a.text.as_deref(), a.private.as_deref()),
+            (Mode::Guide, None, Some("notepad"))
+        );
+        assert_eq!(a.seconds, TASK_SECONDS);
+        assert!(voice_args(Mode::Drive, None).is_err(), "drive waits for consent");
+    }
+
+    #[test]
+    fn audio_goes_out_in_40_ms_chunks_and_the_tail_on_release() {
+        assert_eq!(CHUNK_BYTES, 1920);
+        let mut c = Chunker::default();
+        assert!(c.push(&[1; 1000]).is_empty());
+        let out = c.push(&[2; 3000]);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|ch| ch.len() == CHUNK_BYTES));
+        assert_eq!(out[0][..1000], [1; 1000]);
+        assert_eq!(c.flush().map(|t| t.len()), Some(4000 - 2 * CHUNK_BYTES));
+        assert_eq!(c.flush(), None);
+        c.push(&[5; 3]);
+        assert_eq!(c.flush(), Some(vec![5, 5]), "whole samples only");
+    }
+
+    #[test]
+    fn the_recorded_line_compares_audio_with_hold_time() {
+        assert_eq!(
+            recorded_line(48_000 * 2, std::time::Duration::from_millis(2_040)),
+            "Recorded 2.0 s of audio (held 2.0 s)."
+        );
+    }
+
+    #[test]
+    fn microphone_errors_say_what_to_do() {
+        assert!(mic_error(0x8007_0005_u32 as i32, "Access is denied.").contains("Let desktop apps access"));
+        assert!(mic_error(0x8007_0490_u32 as i32, "").contains("No microphone"));
+        assert_eq!(
+            mic_error(0x8000_4005_u32 as i32, " boom "),
+            "microphone error 0x80004005: boom"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod ax;
 pub mod capture;
 pub mod input;
 pub mod jpeg;
+pub mod mic;
 pub mod monitor;
 pub mod probe;
 pub mod tray;
@@ -54,9 +55,26 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 }
 
 /// One run with the real backends and the low-level hooks: what
-/// `freefall-windows` and each tray request do. `stop` set from another
+/// `freefall-windows` and each typed tray request do. `stop` set from another
 /// thread is Esc twice from the user (the tray's Stop button).
 pub fn run(a: &Args, stop: Arc<AtomicBool>, output: impl FnMut(String)) -> Result<(), String> {
+    let (backends, hooks) = setup(a, stop)?;
+    runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
+}
+
+/// [`run`] for push to talk: `mic` streams the microphone until the talk
+/// keys are let go (see `runner::run_voice_with_output`).
+pub fn run_voice(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    mic: impl FnMut() -> runner::MicRead,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    let (backends, hooks) = setup(a, stop)?;
+    runner::run_voice_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
+}
+
+fn setup(a: &Args, stop: Arc<AtomicBool>) -> Result<(Backends, RunHooks), String> {
     init()?;
     let target = a.private.as_deref().map(find_target).transpose()?;
     let backends = backends(target, a.mode == Mode::Background)?;
@@ -73,5 +91,5 @@ pub fn run(a: &Args, stop: Arc<AtomicBool>, output: impl FnMut(String)) -> Resul
             events
         }),
     };
-    runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
+    Ok((backends, hooks))
 }
