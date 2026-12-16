@@ -16,7 +16,7 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{Client, ClientConfig, UserMonitor};
+use crate::session::{Client, ClientConfig, Confirmer, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +126,9 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Asks the user about confirmations (the tray's Allow / Cancel). None:
+    /// a client without UI, which denies them.
+    pub confirm: Option<Confirmer>,
 }
 
 impl RunHooks {
@@ -134,6 +137,7 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            confirm: None,
         }
     }
 }
@@ -254,6 +258,9 @@ fn connect(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(ask) = hooks.confirm {
+        c.set_confirmer(ask);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;

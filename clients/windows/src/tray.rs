@@ -30,6 +30,14 @@ pub const CHUNK_BYTES: usize = MIC_RATE as usize * 2 * 40 / 1000;
 /// window and nothing recorded is sent.
 pub const TAP_MS: u64 = 300;
 
+/// The longest a confirmation waits for a click before it answers no, as
+/// on macOS (Settings > Countdown, 1-10 s). The brain's own countdown (60 s)
+/// is only a backstop.
+pub const CONFIRM_MAX_S: u64 = 10;
+/// Allow ignores clicks for this long after the prompt appears, so a click
+/// meant for something else never approves a step the user has not read.
+pub const CONFIRM_ARM_MS: u64 = 700;
+
 /// The modes the tray offers, in the order of its radio buttons.
 pub const MODES: [(Mode, &str); 3] = [
     (Mode::DryRun, "Dry-run (shows what it would do)"),
@@ -143,7 +151,22 @@ pub fn mic_error(code: i32, message: &str) -> String {
     }
 }
 
-/// What the Stop button feeds the session: Esc twice from the user (tag 0,
+/// Seconds the tray's prompt waits: the brain's countdown, at most
+/// [`CONFIRM_MAX_S`], at least 1.
+pub fn confirm_seconds(countdown_s: f64) -> u64 {
+    if !countdown_s.is_finite() {
+        return CONFIRM_MAX_S;
+    }
+    (countdown_s.floor() as i64).clamp(1, CONFIRM_MAX_S as i64) as u64
+}
+
+/// The prompt line: what Freefall wants to do, and when it gives up.
+pub fn confirm_label(summary: &str, seconds_left: u64) -> String {
+    let what: String = summary.trim().chars().take(160).collect();
+    format!("Allow this step? {what}  (no in {seconds_left} s)")
+}
+
+/// What Stop feeds the session: Esc twice from the user (tag 0,
 /// not the agent's own tag), the same stop the keyboard hooks report.
 pub fn stop_events(t: f64) -> Vec<UserEvent> {
     let esc = UserEvent {
@@ -324,6 +347,19 @@ mod tests {
             recorded_line(48_000 * 2, std::time::Duration::from_millis(2_040)),
             "Recorded 2.0 s of audio (held 2.0 s)."
         );
+    }
+
+    #[test]
+    fn confirmations_wait_at_most_ten_seconds_and_say_what_they_allow() {
+        assert_eq!(confirm_seconds(60.0), CONFIRM_MAX_S);
+        assert_eq!(confirm_seconds(3.7), 3);
+        assert_eq!(confirm_seconds(0.0), 1);
+        assert_eq!(confirm_seconds(f64::NAN), CONFIRM_MAX_S);
+        assert_eq!(
+            confirm_label(" press return (send) ", 7),
+            "Allow this step? press return (send)  (no in 7 s)"
+        );
+        assert!(confirm_label(&"x".repeat(500), 1).len() < 200);
     }
 
     #[test]

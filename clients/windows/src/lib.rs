@@ -81,7 +81,8 @@ pub fn main() -> i32 {
 
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
-    win::run(a, Default::default(), output)
+    // A client without UI: confirmations are denied.
+    win::run(a, Default::default(), None, output)
 }
 
 #[cfg(not(windows))]
@@ -89,6 +90,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        confirm: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

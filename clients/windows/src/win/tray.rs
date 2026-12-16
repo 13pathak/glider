@@ -15,8 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::protocol::ConfirmRequest;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::MicRead;
+use freefall_client_core::session::Confirmer;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -45,6 +47,11 @@ const ID_PRIVATE: i32 = 102;
 const ID_LOG: i32 = 103;
 const ID_STOP: i32 = 104;
 const ID_MODE: i32 = 110; // + index into MODES
+const ID_ALLOW: i32 = 120;
+const ID_DENY: i32 = 121;
+const TIMER_CONFIRM: usize = 2;
+// Static control style (CommCtrl's SS_ENDELLIPSIS): "…" for a long summary.
+const SS_ENDELLIPSIS: u32 = 0x4000;
 
 const MENU_ASK: usize = 1;
 const MENU_QUIT: usize = 2;
@@ -61,7 +68,22 @@ enum Worker {
     Line(String),
     /// The talk shortcut was only tapped: open the Ask window instead.
     Tapped,
+    /// The brain asks before a risky step: show Allow / No until `seconds`
+    /// run out, then answer no.
+    Confirm {
+        summary: String,
+        seconds: u64,
+        reply: Sender<bool>,
+    },
     Finished(Result<(), String>),
+}
+
+/// The confirmation on screen: who waits for the answer, and when.
+struct Pending {
+    reply: Sender<bool>,
+    summary: String,
+    shown: Instant,
+    deadline: Instant,
 }
 
 /// What the recording thread tells the voice worker.
@@ -83,6 +105,9 @@ struct Ui {
     go: HWND,
     stop: HWND,
     modes: [HWND; 3],
+    prompt: HWND,
+    allow: HWND,
+    deny: HWND,
 }
 
 thread_local! {
@@ -92,6 +117,7 @@ thread_local! {
     static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
 /// The tray app's entry point; returns the process exit code.
@@ -271,10 +297,18 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0,
             ID_LOG,
             12,
-            166,
+            196,
             520,
-            220,
+            190,
         )?;
+        // The confirmation row, hidden until the brain asks. No tab stops and
+        // not the default button: only a click answers, never a typed key.
+        let prompt = child(w!("STATIC"), "", SS_ENDELLIPSIS, -1, 12, 169, 384, 20)?;
+        let allow = child(w!("BUTTON"), "Allow", 0, ID_ALLOW, 402, 165, 60, 26)?;
+        let deny = child(w!("BUTTON"), "No", 0, ID_DENY, 468, 165, 64, 26)?;
+        for h in [prompt, allow, deny] {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
         let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 394, 120, 26)?;
         let _ = EnableWindow(stop, false);
 
@@ -309,6 +343,9 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             go,
             stop,
             modes,
+            prompt,
+            allow,
+            deny,
         }));
     }
     Ok(())
@@ -488,7 +525,8 @@ fn go() {
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED_EARLY.to_string());
             }
-            super::run(&args, stop.clone(), |line| post(&tx, Worker::Line(line)))
+            let ask = confirmer(tx.clone(), window);
+            super::run(&args, stop.clone(), Some(ask), |line| post(&tx, Worker::Line(line)))
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -496,6 +534,117 @@ fn go() {
 }
 
 const STOPPED_EARLY: &str = "stopped before the session started";
+
+/// The session's confirmer: show the prompt in the window and wait for the
+/// click. No answer in time (or the window gone) is a no.
+fn confirmer(tx: Sender<Worker>, window: isize) -> Confirmer {
+    Box::new(move |r: &ConfirmRequest| {
+        let seconds = tray::confirm_seconds(r.countdown_s);
+        let (reply, answer) = channel();
+        let shown = tx.send(Worker::Confirm {
+            summary: r.summary.clone(),
+            seconds,
+            reply,
+        });
+        if shown.is_err() {
+            return false;
+        }
+        // SAFETY: posting to a window handle; a stale one just fails.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0));
+        }
+        // The window answers no at the deadline; this is the backstop.
+        answer.recv_timeout(Duration::from_secs(seconds + 2)).unwrap_or(false)
+    })
+}
+
+/// Show the confirmation row over other apps, without taking focus.
+fn ask_user(summary: String, seconds: u64, reply: Sender<bool>) {
+    let Some(ui) = UI.get() else {
+        let _ = reply.send(false);
+        return;
+    };
+    answer(None); // a new question replaces an old one, which gets a no
+    let now = Instant::now();
+    PENDING.with(|p| {
+        *p.borrow_mut() = Some(Pending {
+            reply,
+            summary: summary.clone(),
+            shown: now,
+            deadline: now + Duration::from_secs(seconds),
+        })
+    });
+    log_line(&format!("Freefall asks before: {summary}"));
+    update_prompt();
+    show_passive(ui.window);
+    // SAFETY: controls and a timer of a window this thread owns.
+    unsafe {
+        for h in [ui.prompt, ui.allow, ui.deny] {
+            let _ = ShowWindow(h, SW_SHOWNA);
+        }
+        let _ = SetTimer(Some(ui.window), TIMER_CONFIRM, 250, None);
+    }
+}
+
+/// The countdown text; at the deadline, the answer is no.
+fn update_prompt() {
+    let left = PENDING.with(|p| {
+        p.borrow().as_ref().map(|p| {
+            let left = p.deadline.saturating_duration_since(Instant::now());
+            (p.summary.clone(), left)
+        })
+    });
+    let Some((summary, left)) = left else { return };
+    if left.is_zero() {
+        answer(None);
+        log_line(&format!("No answer in time, declined: {summary}"));
+        return;
+    }
+    if let Some(ui) = UI.get() {
+        let text = wide(&tray::confirm_label(&summary, left.as_secs() + 1));
+        // SAFETY: a static control this thread owns; the text is NUL-terminated.
+        unsafe {
+            let _ = SetWindowTextW(ui.prompt, PCWSTR(text.as_ptr()));
+        }
+    }
+}
+
+/// Answer the confirmation on screen (None: drop it with a no, silently)
+/// and hide the row.
+fn answer(yes: Option<bool>) {
+    let Some(p) = PENDING.with(|p| p.borrow_mut().take()) else {
+        return;
+    };
+    let approved = yes == Some(true);
+    let _ = p.reply.send(approved);
+    if let Some(ui) = UI.get() {
+        // SAFETY: controls and a timer of a window this thread owns.
+        unsafe {
+            let _ = KillTimer(Some(ui.window), TIMER_CONFIRM);
+            for h in [ui.prompt, ui.allow, ui.deny] {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+    match yes {
+        Some(true) => log_line(&format!("Allowed: {}", p.summary)),
+        Some(false) => log_line(&format!("Declined: {}", p.summary)),
+        None => {}
+    }
+}
+
+/// Allow counts only once the prompt has been up for a moment, so a click
+/// aimed at something else never approves a step nobody read.
+fn allow_clicked() {
+    let armed = PENDING.with(|p| {
+        p.borrow()
+            .as_ref()
+            .is_some_and(|p| p.shown.elapsed() >= Duration::from_millis(tray::CONFIRM_ARM_MS))
+    });
+    if armed {
+        answer(Some(true));
+    }
+}
 
 /// The brain answers on loopback, or the MSI's freefall-brain.cmd is started
 /// in its own minimized window and given a minute, as freefall.cmd does.
@@ -532,6 +681,7 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(), String> {
 /// The task is over: Go comes back, Stop goes away, the window stops
 /// floating over other apps.
 fn end_task() {
+    answer(None);
     RX.with(|r| *r.borrow_mut() = None);
     STOP.with(|s| *s.borrow_mut() = None);
     if let Some(ui) = UI.get() {
@@ -618,7 +768,10 @@ fn talk() {
                 Ok(_) | Err(TryRecvError::Empty) => MicRead::Waiting,
                 Err(TryRecvError::Disconnected) => MicRead::Failed("the recording stopped".into()),
             };
-            super::run_voice(&args, stop.clone(), mic, |line| post(&tx, Worker::Line(line)))
+            let ask = confirmer(tx.clone(), window);
+            super::run_voice(&args, stop.clone(), Some(ask), mic, |line| {
+                post(&tx, Worker::Line(line))
+            })
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -717,6 +870,11 @@ fn drain_worker() {
     for m in messages {
         match m {
             Worker::Line(line) => log_line(&line),
+            Worker::Confirm {
+                summary,
+                seconds,
+                reply,
+            } => ask_user(summary, seconds, reply),
             Worker::Tapped => {
                 end_task();
                 if let Some(ui) = UI.get() {
@@ -743,7 +901,10 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_COMMAND => {
                 match (wparam.0 & 0xFFFF) as i32 {
                     ID_GO => go(),
+                    ID_ALLOW => allow_clicked(),
+                    ID_DENY => answer(Some(false)),
                     ID_STOP => {
+                        answer(Some(false));
                         stop_task();
                         log_line("Stopping…");
                     }
@@ -772,6 +933,10 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_WORKER => {
                 drain_worker();
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_CONFIRM => {
+                update_prompt();
                 LRESULT(0)
             }
             WM_CLOSE => {

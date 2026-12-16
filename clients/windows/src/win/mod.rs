@@ -17,6 +17,7 @@ use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::session::Confirmer;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -57,8 +58,13 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 /// One run with the real backends and the low-level hooks: what
 /// `freefall-windows` and each typed tray request do. `stop` set from another
 /// thread is Esc twice from the user (the tray's Stop button).
-pub fn run(a: &Args, stop: Arc<AtomicBool>, output: impl FnMut(String)) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop)?;
+pub fn run(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    let (backends, hooks) = setup(a, stop, confirm)?;
     runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
 }
 
@@ -67,14 +73,15 @@ pub fn run(a: &Args, stop: Arc<AtomicBool>, output: impl FnMut(String)) -> Resul
 pub fn run_voice(
     a: &Args,
     stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
     mic: impl FnMut() -> runner::MicRead,
     output: impl FnMut(String),
 ) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop)?;
+    let (backends, hooks) = setup(a, stop, confirm)?;
     runner::run_voice_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
 }
 
-fn setup(a: &Args, stop: Arc<AtomicBool>) -> Result<(Backends, RunHooks), String> {
+fn setup(a: &Args, stop: Arc<AtomicBool>, confirm: Option<Confirmer>) -> Result<(Backends, RunHooks), String> {
     init()?;
     let target = a.private.as_deref().map(find_target).transpose()?;
     let backends = backends(target, a.mode == Mode::Background)?;
@@ -90,6 +97,7 @@ fn setup(a: &Args, stop: Arc<AtomicBool>) -> Result<(Backends, RunHooks), String
             }
             events
         }),
+        confirm,
     };
     Ok((backends, hooks))
 }

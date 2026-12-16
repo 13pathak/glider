@@ -983,3 +983,42 @@ fn private_frames_carry_the_targets_focus_for_the_safety_gate() {
         .1;
     assert_eq!(state["ax_focus"]["after_cmd"], json!("c_000000000001"));
 }
+
+#[test]
+fn a_confirmer_answers_for_the_user_and_never_after_escape_twice() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (mut c, mut brain, _h) = session(Mode::Background, true);
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    // The user says yes to the first question and no to the second.
+    let mut answers = vec![true, false].into_iter();
+    c.set_confirmer(Box::new(move |r: &ConfirmRequest| {
+        seen.borrow_mut().push(r.summary.clone());
+        answers.next().unwrap_or(true)
+    }));
+    let ask = |brain: &mut Brain, c: &mut Client<MemTransport>, id: &str| {
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": id, "cmd_id": null, "summary": format!("press return ({id})"), "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        brain.expect("confirm.reply")["approved"].clone()
+    };
+    assert_eq!(ask(&mut brain, &mut c, "k1"), json!(true));
+    assert_eq!(ask(&mut brain, &mut c, "k2"), json!(false));
+
+    // Esc twice: every later confirmation is a no, and the user is not asked.
+    let esc = UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t: 1.0,
+    };
+    let mut once = Some(vec![esc, esc]);
+    c.set_user_monitor(Box::new(move || once.take().unwrap_or_default()));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    while !brain.idle() {} // the stop's own events
+    assert_eq!(ask(&mut brain, &mut c, "k3"), json!(false));
+    assert_eq!(*asked.borrow(), vec!["press return (k1)", "press return (k2)"]);
+}

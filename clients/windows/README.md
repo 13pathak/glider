@@ -52,9 +52,16 @@ it never appears in a frame sent to the brain. If no brain answers and a
 `freefall-brain.cmd` sits next to the app (or one folder up, as in the MSI's
 install folder), the tray starts it in its own minimized window, as
 `freefall.cmd` does; otherwise start one with `freefall serve`. The MSI does
-not ship `freefall-tray` yet. A client without UI denies every confirmation,
-and so does the tray for now: in Background mode, sends, deletes, payments and
-password entry are refused rather than asked. Drive mode is not offered until the consent
+not ship `freefall-tray` yet.
+
+**Confirmations.** When the safety gate asks before a step (sending,
+deleting, paying, a password, or typing a space when it cannot tell what has
+focus), the Ask window shows it over other apps, without taking focus:
+"Allow this step? ..." with Allow and No and a countdown. No answer in 10 s
+is a no, as on macOS. Allow ignores clicks in its first 0.7 s and has no
+keyboard shortcut, so a stray click or typed-ahead key never approves a step;
+Stop answers no. `freefall-windows` (no UI) still denies every confirmation.
+The brain asks only for steps that act: Dry-run never asks. Drive mode is not offered until the consent
 flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
 side in `src/win/tray.rs` and `src/win/mic.rs`; the voice session is
 `runner::run_voice_with_output` in the core, tested against the real brain.
