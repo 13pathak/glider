@@ -326,7 +326,8 @@ fn wait_for_task<T: Transport>(
 }
 
 /// [`wait_for_task`]; with `voice`, the first task's title (what the brain
-/// heard) goes to `output`, and a brain `error` before any task ends the run.
+/// heard) goes to `output`, and a brain `error` before any task ends the run,
+/// as does `Paused` (a spoken "stop", which starts no task).
 fn wait_for_task_with<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
@@ -351,6 +352,11 @@ fn wait_for_task_with<T: Transport>(
         }
         match event {
             Some(BrainEvent::Error(e)) if voice && !task_seen => return Err(e.message),
+            // A spoken "stop": the brain stops whatever ran and starts nothing.
+            Some(BrainEvent::Label(l)) if voice && !task_seen && l.label == "Paused" => {
+                output("heard: stop".into());
+                return Ok(());
+            }
             Some(BrainEvent::TaskUpdated(t)) => {
                 if voice && !task_seen {
                     output(format!("heard: {}", t.title));
@@ -531,6 +537,8 @@ mod tests {
         );
         let none = json!({"code": "audio", "message": "No speech heard"});
         assert_eq!(run(ev::ERROR, none), (Err("No speech heard".into()), vec![]));
+        let stop = json!({"label": "Paused"});
+        assert_eq!(run(ev::LABEL_UPDATED, stop), (Ok(()), vec!["heard: stop".to_string()]));
     }
 
     #[test]

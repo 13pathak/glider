@@ -69,6 +69,8 @@ enum MicMsg {
     /// Held past the tap threshold: a voice request follows.
     Held,
     Tapped,
+    /// A line for the log (seconds recorded against seconds held).
+    Note(String),
     Read(MicRead),
 }
 
@@ -580,14 +582,15 @@ fn talk() {
                 let _ = PostMessageW(Some(HWND(window as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0));
             }
         };
-        let talk_started = Instant::now();
         let (mic_tx, mic_rx) = channel();
         std::thread::spawn(move || record(mic_tx));
         match mic_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(MicMsg::Held) => {}
             Ok(MicMsg::Tapped) => return post(&tx, Worker::Tapped),
+            // No microphone: the shortcut still opens the window for typing.
             Ok(MicMsg::Read(MicRead::Failed(e))) => {
-                return post(&tx, Worker::Finished(Err(format!("microphone: {e}"))));
+                post(&tx, Worker::Line(format!("Voice is off: {e}")));
+                return post(&tx, Worker::Tapped);
             }
             _ => return post(&tx, Worker::Finished(Err("the microphone did not start".into()))),
         }
@@ -606,19 +609,12 @@ fn talk() {
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED_EARLY.to_string());
             }
-            // Seconds of audio against seconds held: they match when Windows
-            // really delivers 24 kHz.
-            let mut bytes = 0usize;
             let mic = || match mic_rx.try_recv() {
-                Ok(MicMsg::Read(MicRead::Chunk(c))) => {
-                    bytes += c.len();
-                    MicRead::Chunk(c)
-                }
-                Ok(MicMsg::Read(MicRead::Released)) => {
-                    post(&tx, Worker::Line(tray::recorded_line(bytes, talk_started.elapsed())));
-                    MicRead::Released
-                }
                 Ok(MicMsg::Read(r)) => r,
+                Ok(MicMsg::Note(line)) => {
+                    post(&tx, Worker::Line(line));
+                    MicRead::Waiting
+                }
                 Ok(_) | Err(TryRecvError::Empty) => MicRead::Waiting,
                 Err(TryRecvError::Disconnected) => MicRead::Failed("the recording stopped".into()),
             };
@@ -654,11 +650,13 @@ fn record(tx: Sender<MicMsg>) {
     let mut chunker = Chunker::default();
     let mut early = Vec::new();
     let mut held = false;
+    let mut bytes = 0usize;
     loop {
         let pcm = match mic.read() {
             Ok(p) => p,
             Err(e) => return fail(&tx, e),
         };
+        bytes += pcm.len();
         let chunks = chunker.push(&pcm);
         let down = talk_keys_down();
         if held {
@@ -682,6 +680,9 @@ fn record(tx: Sender<MicMsg>) {
             }
         }
         if held && !down {
+            // Both measured here, at release: they match when Windows really
+            // delivers 24 kHz.
+            let _ = tx.send(MicMsg::Note(tray::recorded_line(bytes, start.elapsed())));
             if let Some(tail) = chunker.flush() {
                 let _ = tx.send(MicMsg::Read(MicRead::Chunk(tail)));
             }
