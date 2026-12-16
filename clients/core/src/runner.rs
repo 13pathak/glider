@@ -280,6 +280,12 @@ fn finish<T: Transport>(
     for s in &c.said {
         output(format!("say: {s}"));
     }
+    // Local notes: brain errors, confirmations this client answered (a
+    // client without UI denies them), frames not sent. Otherwise a task the
+    // gate stopped ends with no reason shown.
+    for note in &c.log {
+        output(format!("note: {note}"));
+    }
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
     }

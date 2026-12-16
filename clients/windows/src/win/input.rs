@@ -19,9 +19,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    EnumChildWindows, GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
+use windows::core::BOOL;
 
 use super::{monitor, probe};
 use crate::background::{self, Msg};
@@ -68,12 +70,42 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
         } else {
             [0; 3]
         };
+        // No focus and no caret (the app is in the background): its only
+        // text box, before the active or top-level window, which drop
+        // typed characters in apps like Windows 11 Notepad.
+        let candidates = match candidates {
+            [0, 0, active] => [winlist::only_text_box(&text_children(top)).unwrap_or(0), 0, active],
+            c => c,
+        };
         let h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
         if !owned_by(h, target) {
             return Err("off_target_window".into());
         }
         Ok(h)
     }
+}
+
+/// The visible child windows of `top` with their class names.
+fn text_children(top: HWND) -> Vec<(isize, String)> {
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        // SAFETY: `out` is the Vec passed below, alive for the whole enumeration.
+        let out = unsafe { &mut *(out.0 as *mut Vec<(isize, String)>) };
+        // SAFETY: plain queries on a child window.
+        unsafe {
+            if IsWindowVisible(h).as_bool() {
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(h, &mut name).max(0) as usize;
+                out.push((h.0 as isize, String::from_utf16_lossy(&name[..n])));
+            }
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<(isize, String)> = Vec::new();
+    // SAFETY: the callback only writes to `out`, which outlives the call.
+    unsafe {
+        let _ = EnumChildWindows(Some(top), Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
 }
 
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
