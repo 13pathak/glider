@@ -14,6 +14,7 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
@@ -42,6 +43,14 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 }
 
 /// The window is the bound instance's (same pid, same start time).
+/// A window of this process (the tray's Ask window): Drive never clicks or
+/// types into Freefall itself. The planner cannot see it (it is excluded
+/// from capture), so a click planned "under" it would land on its buttons.
+fn ours(h: HWND) -> bool {
+    // SAFETY: a plain read.
+    !h.0.is_null() && probe::pid_of(h) == unsafe { GetCurrentProcessId() }
+}
+
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
@@ -246,6 +255,25 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        {
+            let mut cursor = POINT::default();
+            // SAFETY: plain reads; results are checked before use.
+            let (cursor, front) = unsafe {
+                let _ = GetCursorPos(&mut cursor);
+                (cursor, GetForegroundWindow())
+            };
+            // SAFETY: a plain query.
+            let not_ours = |x: f64, y: f64| {
+                !ours(unsafe {
+                    WindowFromPoint(POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    })
+                })
+            };
+            keys::require_on_target(events, (cursor.x as f64, cursor.y as f64), &not_ours, !ours(front))
+                .map_err(|_| "off_target_window: that is Freefall's own window".to_string())?;
+        }
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
@@ -284,7 +312,10 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let on_target = |w: isize| {
+            let h = HWND(w as *mut _);
+            !ours(h) && target.is_none_or(|t| owned_by(h, t))
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         keys::drive(
             events,

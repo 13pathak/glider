@@ -54,6 +54,18 @@ install folder), the tray starts it in its own minimized window, as
 `freefall.cmd` does; otherwise start one with `freefall serve`. The MSI does
 not ship `freefall-tray` yet.
 
+**Drive (preview).** The fourth mode moves your real mouse and types with
+your keyboard. The first time you pick it in a run, Freefall asks "Let
+Freefall drive?"; No puts the mode back to Dry-run, and the answer is never
+saved. While a Drive task runs, the Ask window hides (open it from the tray
+icon); moving the mouse or typing yourself takes over, and Esc twice stops
+everything and lets go of any key Freefall holds. Drive never clicks or types
+into Freefall's own window, and with a Private app it stays inside that app.
+The brain must allow it too: start it with a config file that has
+`drive_allowed = true` (`freefall serve --config drive.toml`). That lets any
+local client that asks get Drive from that brain, so use it only while you
+want Drive. `freefall-windows` (the command line) still refuses Drive.
+
 **Confirmations.** When the safety gate asks before a step (sending,
 deleting, paying, a password, or typing a space when it cannot tell what has
 focus), the Ask window shows it over other apps, without taking focus:

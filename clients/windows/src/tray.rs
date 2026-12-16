@@ -6,8 +6,9 @@
 //! same runner and backends as `freefall-windows`, on a worker thread, and
 //! its lines go to the window's log. The Win32 side is `win::tray`.
 //!
-//! Drive mode is not offered: the core refuses it until the consent flow
-//! exists (`clients/core/src/runner.rs`, TODO(drive)).
+//! Drive mode moves the real mouse and keyboard. The tray offers it only
+//! after the user says yes in its consent dialog (once per run, never saved);
+//! the command-line client still refuses it.
 
 use std::path::{Path, PathBuf};
 
@@ -39,16 +40,26 @@ pub const CONFIRM_MAX_S: u64 = 10;
 pub const CONFIRM_ARM_MS: u64 = 700;
 
 /// The modes the tray offers, in the order of its radio buttons.
-pub const MODES: [(Mode, &str); 3] = [
+pub const MODES: [(Mode, &str); 4] = [
     (Mode::DryRun, "Dry-run (shows what it would do)"),
     (Mode::Background, "Background (acts inside the app, pointer stays put)"),
     (Mode::Guide, "Guide (explains and points, never acts)"),
+    (Mode::Drive, "Drive (moves your mouse and types; asks you first)"),
 ];
+
+/// The consent dialog shown the first time Drive is picked in a run.
+pub const DRIVE_CONSENT_TITLE: &str = "Let Freefall drive?";
+pub const DRIVE_CONSENT_TEXT: &str = "In Drive mode Freefall moves your real mouse and types with your keyboard, \
+    in whatever app it plans to use (in the Private app only, if you name one).\n\n\
+    Moving the mouse or typing yourself takes over; Esc twice stops everything. \
+    Risky steps still ask you first.\n\n\
+    Allow Drive until Freefall quits?";
 
 /// The runner's arguments for one request typed in the Ask window. Goes
 /// through the runner's own parser, so the tray can never ask for something
-/// the command line would refuse (drive mode, a blank request).
-pub fn request_args(text: &str, mode: Mode, private: Option<&str>) -> Result<Args, String> {
+/// the command line would refuse (a blank request). Drive is the one
+/// exception, and only with the user's consent from the dialog.
+pub fn request_args(text: &str, mode: Mode, private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Type a request first.".into());
@@ -59,7 +70,7 @@ pub fn request_args(text: &str, mode: Mode, private: Option<&str>) -> Result<Arg
         "--text".to_string(),
         text.to_string(),
         "--mode".to_string(),
-        mode_flag(mode).to_string(),
+        mode_flag(parsed_mode(mode)).to_string(),
         "--seconds".to_string(),
         TASK_SECONDS.to_string(),
     ];
@@ -67,7 +78,24 @@ pub fn request_args(text: &str, mode: Mode, private: Option<&str>) -> Result<Arg
         args.push("--private".into());
         args.push(app.trim_end_matches(".exe").to_string());
     }
-    runner::parse_args(&args)
+    with_drive(runner::parse_args(&args)?, mode, drive_consent)
+}
+
+/// The command-line parser refuses Drive; the tray parses as Dry-run and
+/// switches to Drive afterwards, only with consent.
+fn parsed_mode(mode: Mode) -> Mode {
+    if mode == Mode::Drive { Mode::DryRun } else { mode }
+}
+
+fn with_drive(mut a: Args, mode: Mode, consent: bool) -> Result<Args, String> {
+    if mode == Mode::Drive {
+        if !consent {
+            return Err("Drive needs your OK first: pick Drive again and answer Yes.".into());
+        }
+        a.mode = Mode::Drive;
+        a.drive_consent = true;
+    }
+    Ok(a)
 }
 
 fn mode_flag(mode: Mode) -> &'static str {
@@ -81,12 +109,12 @@ fn mode_flag(mode: Mode) -> &'static str {
 
 /// The runner's arguments for a push-to-talk request: the mode and Private
 /// app from the Ask window, no text (the brain transcribes the audio).
-pub fn voice_args(mode: Mode, private: Option<&str>) -> Result<Args, String> {
+pub fn voice_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
     let mut args = vec![
         "--brain".to_string(),
         DEFAULT_BRAIN_URL.to_string(),
         "--mode".to_string(),
-        mode_flag(mode).to_string(),
+        mode_flag(parsed_mode(mode)).to_string(),
         "--seconds".to_string(),
         TASK_SECONDS.to_string(),
     ];
@@ -94,7 +122,7 @@ pub fn voice_args(mode: Mode, private: Option<&str>) -> Result<Args, String> {
         args.push("--private".into());
         args.push(app.trim_end_matches(".exe").to_string());
     }
-    runner::parse_args(&args)
+    with_drive(runner::parse_args(&args)?, mode, drive_consent)
 }
 
 /// Said before a push-to-talk run, after the screen disclosure: where the
@@ -254,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_request_becomes_the_runners_arguments() {
-        let a = request_args("  open notepad ", Mode::Background, None).unwrap();
+        let a = request_args("  open notepad ", Mode::Background, None, false).unwrap();
         assert_eq!(a.text.as_deref(), Some("open notepad"));
         assert_eq!(a.mode, Mode::Background);
         assert_eq!(a.brain, DEFAULT_BRAIN_URL);
@@ -265,20 +293,29 @@ mod tests {
 
     #[test]
     fn private_mode_takes_the_executable_name() {
-        let a = request_args("hi", Mode::DryRun, Some(" notepad.exe ")).unwrap();
+        let a = request_args("hi", Mode::DryRun, Some(" notepad.exe "), false).unwrap();
         assert_eq!(a.private.as_deref(), Some("notepad"));
-        let blank = request_args("hi", Mode::DryRun, Some("  ")).unwrap();
+        let blank = request_args("hi", Mode::DryRun, Some("  "), false).unwrap();
         assert_eq!(blank.private, None);
     }
 
     #[test]
-    fn blank_requests_and_drive_are_refused() {
-        assert!(request_args("   ", Mode::DryRun, None).is_err());
+    fn blank_requests_are_refused_and_drive_needs_consent() {
+        assert!(request_args("   ", Mode::DryRun, None, true).is_err());
         assert!(
-            request_args("go", Mode::Drive, None).is_err(),
+            request_args("go", Mode::Drive, None, false).is_err(),
             "drive waits for consent"
         );
-        assert!(MODES.iter().all(|(m, _)| *m != Mode::Drive));
+        let a = request_args("go", Mode::Drive, Some("notepad"), true).unwrap();
+        assert_eq!(
+            (a.mode, a.drive_consent, a.private.as_deref()),
+            (Mode::Drive, true, Some("notepad"))
+        );
+        // Consent means nothing outside Drive.
+        let b = request_args("go", Mode::Background, None, true).unwrap();
+        assert_eq!((b.mode, b.drive_consent), (Mode::Background, false));
+        // The command line still never drives.
+        assert!(runner::parse_args(&["--mode".into(), "drive".into()]).is_err());
     }
 
     #[test]
@@ -317,13 +354,14 @@ mod tests {
 
     #[test]
     fn voice_args_carry_mode_and_private_app_but_no_text() {
-        let a = voice_args(Mode::Guide, Some("notepad.exe")).unwrap();
+        let a = voice_args(Mode::Guide, Some("notepad.exe"), false).unwrap();
         assert_eq!(
             (a.mode, a.text.as_deref(), a.private.as_deref()),
             (Mode::Guide, None, Some("notepad"))
         );
         assert_eq!(a.seconds, TASK_SECONDS);
-        assert!(voice_args(Mode::Drive, None).is_err(), "drive waits for consent");
+        assert!(voice_args(Mode::Drive, None, false).is_err(), "drive waits for consent");
+        assert_eq!(voice_args(Mode::Drive, None, true).unwrap().mode, Mode::Drive);
     }
 
     #[test]

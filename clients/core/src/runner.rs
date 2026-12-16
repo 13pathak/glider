@@ -27,6 +27,9 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// The user agreed to Drive in the app's own consent dialog (the tray).
+    /// No command-line flag sets it: the headless client never drives.
+    pub drive_consent: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +40,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -52,9 +56,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
+    // The command line never drives: only an app with a consent dialog sets
+    // Args::drive_consent (the Windows tray does). TODO(drive): the drive
+    // fixes from the #55 review have not all run on a real Windows desktop: held keys left out of the modifier guard and released on Esc
     // twice, takeover, a cut-short SendInput and exit (plan::Held,
     // Input::release_all, Client's Drop); takeover firing while a batch runs
     // (Client::poll_user before every command); drive points and keys
@@ -237,6 +241,10 @@ fn connect(
 ) -> Result<Client<WsTransport>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs the user's consent in the app".into());
+    }
+    cfg.drive_consent = a.mode == Mode::Drive && a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -563,6 +571,12 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        // Drive set without consent (not through the parser) is refused
+        // before anything connects.
+        let mut a = parse_args(&s(&["--brain", "ws://127.0.0.1:9/v1/session", "--text", "go"])).unwrap();
+        a.mode = Mode::Drive;
+        let err = run_with("t/0", &a, crate::fakes::backends(None).0, RunHooks::fake()).unwrap_err();
+        assert!(err.contains("consent"), "{err}");
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(

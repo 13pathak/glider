@@ -68,6 +68,9 @@ enum Worker {
     Line(String),
     /// The talk shortcut was only tapped: open the Ask window instead.
     Tapped,
+    /// The talk shortcut was let go in Drive: hide the window before the
+    /// agent starts moving the mouse.
+    Released,
     /// The brain asks before a risky step: show Allow / No until `seconds`
     /// run out, then answer no.
     Confirm {
@@ -104,7 +107,7 @@ struct Ui {
     log: HWND,
     go: HWND,
     stop: HWND,
-    modes: [HWND; 3],
+    modes: [HWND; MODES.len()],
     prompt: HWND,
     allow: HWND,
     deny: HWND,
@@ -118,6 +121,10 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static QUITTING: Cell<bool> = const { Cell::new(false) };
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
+    /// The user said yes to Drive in this run (never saved).
+    static DRIVE_OK: Cell<bool> = const { Cell::new(false) };
+    /// The running task drives: the window stays out of the way.
+    static DRIVING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The tray app's entry point; returns the process exit code.
@@ -256,7 +263,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             80,
             24,
         )?;
-        let mut modes = [HWND::default(); 3];
+        let mut modes = [HWND::default(); MODES.len()];
         for (i, (_, name)) in MODES.iter().enumerate() {
             let group = if i == 0 { WS_GROUP.0 | tab } else { 0 };
             modes[i] = child(
@@ -277,7 +284,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             0,
             -1,
             12,
-            136,
+            158,
             330,
             18,
         )?;
@@ -287,7 +294,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             tab | WS_GROUP.0 | ES_AUTOHSCROLL as u32,
             ID_PRIVATE,
             342,
-            132,
+            154,
             190,
             24,
         )?;
@@ -297,27 +304,27 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0,
             ID_LOG,
             12,
-            196,
+            218,
             520,
             190,
         )?;
         // The confirmation row, hidden until the brain asks. No tab stops and
         // not the default button: only a click answers, never a typed key.
-        let prompt = child(w!("STATIC"), "", SS_ENDELLIPSIS, -1, 12, 169, 384, 20)?;
-        let allow = child(w!("BUTTON"), "Allow", 0, ID_ALLOW, 402, 165, 60, 26)?;
-        let deny = child(w!("BUTTON"), "No", 0, ID_DENY, 468, 165, 64, 26)?;
+        let prompt = child(w!("STATIC"), "", SS_ENDELLIPSIS, -1, 12, 191, 384, 20)?;
+        let allow = child(w!("BUTTON"), "Allow", 0, ID_ALLOW, 402, 187, 60, 26)?;
+        let deny = child(w!("BUTTON"), "No", 0, ID_DENY, 468, 187, 64, 26)?;
         for h in [prompt, allow, deny] {
             let _ = ShowWindow(h, SW_HIDE);
         }
-        let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 394, 120, 26)?;
+        let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 416, 120, 26)?;
         let _ = EnableWindow(stop, false);
 
-        // The outer size for a 544 x 430 client area at this DPI.
+        // The outer size for a 544 x 452 client area at this DPI.
         let mut rect = windows::Win32::Foundation::RECT {
             left: 0,
             top: 0,
             right: s(544),
-            bottom: s(430),
+            bottom: s(452),
         };
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
@@ -494,7 +501,7 @@ fn go() {
         return;
     }
     let private = text_of(ui.private);
-    let args = match tray::request_args(&text_of(ui.request), selected_mode(&ui), Some(&private)) {
+    let args = match tray::request_args(&text_of(ui.request), selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
         Ok(a) => a,
         Err(e) => {
             log_line(&e);
@@ -509,6 +516,7 @@ fn go() {
     RX.with(|r| *r.borrow_mut() = Some(rx));
     STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
     set_running(&ui, true);
+    start_driving(args.mode, ui.window);
     let window = ui.window.0 as isize;
     std::thread::spawn(move || {
         let post = |tx: &Sender<Worker>, m: Worker| {
@@ -534,6 +542,52 @@ fn go() {
 }
 
 const STOPPED_EARLY: &str = "stopped before the session started";
+
+/// A Drive task starts: the window gets out of the way, so the agent's
+/// clicks and keys go to the apps it can see. Its log is still there from
+/// the tray icon; Esc twice stops everything.
+fn start_driving(mode: Mode, window: HWND) {
+    DRIVING.set(mode == Mode::Drive);
+    if mode == Mode::Drive {
+        log_line("Driving: this window hides until the task ends. Esc twice stops everything.");
+        // SAFETY: a window this thread owns.
+        unsafe {
+            let _ = ShowWindow(window, SW_HIDE);
+        }
+    }
+}
+
+/// The Drive radio: the first time in a run, the user says yes or no in a
+/// dialog. No puts the mode back to Dry-run.
+fn drive_picked(ui: &Ui) {
+    if DRIVE_OK.get() {
+        return;
+    }
+    let text = wide(tray::DRIVE_CONSENT_TEXT);
+    let title = wide(tray::DRIVE_CONSENT_TITLE);
+    // SAFETY: a modal dialog owned by this thread's window; NUL-terminated text.
+    let yes = unsafe {
+        MessageBoxW(
+            Some(ui.window),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    } == IDYES;
+    DRIVE_OK.set(yes);
+    if yes {
+        log_line("Drive allowed until Freefall quits.");
+    } else {
+        // SAFETY: radio buttons this thread owns.
+        unsafe {
+            for (i, h) in ui.modes.iter().enumerate() {
+                let state = if i == 0 { BST_CHECKED } else { 0 };
+                SendMessageW(*h, BM_SETCHECK, Some(WPARAM(state)), None);
+            }
+        }
+        log_line("Drive not allowed; back to Dry-run.");
+    }
+}
 
 /// The session's confirmer: show the prompt in the window and wait for the
 /// click. No answer in time (or the window gone) is a no.
@@ -626,6 +680,14 @@ fn answer(yes: Option<bool>) {
             }
         }
     }
+    if DRIVING.get() {
+        if let Some(ui) = UI.get() {
+            // SAFETY: a window this thread owns.
+            unsafe {
+                let _ = ShowWindow(ui.window, SW_HIDE);
+            }
+        }
+    }
     match yes {
         Some(true) => log_line(&format!("Allowed: {}", p.summary)),
         Some(false) => log_line(&format!("Declined: {}", p.summary)),
@@ -682,6 +744,7 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(), String> {
 /// floating over other apps.
 fn end_task() {
     answer(None);
+    DRIVING.set(false);
     RX.with(|r| *r.borrow_mut() = None);
     STOP.with(|s| *s.borrow_mut() = None);
     if let Some(ui) = UI.get() {
@@ -711,7 +774,7 @@ fn talk() {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let args = match tray::voice_args(selected_mode(&ui), Some(&text_of(ui.private))) {
+    let args = match tray::voice_args(selected_mode(&ui), Some(&text_of(ui.private)), DRIVE_OK.get()) {
         Ok(a) => a,
         Err(e) => {
             log_line(&e);
@@ -723,6 +786,8 @@ fn talk() {
     RX.with(|r| *r.borrow_mut() = Some(rx));
     STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
     set_running(&ui, true);
+    // The window stays up while you talk; it hides when you let go.
+    DRIVING.set(args.mode == Mode::Drive);
     let window = ui.window.0 as isize;
     std::thread::spawn(move || {
         let post = |tx: &Sender<Worker>, m: Worker| {
@@ -760,6 +825,10 @@ fn talk() {
                 return Err(STOPPED_EARLY.to_string());
             }
             let mic = || match mic_rx.try_recv() {
+                Ok(MicMsg::Read(MicRead::Released)) => {
+                    post(&tx, Worker::Released);
+                    MicRead::Released
+                }
                 Ok(MicMsg::Read(r)) => r,
                 Ok(MicMsg::Note(line)) => {
                     post(&tx, Worker::Line(line));
@@ -875,6 +944,16 @@ fn drain_worker() {
                 seconds,
                 reply,
             } => ask_user(summary, seconds, reply),
+            Worker::Released => {
+                if DRIVING.get() {
+                    if let Some(ui) = UI.get() {
+                        // SAFETY: a window this thread owns.
+                        unsafe {
+                            let _ = ShowWindow(ui.window, SW_HIDE);
+                        }
+                    }
+                }
+            }
             Worker::Tapped => {
                 end_task();
                 if let Some(ui) = UI.get() {
@@ -902,6 +981,11 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 match (wparam.0 & 0xFFFF) as i32 {
                     ID_GO => go(),
                     ID_ALLOW => allow_clicked(),
+                    id if id == ID_MODE + 3 && ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
+                        if let Some(ui) = UI.get() {
+                            drive_picked(&ui);
+                        }
+                    }
                     ID_DENY => answer(Some(false)),
                     ID_STOP => {
                         answer(Some(false));
