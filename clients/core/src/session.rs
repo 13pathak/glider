@@ -62,6 +62,9 @@ pub struct Client<T: Transport> {
     seq: u32,
     /// Push-to-talk chunks have their own sequence; frame seqs stay strict.
     audio_seq: u32,
+    /// The last `client.state` named a focus (so a later one without it
+    /// must be sent, or the brain would keep trusting the old one).
+    focus_reported: bool,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -98,6 +101,7 @@ impl<T: Transport> Client<T> {
             session: None,
             seq: 0,
             audio_seq: 0,
+            focus_reported: false,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -263,8 +267,35 @@ impl<T: Transport> Client<T> {
         }
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
+            self.report_focus(target)?;
         }
         Ok(true)
+    }
+
+    /// `client.state` with the target's focus, after each frame: the gate
+    /// reads it to know what a typed space or line break would press.
+    /// `after_cmd` is the last command finished before the read, so the brain
+    /// drops a report that a later focus-moving line may have made stale.
+    fn report_focus(&mut self, target: TargetBinding) -> Result<(), String> {
+        let after_cmd = self.results.last().map(|r| r.cmd_id.clone());
+        // A failed read names nothing; the gate then asks, as before.
+        let ax_focus = self.b.ax.focus(target).ok().flatten().map(|mut f| {
+            f.after_cmd = after_cmd;
+            f
+        });
+        // Backends that cannot name focus (Linux, the fakes) send nothing new.
+        if ax_focus.is_none() && !self.focus_reported {
+            return Ok(());
+        }
+        self.focus_reported = ax_focus.is_some();
+        let state = ClientState {
+            held: self.b.input.held(),
+            frontmost_app: privacy::frontmost_for_wire(self.b.input.frontmost(), &self.cfg.scope),
+            pointer: self.b.input.pointer().unwrap_or(Point { x: 0.0, y: 0.0 }),
+            drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus,
+        };
+        self.send(ev::CLIENT_STATE, &state)
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
@@ -675,6 +706,7 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
         };
         self.send(ev::CLIENT_STATE, &state)
     }

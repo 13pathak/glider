@@ -899,3 +899,87 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+/// An accessibility backend that names a focus (as UI Automation does on
+/// Windows) and has no elements.
+struct FocusAx(Option<brain::AxFocus>);
+
+impl freefall_client_core::backend::Accessibility for FocusAx {
+    fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        Ok(Vec::new())
+    }
+    fn act(&mut self, _: TargetBinding, _: &AxElement, _: &AxAction) -> Result<&'static str, String> {
+        Err("not in this test".into())
+    }
+    fn focus(&mut self, _: TargetBinding) -> Result<Option<brain::AxFocus>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Every event the client sends until it goes quiet.
+fn drain(brain: &mut Brain) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    while let Some(m) = brain.0.recv(Duration::from_millis(20)).unwrap() {
+        if let Incoming::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            out.push((v["type"].as_str().unwrap().to_string(), v["data"].clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn private_frames_carry_the_targets_focus_for_the_safety_gate() {
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, _h) = fakes::backends(Some(APP));
+    let editor = brain::AxFocus {
+        role: "document".into(),
+        title: "Text editor".into(),
+        context: None,
+        after_cmd: None,
+    };
+    backends.ax = Box::new(FocusAx(Some(editor)));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Background;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+
+    assert!(c.capture_once().unwrap());
+    let states: Vec<Value> = drain(&mut brain)
+        .into_iter()
+        .filter(|(k, _)| k == "client.state")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(states.len(), 1, "one report per frame: {states:?}");
+    assert_eq!(
+        states[0]["ax_focus"],
+        json!({"role": "document", "title": "Text editor"})
+    );
+    assert_eq!(
+        states[0]["frontmost_app"],
+        Value::Null,
+        "the fake input knows no front app"
+    );
+
+    // After a command, the report names it, so the brain can tell it is fresh.
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "wait 0", "frame_seq": 1}]),
+    );
+    assert!(c.capture_once().unwrap());
+    let state = drain(&mut brain)
+        .into_iter()
+        .find(|(k, _)| k == "client.state")
+        .unwrap()
+        .1;
+    assert_eq!(state["ax_focus"]["after_cmd"], json!("c_000000000001"));
+}

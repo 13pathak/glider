@@ -50,7 +50,7 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
 /// topmost window. Each candidate must belong to the target.
-fn focus_window(target: TargetBinding) -> Result<HWND, String> {
+pub(crate) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
         .last()
@@ -305,6 +305,30 @@ impl WinInput {
 impl Input for WinInput {
     fn name(&self) -> &'static str {
         "win32"
+    }
+
+    fn pointer(&self) -> Option<freefall_client_core::protocol::Point> {
+        let mut p = POINT::default();
+        // SAFETY: writes the cursor position into `p`.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        // Per-monitor DPI aware: physical pixels, which are this client's points.
+        Some(freefall_client_core::protocol::Point {
+            x: p.x as f64,
+            y: p.y as f64,
+        })
+    }
+
+    fn frontmost(&self) -> Option<TargetBinding> {
+        // SAFETY: plain queries on the foreground window.
+        let h = unsafe { GetForegroundWindow() };
+        if h.0.is_null() {
+            return None;
+        }
+        let pid = probe::pid_of(h);
+        Some(TargetBinding {
+            pid,
+            start_time: probe::start_time(pid)?,
+        })
     }
 
     fn post(
