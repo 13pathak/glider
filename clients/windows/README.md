@@ -34,10 +34,13 @@ Stop button stops a task. Closing the window keeps Freefall in the tray;
 right-click the icon to quit. A second launch opens the first one's window.
 
 The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
-it never appears in a frame sent to the brain. If no brain answers and the
-MSI's `freefall-brain.cmd` sits next to the app (or one folder up), the tray
-starts it in its own minimized window, as `freefall.cmd` does; otherwise
-start one with `freefall serve`. Drive mode is not offered until the consent
+it never appears in a frame sent to the brain. If no brain answers and a
+`freefall-brain.cmd` sits next to the app (or one folder up, as in the MSI's
+install folder), the tray starts it in its own minimized window, as
+`freefall.cmd` does; otherwise start one with `freefall serve`. The MSI does
+not ship `freefall-tray` yet. A client without UI denies every confirmation,
+and so does the tray for now: in Background mode, sends, deletes, payments and
+password entry are refused rather than asked. Drive mode is not offered until the consent
 flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
 side in `src/win/tray.rs`.
 

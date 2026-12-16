@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::net::{SocketAddr, TcpStream};
+use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -463,15 +464,25 @@ fn go() {
                 let _ = PostMessageW(Some(HWND(window as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0));
             }
         };
-        let result = ensure_brain(|line| post(&tx, Worker::Line(line.into())))
-            .and_then(|()| super::run(&args, stop, |line| post(&tx, Worker::Line(line))));
+        // A panic still ends the task in the window (Go comes back, Quit
+        // is not left waiting); the session's Drop has let go of input.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            if stop.load(Ordering::SeqCst) {
+                return Err(STOPPED_EARLY.to_string());
+            }
+            super::run(&args, stop.clone(), |line| post(&tx, Worker::Line(line)))
+        }))
+        .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
     });
 }
 
+const STOPPED_EARLY: &str = "stopped before the session started";
+
 /// The brain answers on loopback, or the MSI's freefall-brain.cmd is started
 /// in its own minimized window and given a minute, as freefall.cmd does.
-fn ensure_brain(say: impl Fn(&str)) -> Result<(), String> {
+fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], 8765));
     let answers = || TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok();
     if answers() {
@@ -483,13 +494,16 @@ fn ensure_brain(say: impl Fn(&str)) -> Result<(), String> {
         return Ok(());
     };
     say("Starting the Freefall brain in its own window…");
+    // cmd's own quoting, not the C runtime's: see tray::brain_start_args.
     std::process::Command::new("cmd.exe")
-        .args(["/d", "/c", "start", "\"Freefall brain\"", "/min"])
-        .arg(&launcher)
+        .raw_arg(tray::brain_start_args(&launcher)?)
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", launcher.display()))?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED_EARLY.into());
+        }
         std::thread::sleep(Duration::from_millis(500));
         if answers() {
             return Ok(());

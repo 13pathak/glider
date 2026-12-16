@@ -88,13 +88,25 @@ pub fn brain_launchers(exe: &Path) -> Vec<PathBuf> {
 
 const BRAIN_LAUNCHER: &str = "freefall-brain.cmd";
 
+/// cmd.exe's arguments to start the launcher in its own minimized window,
+/// as freefall.cmd does: `start "<title>" /min "<launcher>"`. Passed raw:
+/// the C runtime's `\"` escaping means nothing to cmd. A path with a quote
+/// (not a legal Windows file name) is refused rather than spliced in.
+pub fn brain_start_args(launcher: &Path) -> Result<String, String> {
+    let path = launcher.to_string_lossy();
+    if path.contains('"') {
+        return Err(format!("refusing a brain launcher path with a quote: {path}"));
+    }
+    Ok(format!(r#"/d /c start "Freefall brain" /min "{path}""#))
+}
+
 /// The last line of a run in the log.
 pub fn outcome_line(result: &Result<(), String>) -> String {
     match result {
         Ok(()) => "Done.".into(),
         Err(e) if e.starts_with("cannot reach the brain") => format!(
-            "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start it with `freefall serve`, \
-             or reinstall Freefall so freefall-brain.cmd sits next to the tray app."
+            "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start one with `freefall serve`, \
+             or open Freefall from the Start menu (the MSI) so its brain starts, then ask again."
         ),
         Err(e) => format!("Stopped: {e}"),
     }
@@ -188,6 +200,16 @@ mod tests {
             ]
         );
         assert!(brain_launchers(Path::new("")).is_empty());
+    }
+
+    #[test]
+    fn the_brain_starts_in_its_own_minimized_window() {
+        let launcher = Path::new(r"C:\Program Files\Freefall\freefall-brain.cmd");
+        assert_eq!(
+            brain_start_args(launcher).unwrap(),
+            r#"/d /c start "Freefall brain" /min "C:\Program Files\Freefall\freefall-brain.cmd""#
+        );
+        assert!(brain_start_args(Path::new(r#"C:\a"&calc&"\b.cmd"#)).is_err());
     }
 
     #[test]
