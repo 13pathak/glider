@@ -22,6 +22,29 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`freefall-linux`) shares this runner.
 
+## Tray app (preview)
+
+`freefall-tray` puts Freefall in the notification area. Press
+**Ctrl+Shift+Space** anywhere, or click the tray icon, to open the Ask
+window: type a request, pick Dry-run, Background or Guide, optionally name
+one app for Private mode (its executable name, e.g. `notepad`), and press
+Enter. Each request runs one session with the same backends as
+`freefall-windows`, and its lines go to the window's log. Esc twice or the
+Stop button stops a task. Closing the window keeps Freefall in the tray;
+right-click the icon to quit. A second launch opens the first one's window.
+
+The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
+it never appears in a frame sent to the brain. If no brain answers and the
+MSI's `freefall-brain.cmd` sits next to the app (or one folder up), the tray
+starts it in its own minimized window, as `freefall.cmd` does; otherwise
+start one with `freefall serve`. Drive mode is not offered until the consent
+flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
+side in `src/win/tray.rs`.
+
+```powershell
+cargo run --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-tray
+```
+
 If every build script fails on Windows with `LNK1104: cannot open file
 ...build_script_build-*.exe`, the checkout path is too long: files under
 `clients\target` add about 130 characters, and the linker cannot open paths
