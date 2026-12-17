@@ -250,6 +250,18 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+/// Whether Windows' UIPI shields window `h` from our input (its app runs
+/// at a higher integrity level: as administrator). No window: no.
+fn shielded(h: HWND) -> bool {
+    static OURS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    if h.0.is_null() {
+        return false;
+    }
+    // SAFETY: a plain read of our own process id.
+    let ours = *OURS.get_or_init(|| probe::integrity(unsafe { GetCurrentProcessId() }));
+    keys::shielded_by_uipi(ours, probe::window_pid(h).and_then(probe::integrity))
+}
+
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // SAFETY: GetAsyncKeyState only reads key state.
@@ -275,6 +287,25 @@ impl WinInput {
             };
             keys::require_on_target(events, (cursor.x as f64, cursor.y as f64), &not_ours, !ours(front))
                 .map_err(|_| "off_target_window: that is Freefall's own window".to_string())?;
+            // Windows would drop input to an app above us (one run as
+            // administrator) while SendInput reports it sent: refuse the
+            // step before anything goes out, never acknowledge it as done.
+            let open_to_us = |x: f64, y: f64| {
+                // SAFETY: a plain query.
+                !shielded(unsafe {
+                    WindowFromPoint(POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    })
+                })
+            };
+            keys::require_on_target(
+                events,
+                (cursor.x as f64, cursor.y as f64),
+                &open_to_us,
+                !shielded(front),
+            )
+            .map_err(|_| keys::UIPI_REFUSED.to_string())?;
         }
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
@@ -317,7 +348,7 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| {
             let h = HWND(w as *mut _);
-            !ours(h) && target.is_none_or(|t| owned_by(h, t))
+            !ours(h) && !shielded(h) && target.is_none_or(|t| owned_by(h, t))
         };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(
