@@ -2,19 +2,41 @@
 
 Where the Windows tray app stands and what comes next, so a fresh session can
 carry on. Read this first, then `clients/windows/README.md` (user-facing
-behaviour) and the commits on this branch.
+behaviour) and `git log` on this branch.
 
 ## Where the work lives
 
-- Fork `13pathak/freefall`, branch **`windows/tray-app`**. Never commit to
-  `main`: the fork's `main` matches upstream `walidboulanouar/freefall`.
+- Fork `13pathak/freefall`. The work is on branch **`windows/tray-app`**.
+  - At the user's request the fork's **`main`** was moved up to that branch.
+    Both point at the same commit (`a58b2a5` when these notes were written).
+  - Commit on `windows/tray-app`, then push it to both:
+    `git push origin windows/tray-app` and
+    `git push origin windows/tray-app:main`.
+- Upstream is `walidboulanouar/freefall`. Its **0.3.0** release is merged in.
+  - No pull request has been opened there.
+  - The user wants one only after the remaining Drive tests pass, and only
+    with their go-ahead on the title and text.
 - Commit as the GitHub noreply address (GitHub refuses pushes that expose
   the private email). Set it in the clone's local git config before the
   first commit.
 - If upstream is added as a remote, disable pushing to it:
   `git remote set-url --push upstream DISABLED`.
-- Start a new session by cloning the fork and checking out the branch:
+- To start a new session, clone the fork:
   `git clone -b windows/tray-app https://github.com/13pathak/freefall.git`.
+  The checkout path may be long, so run `git config core.longpaths true`.
+
+## Working with the user
+
+- The user often talks over a voice call. Give **short, numbered steps**:
+  one action per step, and say plainly what they should see.
+- Answers that belong to the user stay the user's:
+  - the "Let Freefall drive?" dialog
+  - the "Freefall: share your screen?" box
+  - the Allow / No prompt in real use
+
+  Scripts may drive the tray for a test only when the user asks for that
+  test to be run by script.
+- Shut down any brain started with Drive allowed when a test ends.
 
 ## How Freefall fits together (short)
 
@@ -28,34 +50,47 @@ behaviour) and the commits on this branch.
 - **Modes**:
   - Dry-run: shows what it would do.
   - Background: posts window messages to one app; the pointer never moves.
+    Since 0.3.0 it needs a Private app.
   - Guide: points and explains, never acts.
   - Drive: real mouse and keyboard through SendInput.
+- The run flow is `runner::run_request` in `clients/core/src/runner.rs`.
+  Typed text and voice share it, in this order:
+  1. Connect.
+  2. Prove the owner, if there is a token.
+  3. Consent before the first frame.
+  4. Send the first frame.
+  5. Send the request: text, or streamed audio.
+  6. Wait for the task.
+  7. Print the results.
 
 ## Build and test setup on this PC
 
 - Rust stable via rustup, plus the VS Build Tools (C++ workload). The repo
   pins Rust 1.98.1, but the pinned toolchain has not been run here; stable
   1.100.1 was used.
-- The checkout path is long, so:
-  - `git config core.longpaths true`
-  - set `CARGO_TARGET_DIR=C:/ft`. Binaries land in `C:\ft\debug\`, for
-    example `freefall-tray.exe`.
+- Set `CARGO_TARGET_DIR=C:/ft`: the checkout path is too long for MAX_PATH.
+  Binaries land in `C:\ft\debug\`, for example `freefall-tray.exe`.
 - The brain's venv is `C:\ft\venv`, with the brain and the `local-stt` extra
   installed. The Parakeet speech model is installed.
-- Commands (Git Bash). Each runs on its own and passed at `262197c`:
+  - It is an editable install of the *old* scratch checkout.
+  - In a new clone, reinstall it: `pip install -e ".[local-stt]"` from the
+    repo root, with the venv's pip. Otherwise the brain runs old code.
+- Commands (Git Bash). All passed at `a58b2a5`:
   ```
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=C:/ft FREEFALL_PYTHON=C:/ft/venv/Scripts/python.exe
   cd clients
   cargo fmt --all
   cargo clippy --locked --workspace --all-targets -- -D warnings
-  cargo test --locked --workspace
+  cargo test --locked --workspace --no-fail-fast
   cargo build --locked -p freefall-windows --bins
   cargo check --locked -p freefall-linux --all-targets --target x86_64-unknown-linux-gnu
   ```
-  The last one checks the Linux client's shared-core edits. It needs
-  `rustup target add x86_64-unknown-linux-gnu`.
-- A running `freefall-tray.exe` locks its exe: quit it (tray icon > Quit)
-  before rebuilding.
+  - The last command checks the Linux client's shared-core edits. It needs
+    `rustup target add x86_64-unknown-linux-gnu`.
+  - The `unused workspace dependency freefall-gate` warning comes from
+    upstream.
+- A running `freefall-tray.exe` locks its exe: quit it (tray icon > Quit, or
+  kill it by pid) before rebuilding.
 
 ## Running it for real
 
@@ -68,26 +103,37 @@ behaviour) and the commits on this branch.
   ```
 - **For Drive only**, add `--config C:/ft/brain-drive.toml`. That file holds
   just `drive_allowed = true`. While a brain runs with it, any local client
-  that asks gets Drive, so stop that brain when you are done.
+  that asks gets Drive, so stop that brain when the test ends.
 - Tray: run `C:\ft\debug\freefall-tray.exe`.
   - Hold Ctrl+Shift+Space and speak. A tap opens the Ask window.
-  - A typed request goes in the Ask window.
-  - Put `notepad` in the Private box to share only Notepad.
+  - Type a request in the Ask window.
+  - Put `notepad` in the Private box: Background and Drive tests use it.
+- The user's screen-sharing consent is saved in
+  `%USERPROFILE%\.freefall\client-consent.json`. The recipients are Google
+  (planner, safety check). The box asks again only if they change.
+- Diagnosing a run: the brain writes one JSONL per session in
+  `C:\ft\brain-runs`. Its `turn_done` lines hold the planner's exact
+  commands (`hold shift`, `type "..."` ...).
 - Scripted checks: the tray's controls can be driven with SendMessage.
   - Control ids: request edit 101, private edit 102, log 103, Stop 104,
-    mode radios 110 to 113, Allow 120, No 121, Go = IDOK (1).
+    mode radios 110 to 113 (Drive is 113), Allow 120, No 121,
+    Go = IDOK (1).
   - Read the log with WM_GETTEXT on control 103.
-  - Never answer the Drive consent dialog by script: that click must be the
-    user's.
+  - Bring Notepad to the front first: tap Alt with keybd_event, then
+    SetForegroundWindow. Drive with a Private app refuses keys unless that
+    app is in front.
+  - An Esc injected with keybd_event is untagged, so the hooks treat it as
+    the user's.
+  - Read Notepad's text with UI Automation (the Document's TextPattern).
 
-## What is done (commits on the branch, oldest first)
+## What is done (oldest first)
 
 1. `f7a3670`: the tray app, the talk shortcut, the Ask window (excluded from
    screen capture), and brain auto-start. Then `545feaf`: quoting for brain
    start, Stop, and a guard against worker crashes.
 2. `d58682f`, `555cf42`: push to talk.
    - WASAPI microphone at 24 kHz mono PCM16; a tap or a hold of the shortcut.
-   - What the brain heard is shown in the log.
+   - What the brain heard is shown in the log ("heard: ...").
 3. `abdd161`: Background typing reaches Windows 11 Notepad. Posted WM_CHAR
    now goes to the app's single text box (`winlist::only_text_box`), not its
    top-level window.
@@ -100,71 +146,78 @@ behaviour) and the commits on this branch.
    - Allow ignores clicks in its first 0.7 s.
    - The core has a `Confirmer` hook; the command-line client still denies.
 6. `262197c`: Drive mode, behind a "Let Freefall drive?" dialog.
-   - The dialog asks once per run; the answer is never saved.
+   - The dialog asks once per tray run; the answer is never saved.
    - The window hides while driving.
    - Drive refuses input aimed at Freefall's own window.
    - `freefall-windows` (the command line) still refuses Drive.
 7. `d805369`: fixes from the live safety test.
    - After Allow in Drive, the window hides and the app that was in front
-     comes back before the step runs. Before, the step was refused as
-     "Freefall's own window".
+     comes back before the step runs.
    - A deliberate mouse movement (3 moves within 0.25 s, `hooks::MoveBurst`)
      stops a line being typed, not only the next command.
-   - A run the user stopped ends with "Stopped by you." instead of "Done.".
+   - A run the user stopped ends with "Stopped by you.".
 8. `f000aa6`: Esc answers No while the Allow prompt is up. The session reads
    no input while it waits for the answer, so before this, Esc did nothing
    until the prompt timed out. Mouse movement does not answer, since it is
    how Allow is reached.
+9. `93dee31`: merge of upstream **Freefall 0.3.0**.
+   - Upstream brought:
+     - consent before the first frame (`core/src/consent.rs`)
+     - owner proof of the brain (`core/src/owner.rs`)
+     - `freefall-windows` starting its own brain (`windows/src/brain.rs`)
+     - Background needing `--private`
+     - many fixes
+   - Our voice, confirmer and Drive consent now sit on upstream's run flow.
+   - The tray answers the consent step with its own Yes / No box
+     (`win::tray::consent_gate`) and passes no owner token yet. Its log says
+     "brain not verified", and session notes now start with "log:".
+   - 0.3.0 had no tray, voice, prompts, focus reporting, Notepad fix or
+     Windows Drive, so nothing of ours was duplicated.
 
 Checked live on the user's desktop:
-- Background typing in Notepad.
+- Background typing in Notepad, before and after the 0.3.0 merge.
+- After the merge, the consent box showed and the user said Yes.
 - Voice push to talk.
-- Confirmation timeout, No, the early-click guard and Allow.
-- Drive typing a sentence in Notepad after the user clicked Allow.
+- Confirmations: a timeout, No, the early-click guard, Allow, and Esc.
+- Drive typing in Notepad after the user clicked Allow.
 - Drive's safety stops (Private notepad, long typed lines of numbers):
   - Esc twice stopped the line mid-way ("interrupted: user input while
     typing", then "stopped: Esc pressed twice").
-  - Moving the mouse stopped the line mid-way (after `d805369`).
+  - Moving the mouse stopped the line mid-way.
   - No key was left held down afterwards (GetAsyncKeyState over all keys).
-- Held keys (after `f000aa6`, run by script with the user's Drive consent):
-  - "hold the shift key, then type hello world, then release shift".
+- Held keys (run by script, at the user's request, with their Drive consent):
+  - The request was "hold the shift key, then type hello world, then
+    release shift".
   - The prompt showed "(held: shift)" with Shift really down.
   - Esc twice gave "Esc pressed, declined" and "stopped: Esc pressed
     twice", and Shift came up within 0.1 s.
   - Shift was also released every time a prompt timed out.
 
-9. Merge of upstream **Freefall 0.3.0** (consent before the first frame,
-   owner proof of the brain, the Windows client starting its own brain,
-   Background needing `--private`). Our voice, confirmer and Drive consent
-   now sit on upstream's run flow (`runner::run_request`). The tray answers
-   the new consent step with its own Yes / No box (`win::tray::consent_gate`)
-   and passes no owner token yet.
-   Checked live after the merge: the consent box appeared, the user said
-   Yes (kept in `~/.freefall/client-consent.json`, recipients: Google), and
-   a Background "type merged" in Private notepad landed.
+## What is next (agreed order)
 
-## What is next (in rough order)
-
-1. **The rest of Drive's safety rails, live.** Esc twice, mouse takeover
-   and the release of held keys passed on a real desktop. Still tested only
-   with fakes:
+1. **Owner proof in the tray.**
+   - The tray starts the brain its own way (`ensure_brain` in
+     `win/tray.rs`) and passes no token, so Drive still needs
+     `drive_allowed`.
+   - Switch it to `windows/src/brain.rs`, which `freefall-windows` already
+     uses, and pass `owner_token` to `win::run` / `win::run_voice`.
+   - Then the brain grants Drive to the tray without a config file, and the
+     log says "brain verified".
+   - Check what `brain.rs` needs, such as the MSI's bundled brain: on this
+     PC the brain comes from the venv.
+2. **The last Drive rails, live.** Still tested only with fakes:
    - A SendInput batch that Windows cuts short (UIPI, a secure desktop).
    - Drive clicks in full screen. Only Private-mode typing was tried.
 
    The TODO(drive) note in `clients/core/src/runner.rs` lists them.
-2. **Focus reporting without a Private app.** Today `ax_focus` is sent only in
+3. **Focus reporting without a Private app.** Today `ax_focus` is sent only in
    Private mode (`report_focus` in `clients/core/src/session.rs`). In full
    screen, the gate asks before every typed text with a space.
-3. **Installer.** `clients/windows/packaging` (Freefall.wxs) does not ship
+4. **Installer.** `clients/windows/packaging` (Freefall.wxs) does not ship
    `freefall-tray.exe` yet. Add it, a Start-menu entry, and maybe start at
    sign-in.
-4. **Owner proof in the tray.** Since 0.3.0 the core implements owner proof
-   (`core/src/owner.rs`), and `freefall-windows` starts its brain with a
-   token (`windows/src/brain.rs`). The tray still starts the brain its own
-   way and passes no token, so Drive still needs `drive_allowed`. Switch the
-   tray to `brain.rs` and pass `owner_token`; then Drive works without a
-   config file.
-5. Smaller items:
+5. Then, with the user's OK, a pull request to upstream (see above).
+6. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.
    - Full-screen clicks with Gemini Flash Lite often came back
@@ -172,17 +225,21 @@ Checked live on the user's desktop:
 
 ## Gotchas met so far
 
-- Drive with a Private app needs that app in front when the task starts:
-  "hold shift" etc. fail with `off_target_window` if the Freefall window
-  (or anything else) is in front. Click into the app before the shortcut.
-- The safety gate may let several rounds of typing through without asking
-  and ask only later; a test that waits for the prompt must expect that.
-
-- Windows 11 Notepad's text box is `RichEditD2DPT`: post characters to it,
-  not to the top-level window.
-- `cmd start` needs raw arguments (`raw_arg`) for the window title and a path
-  with spaces. See `tray::brain_start_args`.
-- Ctrl+Space alone switches the input language on many setups, hence
+- **Drive with a Private app needs that app in front** when the task starts.
+  - "hold shift" and similar steps fail with `off_target_window` if the
+    Freefall window (or anything else) is in front.
+  - The user has to click into the app before holding the shortcut.
+- **The safety gate may let rounds of typing through** without asking, and
+  ask only later. A test that waits for the prompt must expect that.
+- **While the Allow prompt waits, the session reads no input.** The tray
+  watches Esc itself (`monitor::escape_count`).
+- **Background without a Private app is refused** since 0.3.0. The tray's
+  log shows the reason.
+- **Windows 11 Notepad's text box is `RichEditD2DPT`.** Post characters to
+  it, not to the top-level window.
+- **`cmd start` needs raw arguments** (`raw_arg`) for the window title and a
+  path with spaces. See `tray::brain_start_args`.
+- **Ctrl+Space alone switches the input language** on many setups, hence
   Ctrl+Shift+Space.
 - Once, "no visible window of an app named notepad" appeared while Notepad
   was open; a retry worked. Not investigated.
