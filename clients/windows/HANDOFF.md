@@ -133,6 +133,13 @@ Checked live on the user's desktop:
     twice", and Shift came up within 0.1 s.
   - Shift was also released every time a prompt timed out.
 
+9. Merge of upstream **Freefall 0.3.0** (consent before the first frame,
+   owner proof of the brain, the Windows client starting its own brain,
+   Background needing `--private`). Our voice, confirmer and Drive consent
+   now sit on upstream's run flow (`runner::run_request`). The tray answers
+   the new consent step with its own Yes / No box (`win::tray::consent_gate`)
+   and passes no owner token yet.
+
 ## What is next (in rough order)
 
 1. **The rest of Drive's safety rails, live.** Esc twice, mouse takeover
@@ -148,11 +155,12 @@ Checked live on the user's desktop:
 3. **Installer.** `clients/windows/packaging` (Freefall.wxs) does not ship
    `freefall-tray.exe` yet. Add it, a Start-menu entry, and maybe start at
    sign-in.
-4. **Owner proof.** The brain can grant Drive to the app that started it,
-   through `FREEFALL_OWNER_TOKEN` and an HMAC proof (see
-   `src/freefall/server/__init__.py`). The Rust clients do not implement
-   this, which is why Drive needs `drive_allowed` today. With it, the tray
-   could start its own brain and get Drive without a config file.
+4. **Owner proof in the tray.** Since 0.3.0 the core implements owner proof
+   (`core/src/owner.rs`), and `freefall-windows` starts its brain with a
+   token (`windows/src/brain.rs`). The tray still starts the brain its own
+   way and passes no token, so Drive still needs `drive_allowed`. Switch the
+   tray to `brain.rs` and pass `owner_token`; then Drive works without a
+   config file.
 5. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

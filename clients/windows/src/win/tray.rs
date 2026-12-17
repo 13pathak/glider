@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::protocol::ConfirmRequest;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::MicRead;
@@ -542,7 +543,9 @@ fn go() {
                 return Err(STOPPED_EARLY.to_string());
             }
             let ask = confirmer(tx.clone(), window);
-            super::run(&args, stop.clone(), Some(ask), |line| post(&tx, Worker::Line(line)))
+            super::run(&args, stop.clone(), Some(ask), Some(consent_gate()), None, |line| {
+                post(&tx, Worker::Line(line))
+            })
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -595,6 +598,33 @@ fn drive_picked(ui: &Ui) {
         }
         log_line("Drive not allowed; back to Dry-run.");
     }
+}
+
+/// The consent before the first frame (as `freefall-windows` asks in its
+/// terminal): a Yes / No box naming who receives the screen. A yes is kept
+/// per set of recipients in `~/.freefall/client-consent.json`, so it is asked
+/// again only when they change. Runs on the worker thread, before anything
+/// is captured.
+fn consent_gate() -> Gate {
+    Gate::new(
+        consent::default_path(),
+        false,
+        Box::new(|question: &str| {
+            let text = wide(&tray::consent_question(question));
+            let title = wide("Freefall: share your screen?");
+            // SAFETY: a modal box with NUL-terminated text; no owner window
+            // (this is not the window's thread).
+            let answer = unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(text.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
+                )
+            };
+            Some(if answer == IDYES { "y" } else { "n" }.to_string())
+        }),
+    )
 }
 
 /// The session's confirmer: show the prompt in the window and wait for the
@@ -869,9 +899,15 @@ fn talk() {
                 Err(TryRecvError::Disconnected) => MicRead::Failed("the recording stopped".into()),
             };
             let ask = confirmer(tx.clone(), window);
-            super::run_voice(&args, stop.clone(), Some(ask), mic, |line| {
-                post(&tx, Worker::Line(line))
-            })
+            super::run_voice(
+                &args,
+                stop.clone(),
+                Some(ask),
+                Some(consent_gate()),
+                None,
+                mic,
+                |line| post(&tx, Worker::Line(line)),
+            )
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));

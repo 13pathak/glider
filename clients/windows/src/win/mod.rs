@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::consent::Gate;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
@@ -39,9 +40,16 @@ pub fn init() -> Result<(), String> {
 }
 
 /// The app instance for `--private NAME`: the process of the topmost visible
-/// window whose executable is NAME.exe.
+/// window whose executable is NAME.exe (a Store app's through its frame).
+/// When none matches, the error lists the windows that were considered.
 pub fn find_target(name: &str) -> Result<TargetBinding, String> {
-    winlist::find_target(&probe::windows(), name, &probe::image_path)
+    winlist::find_target_in(
+        &probe::raw_windows(),
+        name,
+        &probe::memo_start_time(),
+        &probe::image_path,
+        &probe::title,
+    )
 }
 
 /// Capture, UI Automation, input and the process probe. `target` is the
@@ -62,9 +70,11 @@ pub fn run(
     a: &Args,
     stop: Arc<AtomicBool>,
     confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
     output: impl FnMut(String),
 ) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop, confirm)?;
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
     runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
 }
 
@@ -74,14 +84,22 @@ pub fn run_voice(
     a: &Args,
     stop: Arc<AtomicBool>,
     confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
     mic: impl FnMut() -> runner::MicRead,
     output: impl FnMut(String),
 ) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop, confirm)?;
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
     runner::run_voice_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
 }
 
-fn setup(a: &Args, stop: Arc<AtomicBool>, confirm: Option<Confirmer>) -> Result<(Backends, RunHooks), String> {
+fn setup(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
+) -> Result<(Backends, RunHooks), String> {
     init()?;
     let target = a.private.as_deref().map(find_target).transpose()?;
     let backends = backends(target, a.mode == Mode::Background)?;
@@ -97,6 +115,8 @@ fn setup(a: &Args, stop: Arc<AtomicBool>, confirm: Option<Confirmer>) -> Result<
             }
             events
         }),
+        consent,
+        owner_token,
         confirm,
     };
     Ok((backends, hooks))

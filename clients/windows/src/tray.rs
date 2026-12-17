@@ -194,6 +194,16 @@ pub fn confirm_label(summary: &str, seconds_left: u64) -> String {
     format!("Allow this step? {what}  (no in {seconds_left} s)")
 }
 
+/// The consent question for a dialog: the core's words without the terminal's
+/// "Press Enter ..." ending, which a Yes / No box replaces.
+pub fn consent_question(question: &str) -> String {
+    let body = match question.find(" Press Enter") {
+        Some(i) => &question[..i],
+        None => question.trim_end(),
+    };
+    format!("{body}\n\nAccept? Freefall asks again only if the recipients change.")
+}
+
 /// What Stop feeds the session: Esc twice from the user (tag 0,
 /// not the agent's own tag), the same stop the keyboard hooks report.
 pub fn stop_events(t: f64) -> Vec<UserEvent> {
@@ -290,13 +300,18 @@ mod tests {
 
     #[test]
     fn a_request_becomes_the_runners_arguments() {
-        let a = request_args("  open notepad ", Mode::Background, None, false).unwrap();
+        assert!(
+            request_args("open notepad", Mode::Background, None, false).is_err(),
+            "background acts on one app: it needs the Private box"
+        );
+        let a = request_args("  open notepad ", Mode::Background, Some("notepad"), false).unwrap();
         assert_eq!(a.text.as_deref(), Some("open notepad"));
         assert_eq!(a.mode, Mode::Background);
         assert_eq!(a.brain, DEFAULT_BRAIN_URL);
         assert_eq!(a.seconds, TASK_SECONDS);
         assert!(!a.fake, "the tray uses the real backends");
-        assert_eq!(a.private, None);
+        assert_eq!(a.private.as_deref(), Some("notepad"));
+        assert!(!a.yes, "the tray asks its own consent, never --yes");
     }
 
     #[test]
@@ -320,10 +335,20 @@ mod tests {
             (Mode::Drive, true, Some("notepad"))
         );
         // Consent means nothing outside Drive.
-        let b = request_args("go", Mode::Background, None, true).unwrap();
+        let b = request_args("go", Mode::Background, Some("notepad"), true).unwrap();
         assert_eq!((b.mode, b.drive_consent), (Mode::Background, false));
         // The command line still never drives.
         assert!(runner::parse_args(&["--mode".into(), "drive".into()]).is_err());
+    }
+
+    #[test]
+    fn the_consent_question_drops_the_terminal_instructions() {
+        let q = consent_question(
+            "Freefall sends your screen ... to gemini. No screen is sent before you accept. \
+             Press Enter to accept, or type n and Enter to stop: ",
+        );
+        assert!(q.starts_with("Freefall sends your screen ... to gemini. No screen is sent before you accept."));
+        assert!(!q.contains("Press Enter") && q.contains("Accept?"));
     }
 
     #[test]
