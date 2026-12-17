@@ -68,6 +68,11 @@ pub fn counts_as_user_input(e: &UserEvent) -> bool {
         )
 }
 
+/// Esc pressed by the user, not sent by the agent.
+pub fn is_user_escape(e: &UserEvent) -> bool {
+    e.tag != freefall_client_core::safety::EVENT_TAG && e.kind == UserEventKind::KeyDown { escape: true }
+}
+
 /// A deliberate mouse movement by the user: 3 moves within 0.25 s, the
 /// session's own takeover rule (`InputArbiter`). It stops a typed line too,
 /// so moving the mouse takes over at once, not only at the next command. One
@@ -189,6 +194,16 @@ mod tests {
         assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
         assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
+    }
+
+    #[test]
+    fn only_the_users_escape_counts_as_escape() {
+        assert!(is_user_escape(&keyboard(WM_KEYDOWN, VK_ESCAPE, 0, 0.0).unwrap()));
+        assert!(!is_user_escape(
+            &keyboard(WM_KEYDOWN, VK_ESCAPE, EXTRA_INFO, 0.0).unwrap()
+        ));
+        assert!(!is_user_escape(&keyboard(WM_KEYUP, VK_ESCAPE, 0, 0.0).unwrap()));
+        assert!(!is_user_escape(&keyboard(WM_KEYDOWN, 0x41, 0, 0.0).unwrap()));
     }
 
     #[test]

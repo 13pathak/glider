@@ -35,6 +35,15 @@ pub fn now() -> f64 {
 /// events still go to the session, which decides Esc twice or a takeover.
 static USER_INPUT: AtomicU64 = AtomicU64::new(0);
 
+/// Esc presses by the user (not the agent's), counted on the hook thread.
+/// The tray's confirmation prompt reads it: while the session waits for the
+/// answer it reads no input, so Esc there answers no at once.
+static ESCAPES: AtomicU64 = AtomicU64::new(0);
+
+pub fn escape_count() -> u64 {
+    ESCAPES.load(Ordering::SeqCst)
+}
+
 /// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
 /// no longer be seen, so typing stops).
 pub fn user_input_count() -> u64 {
@@ -54,6 +63,11 @@ fn forward(e: Option<UserEvent>) {
         && (hooks::counts_as_user_input(e) || MOVES.with(|m| m.borrow_mut().observe(e)))
     {
         USER_INPUT.fetch_add(1, Ordering::SeqCst);
+    }
+    if let Some(e) = &e
+        && hooks::is_user_escape(e)
+    {
+        ESCAPES.fetch_add(1, Ordering::SeqCst);
     }
     if let (Some(e), Some(sink)) = (e, SINK.get())
         && let Ok(guard) = sink.lock()

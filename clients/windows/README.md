@@ -72,7 +72,7 @@ focus), the Ask window shows it over other apps, without taking focus:
 "Allow this step? ..." with Allow and No and a countdown. No answer in 10 s
 is a no, as on macOS. Allow ignores clicks in its first 0.7 s and has no
 keyboard shortcut, so a stray click or typed-ahead key never approves a step;
-Stop answers no. `freefall-windows` (no UI) still denies every confirmation.
+Stop answers no, and so does Esc (Esc twice also stops the task). `freefall-windows` (no UI) still denies every confirmation.
 The brain asks only for steps that act: Dry-run never asks. Drive mode is not offered until the consent
 flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
 side in `src/win/tray.rs` and `src/win/mic.rs`; the voice session is

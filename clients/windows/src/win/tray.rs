@@ -88,6 +88,8 @@ struct Pending {
     /// on). Clicking Allow brings this window forward; in Drive the app
     /// goes back in front before the step runs.
     front: isize,
+    /// The Esc count when the prompt appeared: one more Esc answers no.
+    escapes: u64,
     summary: String,
     shown: Instant,
     deadline: Instant,
@@ -631,6 +633,7 @@ fn ask_user(summary: String, seconds: u64, reply: Sender<bool>) {
             reply,
             // SAFETY: a plain read.
             front: unsafe { GetForegroundWindow() }.0 as isize,
+            escapes: super::monitor::escape_count(),
             summary: summary.clone(),
             shown: now,
             deadline: now + Duration::from_secs(seconds),
@@ -657,6 +660,19 @@ fn update_prompt() {
         })
     });
     let Some((summary, left)) = left else { return };
+    // The session reads no input while it waits for this answer, so Esc
+    // (the start of Esc twice) answers no here. The mouse cannot: it is
+    // how Allow is reached.
+    let escaped = PENDING.with(|p| {
+        p.borrow()
+            .as_ref()
+            .is_some_and(|p| super::monitor::escape_count() > p.escapes)
+    });
+    if escaped {
+        answer(None);
+        log_line(&format!("Esc pressed, declined: {summary}"));
+        return;
+    }
     if left.is_zero() {
         answer(None);
         log_line(&format!("No answer in time, declined: {summary}"));
@@ -1012,6 +1028,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         stop_task();
                         log_line("Stopping…");
                     }
+                    ID_CANCEL if PENDING.with(|p| p.borrow().is_some()) => answer(Some(false)),
                     ID_CANCEL => {
                         let _ = ShowWindow(window, SW_HIDE);
                     }
