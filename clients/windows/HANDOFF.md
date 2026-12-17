@@ -104,20 +104,33 @@ behaviour) and the commits on this branch.
    - The window hides while driving.
    - Drive refuses input aimed at Freefall's own window.
    - `freefall-windows` (the command line) still refuses Drive.
+7. `d805369`: fixes from the live safety test.
+   - After Allow in Drive, the window hides and the app that was in front
+     comes back before the step runs. Before, the step was refused as
+     "Freefall's own window".
+   - A deliberate mouse movement (3 moves within 0.25 s, `hooks::MoveBurst`)
+     stops a line being typed, not only the next command.
+   - A run the user stopped ends with "Stopped by you." instead of "Done.".
 
 Checked live on the user's desktop:
 - Background typing in Notepad.
 - Voice push to talk.
 - Confirmation timeout, No, the early-click guard and Allow.
 - Drive typing a sentence in Notepad after the user clicked Allow.
+- Drive's safety stops (Private notepad, long typed lines of numbers):
+  - Esc twice stopped the line mid-way ("interrupted: user input while
+    typing", then "stopped: Esc pressed twice").
+  - Moving the mouse stopped the line mid-way (after `d805369`).
+  - No key was left held down afterwards (GetAsyncKeyState over all keys).
 
 ## What is next (in rough order)
 
-1. **Test Drive's safety rails live.** These were tested only with fakes:
-   - Esc twice in the middle of typing a line.
-   - Taking over with the mouse in the middle of a task.
-   - Keys that Freefall holds being released.
-   - A SendInput batch that Windows cuts short.
+1. **The rest of Drive's safety rails, live.** Esc twice and mouse takeover
+   while typing passed on a real desktop. Still tested only with fakes:
+   - Keys Freefall holds (a command like "hold shift") being released on
+     Esc twice or a takeover.
+   - A SendInput batch that Windows cuts short (UIPI, a secure desktop).
+   - Drive clicks in full screen. Only Private-mode typing was tried.
 
    The TODO(drive) note in `clients/core/src/runner.rs` lists them.
 2. **Focus reporting without a Private app.** Today `ax_focus` is sent only in
