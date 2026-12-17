@@ -139,6 +139,9 @@ Checked live on the user's desktop:
    now sit on upstream's run flow (`runner::run_request`). The tray answers
    the new consent step with its own Yes / No box (`win::tray::consent_gate`)
    and passes no owner token yet.
+   Checked live after the merge: the consent box appeared, the user said
+   Yes (kept in `~/.freefall/client-consent.json`, recipients: Google), and
+   a Background "type merged" in Private notepad landed.
 
 ## What is next (in rough order)
 
