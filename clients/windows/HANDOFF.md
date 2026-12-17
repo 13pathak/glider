@@ -206,7 +206,7 @@ Checked live on the user's desktop:
 
 ## What is next (agreed order)
 
-1. **Owner proof in the tray.** Code done; the live check is below.
+1. **Owner proof in the tray.** Done, and checked live on 17 Dec.
    - `ensure_brain` in `win/tray.rs` now uses `brain.rs` pieces
      (`owner::place`, `brain::command`, `StartedBrain::start_until`) and
      passes the token to `win::run` / `win::run_voice`.
@@ -230,8 +230,12 @@ Checked live on the user's desktop:
        (`session.rs` `after_stop`, `poll_user`).
      - Tray: a brain that stopped answering is dropped and the next request
        starts a new one (`after_run`); Quit during a stuck task drops it too.
-   - Still to check live: tray log says "brain verified", Drive works with no
-     `--config`, a second request reuses the brain, Quit stops it.
+   - Checked live after those fixes (the user ran it, typed and voice):
+     - The tray started the venv brain; every run logged "brain verified".
+     - A second request reused the brain (no second "Starting" line).
+     - Drive with no `--config`: "type hello world" by voice, Private
+       notepad; Notepad's text read back as "hello world" (UI Automation).
+     - Quit stopped the brain; ports 8765 to 8775 were free afterwards.
    - Known, not fixed: the brain's output during a run is not shown live (only
      its startup notes, or everything if it dies); with a moved port, the
      disclosure line and "No brain answered" still name 8765.
