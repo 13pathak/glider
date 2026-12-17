@@ -72,9 +72,11 @@ behaviour) and `git log` on this branch.
   Binaries land in `C:\ft\debug\`, for example `freefall-tray.exe`.
 - The brain's venv is `C:\ft\venv`, with the brain and the `local-stt` extra
   installed. The Parakeet speech model is installed.
-  - It is an editable install of the *old* scratch checkout.
-  - In a new clone, reinstall it: `pip install -e ".[local-stt]"` from the
-    repo root, with the venv's pip. Otherwise the brain runs old code.
+  - It is an editable install of whichever checkout last installed it.
+  - The venv was made with uv and has no pip. In a new clone, reinstall it
+    from the repo root:
+    `uv pip install --python C:/ft/venv/Scripts/python.exe -e ".[local-stt]"`.
+    Otherwise the brain runs old code (or none, once that checkout is gone).
 - Commands (Git Bash). All passed at `a58b2a5`:
   ```
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=C:/ft FREEFALL_PYTHON=C:/ft/venv/Scripts/python.exe
@@ -101,9 +103,18 @@ behaviour) and `git log` on this branch.
   $env:GEMINI_API_KEY = [Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "User")
   C:\ft\venv\Scripts\freefall.exe serve --provider gemini:gemini-3.1-flash-lite --decider structured:gemini:gemini-3.1-flash-lite --stt parakeet:v3 --runs-dir C:/ft/brain-runs
   ```
-- **For Drive only**, add `--config C:/ft/brain-drive.toml`. That file holds
-  just `drive_allowed = true`. While a brain runs with it, any local client
-  that asks gets Drive, so stop that brain when the test ends.
+- **The tray starts its own brain** (since next step 1) when nothing listens
+  on 8765, so the command above is only for a brain run by hand.
+  - It finds the venv through the user variable
+    `FREEFALL_PYTHON=C:\ft\venv\Scripts\python.exe`.
+  - Its planner, checker and speech model come from
+    `~/.config/freefall/config.toml` (the same choices as the flags above,
+    plus `runs_dir` and `log_sessions = true`).
+  - It proves the owner token, so the log says "brain verified" and Drive
+    needs no config file. It stops when the tray quits.
+- `C:/ft/brain-drive.toml` (`drive_allowed = true`) is only for Drive with a
+  brain run by hand. While a brain runs with it, any local client that asks
+  gets Drive, so stop that brain when the test ends.
 - Tray: run `C:\ft\debug\freefall-tray.exe`.
   - Hold Ctrl+Shift+Space and speak. A tap opens the Ask window.
   - Type a request in the Ask window.
@@ -195,16 +206,17 @@ Checked live on the user's desktop:
 
 ## What is next (agreed order)
 
-1. **Owner proof in the tray.**
-   - The tray starts the brain its own way (`ensure_brain` in
-     `win/tray.rs`) and passes no token, so Drive still needs
-     `drive_allowed`.
-   - Switch it to `windows/src/brain.rs`, which `freefall-windows` already
-     uses, and pass `owner_token` to `win::run` / `win::run_voice`.
-   - Then the brain grants Drive to the tray without a config file, and the
-     log says "brain verified".
-   - Check what `brain.rs` needs, such as the MSI's bundled brain: on this
-     PC the brain comes from the venv.
+1. **Owner proof in the tray.** Code done; the live check is below.
+   - `ensure_brain` in `win/tray.rs` now uses `brain.rs` pieces
+     (`owner::place`, `brain::command`, `StartedBrain::start_until`) and
+     passes the token to `win::run` / `win::run_voice`.
+   - The brain Python is the MSI's bundled one, else `FREEFALL_PYTHON`
+     (`tray::brain_python`). It starts with `CREATE_NO_WINDOW`, lives in a
+     process-wide slot until Quit, and restarts if it died.
+   - Checked by script: a venv brain started that way with a token gives
+     "brain verified"; a wrong token is refused (exit 3).
+   - Still to check live: tray log says "brain verified", Drive works with no
+     `--config`, a second request reuses the brain, Quit stops it.
 2. **The last Drive rails, live.** Still tested only with fakes:
    - A SendInput batch that Windows cuts short (UIPI, a secure desktop).
    - Drive clicks in full screen. Only Private-mode typing was tried.

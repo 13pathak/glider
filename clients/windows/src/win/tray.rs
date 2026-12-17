@@ -8,17 +8,18 @@
 //! brain never sees Freefall's own window in a frame.
 
 use std::cell::{Cell, RefCell};
-use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::consent::{self, Gate};
+use freefall_client_core::owner::{self, Place};
 use freefall_client_core::protocol::ConfirmRequest;
+use freefall_client_core::protocol::DEFAULT_BRAIN_URL;
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::MicRead;
+use freefall_client_core::runner::{self, MicRead};
 use freefall_client_core::session::Confirmer;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush};
@@ -35,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::mic::Mic;
+use crate::brain::{self, StartedBrain};
 use crate::tray::{self, Chunker, HOTKEY_LABEL, Log, MODES, TAP_MS};
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -63,6 +65,19 @@ const EM_SETSEL: u32 = 0x00B1;
 const EM_SCROLLCARET: u32 = 0x00B7;
 /// Posted by a second launch: open the Ask window of the tray already running.
 const WM_SHOW_ASK: u32 = WM_APP + 3;
+/// CreateProcess flag: a console program (the brain's Python) gets no window.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The brain this tray started: it serves the tray only (owner proof) and
+/// lives until the tray quits, so the speech model loads once. Shared by the
+/// task threads; one task runs at a time.
+struct TrayBrain {
+    started: StartedBrain,
+    url: String,
+    token: String,
+}
+
+static BRAIN: Mutex<Option<TrayBrain>> = Mutex::new(None);
 
 /// What the worker thread reports.
 enum Worker {
@@ -538,14 +553,16 @@ fn go() {
         // A panic still ends the task in the window (Go comes back, Quit
         // is not left waiting); the session's Drop has let go of input.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            let (url, token) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED_EARLY.to_string());
             }
+            let args = runner::Args { brain: url, ..args };
             let ask = confirmer(tx.clone(), window);
-            super::run(&args, stop.clone(), Some(ask), Some(consent_gate()), None, |line| {
+            super::run(&args, stop.clone(), Some(ask), Some(consent_gate()), token, |line| {
                 post(&tx, Worker::Line(line))
             })
+            .map_err(with_brain_exit)
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -769,36 +786,87 @@ fn allow_clicked() {
     }
 }
 
-/// The brain answers on loopback, or the MSI's freefall-brain.cmd is started
-/// in its own minimized window and given a minute, as freefall.cmd does.
-fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(), String> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], 8765));
-    let answers = || TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok();
-    if answers() {
-        return Ok(());
+/// The brain for the next task, as `freefall-windows` gets it
+/// (`brain::ensure`), but kept for the tray's whole run: the one this tray
+/// started while it still runs; else, when nothing listens at the brain
+/// address, a new one with a fresh owner token, so the brain proves itself
+/// and grants the tray what only its owner gets (Drive) with no config file.
+/// A Freefall brain someone else runs is used as it is, unverified.
+/// Returns where to connect and the token to prove (None: unverified).
+fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option<String>), String> {
+    let mut slot = BRAIN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(b) = slot.as_mut() {
+        match b.started.exited() {
+            None => return Ok((b.url.clone(), Some(b.token.clone()))),
+            Some(why) => {
+                say(&why);
+                *slot = None;
+            }
+        }
     }
+    let unverified = || (DEFAULT_BRAIN_URL.to_string(), None);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let Some(launcher) = tray::brain_launchers(&exe).into_iter().find(|p| p.is_file()) else {
-        // Let the session report it, with the usual advice.
-        return Ok(());
+    let Some(python) = tray::brain_python(brain::bundled_python(&exe), std::env::var_os(tray::PYTHON_ENV)) else {
+        say(tray::NO_BRAIN_PYTHON);
+        return Ok(unverified());
     };
-    say("Starting the Freefall brain in its own window…");
-    // cmd's own quoting, not the C runtime's: see tray::brain_start_args.
-    std::process::Command::new("cmd.exe")
-        .raw_arg(tray::brain_start_args(&launcher)?)
-        .spawn()
-        .map_err(|e| format!("could not start {}: {e}", launcher.display()))?;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
-        if stop.load(Ordering::SeqCst) {
-            return Err(STOPPED_EARLY.into());
+    let asked = freefall_client_core::transport::loopback_addr(DEFAULT_BRAIN_URL)?;
+    match owner::place(asked, &|a| owner::listener(a, Duration::from_secs(1)))? {
+        Place::Use(_) => {
+            say(tray::UNVERIFIED_BRAIN);
+            Ok(unverified())
         }
-        std::thread::sleep(Duration::from_millis(500));
-        if answers() {
-            return Ok(());
+        Place::Start { addr, moved } => {
+            if let Some(note) = moved {
+                say(&note);
+            }
+            say(&format!(
+                "Starting the Freefall brain ({}). It stops when you quit Freefall.",
+                python.display()
+            ));
+            let token = owner::random_hex()?;
+            let mut cmd = brain::command(&python, addr, &token);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let started = StartedBrain::start_until(cmd, addr, brain::START_WAIT, &|| stop.load(Ordering::SeqCst))
+                .map_err(|e| {
+                    if e == brain::CANCELLED {
+                        STOPPED_EARLY.to_string()
+                    } else {
+                        e
+                    }
+                })?;
+            for note in started.notes() {
+                say(&format!("brain: {note}"));
+            }
+            let url = owner::url(addr);
+            *slot = Some(TrayBrain {
+                started,
+                url: url.clone(),
+                token: token.clone(),
+            });
+            Ok((url, Some(token)))
         }
     }
-    Err("the brain did not answer within a minute; open the \"Freefall brain\" window on the taskbar to see why".into())
+}
+
+/// A task's error, with the brain's own output when the brain this tray
+/// started has died (the next task starts a new one).
+fn with_brain_exit(error: String) -> String {
+    let mut slot = BRAIN.lock().unwrap_or_else(|e| e.into_inner());
+    match slot.as_mut().and_then(|b| b.started.exited()) {
+        Some(why) => {
+            *slot = None;
+            format!("{error}\n{why}")
+        }
+        None => error,
+    }
+}
+
+/// Quit: stop the brain this tray started (it would also exit on its own
+/// once the tray's end closes its stdin).
+fn stop_brain() {
+    let brain = BRAIN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(brain);
 }
 
 /// The task is over: Go comes back, Stop goes away, the window stops
@@ -881,10 +949,11 @@ fn talk() {
         );
         post(&tx, Worker::Line(tray::VOICE_DISCLOSURE.into()));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            let (url, token) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED_EARLY.to_string());
             }
+            let args = runner::Args { brain: url, ..args };
             let mic = || match mic_rx.try_recv() {
                 Ok(MicMsg::Read(MicRead::Released)) => {
                     post(&tx, Worker::Released);
@@ -904,10 +973,11 @@ fn talk() {
                 stop.clone(),
                 Some(ask),
                 Some(consent_gate()),
-                None,
+                token,
                 mic,
                 |line| post(&tx, Worker::Line(line)),
             )
+            .map_err(with_brain_exit)
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -1102,6 +1172,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_DESTROY => {
+                stop_brain();
                 PostQuitMessage(0);
                 LRESULT(0)
             }

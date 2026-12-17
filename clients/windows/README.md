@@ -59,18 +59,28 @@ task. Closing the window keeps Freefall in the tray; right-click the icon to
 quit. A second launch opens the first one's window.
 
 The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
-it never appears in a frame sent to the brain. If no brain answers and a
-`freefall-brain.cmd` sits next to the app (or one folder up, as in the MSI's
-install folder), the tray starts it in its own minimized window, as
-`freefall.cmd` does; otherwise start one with `freefall serve`. The MSI does
-not ship `freefall-tray` yet.
+it never appears in a frame sent to the brain. The MSI does not ship
+`freefall-tray` yet.
+
+**Its own brain.** When nothing listens at the brain address, the tray
+starts a brain itself, the way `freefall-windows` does (`src/brain.rs`): with
+the MSI's bundled Python (`brain\python\python.exe` one folder above `bin\`),
+or, for a source build, the Python named in `FREEFALL_PYTHON` (a venv with
+the brain installed). It gets a fresh owner token, runs without a window, and
+lives until you quit the tray, so the speech model loads once; if it dies,
+the next request starts a new one, and the log shows its output. Its planner,
+safety check and speech model come from your brain config
+(`~/.config/freefall/config.toml` or `FREEFALL_*` variables), since it
+starts with `--only-named-hosted`. Such a brain serves only this tray. A
+brain someone else runs at the address (`freefall serve`) is used as it is,
+unverified.
 
 **Consent.** Before the first screen frame of a run, the tray asks in a
 Yes / No box who receives your screen (the brain, and any model service it
 names), as `freefall-windows` asks in its terminal. A yes is kept in
 `~/.freefall/client-consent.json` and asked again only when the recipients
-change. The tray does not verify the brain yet (no owner token), so the log
-says "brain not verified".
+change. With the brain it started, the log says "brain verified"; with
+another one, "brain not verified".
 
 **Drive (preview).** The fourth mode moves your real mouse and types with
 your keyboard. The first time you pick it in a run, Freefall asks "Let
@@ -79,10 +89,10 @@ saved. While a Drive task runs, the Ask window hides (open it from the tray
 icon); moving the mouse or typing yourself takes over, and Esc twice stops
 everything and lets go of any key Freefall holds. Drive never clicks or types
 into Freefall's own window, and with a Private app it stays inside that app.
-The brain must allow it too: start it with a config file that has
-`drive_allowed = true` (`freefall serve --config drive.toml`). That lets any
-local client that asks get Drive from that brain, so use it only while you
-want Drive. `freefall-windows` (the command line) still refuses Drive.
+The brain must allow it too. The brain the tray started does, because the
+tray proves it is its owner; no config file is needed. A brain someone else
+runs grants Drive only with `drive_allowed = true` in its config, which lets
+any local client that asks get Drive, so use that only while you want Drive. `freefall-windows` (the command line) still refuses Drive.
 
 **Confirmations.** When the safety gate asks before a step (sending,
 deleting, paying, a password, or typing a space when it cannot tell what has

@@ -10,7 +10,8 @@
 //! after the user says yes in its consent dialog (once per run, never saved);
 //! the command-line client still refuses it.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 use freefall_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
 use freefall_client_core::runner::{self, Args};
@@ -215,31 +216,25 @@ pub fn stop_events(t: f64) -> Vec<UserEvent> {
     vec![esc, esc]
 }
 
-/// Where the MSI puts the brain launcher relative to the tray app
-/// (`<install>\bin\freefall-tray.exe`, `<install>\freefall-brain.cmd`),
-/// nearest first. A source build has neither and expects `freefall serve`.
-pub fn brain_launchers(exe: &Path) -> Vec<PathBuf> {
-    let Some(dir) = exe.parent() else { return Vec::new() };
-    let mut out = vec![dir.join(BRAIN_LAUNCHER)];
-    if let Some(install) = dir.parent() {
-        out.push(install.join(BRAIN_LAUNCHER));
-    }
-    out
+/// The Python the tray starts its brain with: the MSI's bundled brain
+/// (`brain::bundled_python`), else, for a source build, the Python named in
+/// `FREEFALL_PYTHON` (a venv with the brain installed). None: the tray
+/// starts no brain and uses one that already listens, unverified.
+pub fn brain_python(bundled: Option<PathBuf>, from_env: Option<OsString>) -> Option<PathBuf> {
+    bundled.or_else(|| from_env.filter(|p| !p.is_empty()).map(PathBuf::from))
 }
 
-const BRAIN_LAUNCHER: &str = "freefall-brain.cmd";
+/// The variable a source build names its brain's Python in.
+pub const PYTHON_ENV: &str = "FREEFALL_PYTHON";
 
-/// cmd.exe's arguments to start the launcher in its own minimized window,
-/// as freefall.cmd does: `start "<title>" /min "<launcher>"`. Passed raw:
-/// the C runtime's `\"` escaping means nothing to cmd. A path with a quote
-/// (not a legal Windows file name) is refused rather than spliced in.
-pub fn brain_start_args(launcher: &Path) -> Result<String, String> {
-    let path = launcher.to_string_lossy();
-    if path.contains('"') {
-        return Err(format!("refusing a brain launcher path with a quote: {path}"));
-    }
-    Ok(format!(r#"/d /c start "Freefall brain" /min "{path}""#))
-}
+/// Logged when the tray uses a brain it did not start.
+pub const UNVERIFIED_BRAIN: &str = "Using the Freefall brain already running at this address. \
+    The tray did not start it, so it cannot prove it is yours: Drive is refused unless that brain's \
+    config allows it (drive_allowed). Stop that brain and ask again to let the tray start its own.";
+
+/// Logged when there is no brain Python to start.
+pub const NO_BRAIN_PYTHON: &str = "No brain to start here: no bundled brain next to the tray, and \
+    FREEFALL_PYTHON is not set. Using whatever brain listens, unverified.";
 
 /// The last line of a run in the log.
 pub fn outcome_line(result: &Result<(), String>, user_stopped: bool) -> String {
@@ -250,7 +245,7 @@ pub fn outcome_line(result: &Result<(), String>, user_stopped: bool) -> String {
         Ok(()) => "Done.".into(),
         Err(e) if e.starts_with("cannot reach the brain") => format!(
             "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start one with `freefall serve`, \
-             or open Freefall from the Start menu (the MSI) so its brain starts, then ask again."
+             or set {PYTHON_ENV} to a Python with the brain installed so the tray starts its own, then ask again."
         ),
         Err(e) => format!("Stopped: {e}"),
     }
@@ -362,27 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn the_brain_launcher_is_looked_up_next_to_the_install() {
-        let exe = Path::new("C").join("Freefall").join("bin").join("freefall-tray.exe");
-        let found = brain_launchers(&exe);
-        assert_eq!(
-            found,
-            vec![
-                Path::new("C").join("Freefall").join("bin").join("freefall-brain.cmd"),
-                Path::new("C").join("Freefall").join("freefall-brain.cmd"),
-            ]
-        );
-        assert!(brain_launchers(Path::new("")).is_empty());
-    }
-
-    #[test]
-    fn the_brain_starts_in_its_own_minimized_window() {
-        let launcher = Path::new(r"C:\Program Files\Freefall\freefall-brain.cmd");
-        assert_eq!(
-            brain_start_args(launcher).unwrap(),
-            r#"/d /c start "Freefall brain" /min "C:\Program Files\Freefall\freefall-brain.cmd""#
-        );
-        assert!(brain_start_args(Path::new(r#"C:\a"&calc&"\b.cmd"#)).is_err());
+    fn the_bundled_brain_comes_first_then_freefall_python() {
+        let bundled = PathBuf::from(r"C:\Freefall\brain\python\python.exe");
+        let venv = OsString::from(r"C:\ft\venv\Scripts\python.exe");
+        assert_eq!(brain_python(Some(bundled.clone()), Some(venv.clone())), Some(bundled));
+        assert_eq!(brain_python(None, Some(venv.clone())), Some(PathBuf::from(venv)));
+        assert_eq!(brain_python(None, Some(OsString::new())), None, "blank is unset");
+        assert_eq!(brain_python(None, None), None);
     }
 
     #[test]
