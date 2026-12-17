@@ -230,11 +230,33 @@ pub const PYTHON_ENV: &str = "FREEFALL_PYTHON";
 /// Logged when the tray uses a brain it did not start.
 pub const UNVERIFIED_BRAIN: &str = "Using the Freefall brain already running at this address. \
     The tray did not start it, so it cannot prove it is yours: Drive is refused unless that brain's \
-    config allows it (drive_allowed). Stop that brain and ask again to let the tray start its own.";
+    config allows it (drive_allowed), and a brain another Freefall started (one left from an earlier \
+    tray, say) refuses this tray altogether. Stop that brain and ask again to let the tray start its own.";
 
 /// Logged when there is no brain Python to start.
 pub const NO_BRAIN_PYTHON: &str = "No brain to start here: no bundled brain next to the tray, and \
     FREEFALL_PYTHON is not set. Using whatever brain listens, unverified.";
+
+/// A run error that says the brain stopped answering while still running:
+/// it took nothing for a while, or (unless `fresh`: the brain was started
+/// for this run and may still be loading) a session's handshake timed out.
+/// Other handshake failures mean the brain answered.
+pub fn brain_is_stuck(error: &str, fresh: bool) -> bool {
+    error.starts_with(freefall_client_core::transport::STOPPED_READING)
+        || (!fresh && error.starts_with("handshake failed") && error.contains("timed out"))
+}
+
+/// A run's line saying a stop could not reach the brain because it stopped
+/// reading (the session's log, prefixed "log: ").
+pub fn brain_not_told(line: &str) -> bool {
+    line.strip_prefix("log: ")
+        .and_then(|l| l.strip_prefix(freefall_client_core::session::BRAIN_NOT_TOLD))
+        .is_some_and(|e| e.starts_with(freefall_client_core::transport::STOPPED_READING))
+}
+
+/// Logged after the tray stopped a brain that stopped answering.
+pub const STUCK_BRAIN_STOPPED: &str =
+    "The tray stopped its brain, which had stopped answering. The next request starts a new one.";
 
 /// The last line of a run in the log.
 pub fn outcome_line(result: &Result<(), String>, user_stopped: bool) -> String {
@@ -437,6 +459,29 @@ mod tests {
             outcome_line(&Err("task stopped".into()), false),
             "Stopped: task stopped"
         );
+    }
+
+    #[test]
+    fn a_brain_that_stopped_answering_is_recognised() {
+        use freefall_client_core::session::BRAIN_NOT_TOLD;
+        use freefall_client_core::transport::STOPPED_READING;
+        let stopped_reading =
+            format!("{STOPPED_READING} (it took nothing for 10.0 s; it may be hung), so this run ends");
+        assert!(brain_is_stuck(&stopped_reading, true) && brain_is_stuck(&stopped_reading, false));
+        let timed_out = "handshake failed: IO error: timed out";
+        assert!(brain_is_stuck(timed_out, false));
+        assert!(
+            !brain_is_stuck(timed_out, true),
+            "a brain still loading gets another chance"
+        );
+        assert!(
+            !brain_is_stuck("handshake failed: HTTP error: 403", false),
+            "it answered"
+        );
+        assert!(!brain_is_stuck("task stopped", false) && !brain_is_stuck("cannot reach the brain: refused", false));
+        assert!(brain_not_told(&format!("log: {BRAIN_NOT_TOLD}{stopped_reading}")));
+        assert!(!brain_not_told(&format!("log: {BRAIN_NOT_TOLD}peer gone")));
+        assert!(!brain_not_told(&stopped_reading));
     }
 
     #[test]

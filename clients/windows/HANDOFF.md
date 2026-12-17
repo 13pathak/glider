@@ -215,8 +215,31 @@ Checked live on the user's desktop:
      process-wide slot until Quit, and restarts if it died.
    - Checked by script: a venv brain started that way with a token gives
      "brain verified"; a wrong token is refused (exit 3).
+   - First live try (17 Dec) hung for an hour after "brain verified", and
+     Stop / Quit did nothing. Two causes, both fixed:
+     - **Brain:** `exit_with_app` (cli.py) kept a blocking read on the stdin
+       pipe. On Windows that stalls a DLL load in another thread: the speech
+       preload's `import numpy` hung holding the import lock, so the first
+       task did too (brain stuck at ~15 MB). Now Windows polls the pipe with
+       `PeekNamedPipe` (`_windows_pipe_watch`). `freefall-windows`' bundled
+       brain start had the same latent bug.
+     - **Client:** writes to a brain that stopped reading blocked forever, so
+       Stop was never polled. `transport.rs` now sets a 10 s write timeout
+       (`WRITE_WAIT`), remembers a broken connection so nothing blocks twice,
+       and a user's stop against a dead brain ends as a stop, not an error
+       (`session.rs` `after_stop`, `poll_user`).
+     - Tray: a brain that stopped answering is dropped and the next request
+       starts a new one (`after_run`); Quit during a stuck task drops it too.
    - Still to check live: tray log says "brain verified", Drive works with no
      `--config`, a second request reuses the brain, Quit stops it.
+   - Known, not fixed: the brain's output during a run is not shown live (only
+     its startup notes, or everything if it dies); with a moved port, the
+     disclosure line and "No brain answered" still name 8765.
+   - Python tests failing on this PC before and after these changes:
+     `test_msi_paths` (2), `test_msi_rustflags` (2),
+     `test_lines_parity_fixture`, `test_live_burst` (1 each). Run the suite
+     with `USERPROFILE` pointing at an empty folder, or the user's
+     `~/.config/freefall/config.toml` leaks into tests.
 2. **The last Drive rails, live.** Still tested only with fakes:
    - A SendInput batch that Windows cuts short (UIPI, a secure desktop).
    - Drive clicks in full screen. Only Private-mode typing was tried.

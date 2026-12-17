@@ -53,6 +53,9 @@ impl ClientConfig {
 }
 
 /// `start` with an owner token, when the brain did not prove it holds it.
+/// Starts the log line of a stop the brain could not be told about.
+pub const BRAIN_NOT_TOLD: &str = "stopped, but the brain was not told: ";
+
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
      this launch started, so nothing was sent. Another program may hold the port; close Freefall and start it again";
 
@@ -554,7 +557,21 @@ impl<T: Transport> Client<T> {
             self.finished.push(result);
             self.queue.pop_front();
         }
-        self.send_results()
+        let reported = self.send_results();
+        self.after_stop(reported)
+    }
+
+    /// A send's outcome, except that once the user stopped the run (input
+    /// already let go), a brain that cannot be told (hung, gone) is logged,
+    /// not an error: the run ends as the user's stop.
+    fn after_stop(&mut self, sent: Result<(), String>) -> Result<(), String> {
+        match sent {
+            Err(e) if self.stopped => {
+                self.log.push(format!("{BRAIN_NOT_TOLD}{e}"));
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     fn send_results(&mut self) -> Result<(), String> {
@@ -691,14 +708,22 @@ impl<T: Transport> Client<T> {
             None => return Ok(Decision::Ignore),
         };
         let mut strongest = Decision::Ignore;
+        let mut failed = None;
+        // Every event counts: a takeover the brain could not be told about
+        // must not hide an Esc twice in the same poll (the Stop button sends
+        // both Escs at once).
         for e in events {
-            match self.on_user_event(e)? {
-                Decision::KillAll => strongest = Decision::KillAll,
-                Decision::Interrupt if strongest == Decision::Ignore => strongest = Decision::Interrupt,
-                _ => {}
+            match self.on_user_event(e) {
+                Ok(Decision::KillAll) => strongest = Decision::KillAll,
+                Ok(Decision::Interrupt) if strongest == Decision::Ignore => strongest = Decision::Interrupt,
+                Ok(_) => {}
+                Err(e) => failed = failed.or(Some(e)),
             }
         }
-        Ok(strongest)
+        match failed {
+            Some(e) if strongest != Decision::KillAll => Err(e),
+            _ => Ok(strongest),
+        }
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
@@ -798,6 +823,10 @@ impl<T: Transport> Client<T> {
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        if self.stopped {
+            // Already stopped and let go: nothing more to tell the brain.
+            return Ok(Decision::Ignore);
+        }
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -823,8 +852,11 @@ impl<T: Transport> Client<T> {
             cmd_ids,
             released,
         };
-        self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
+        // Both, even when the first fails: send_results also keeps the
+        // interrupted commands' results for the run's report.
+        let nacked = self.send(ev::INPUT_NACK, &nack);
+        let reported = self.send_results();
+        self.after_stop(nacked.and(reported))?;
         Ok(d)
     }
 

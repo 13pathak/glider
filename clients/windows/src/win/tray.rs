@@ -509,6 +509,15 @@ fn quit(window: HWND) {
     if RX.with(|rx| rx.borrow().is_some()) {
         QUITTING.set(true);
         stop_task();
+        // A task stuck on a brain that stopped answering ends once its
+        // brain is gone. try_lock: a brain still starting holds the slot
+        // (Stop cancels that start), and the UI thread must never wait.
+        if let Ok(mut slot) = BRAIN.try_lock() {
+            if slot.is_some() {
+                drop(slot.take());
+                log_line("Stopped the brain so the task can end.");
+            }
+        }
         log_line("Quitting once the task has stopped…");
         return;
     }
@@ -553,16 +562,20 @@ fn go() {
         // A panic still ends the task in the window (Go comes back, Quit
         // is not left waiting); the session's Drop has let go of input.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (url, token) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            let (url, token, fresh) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED_EARLY.to_string());
             }
             let args = runner::Args { brain: url, ..args };
             let ask = confirmer(tx.clone(), window);
-            super::run(&args, stop.clone(), Some(ask), Some(consent_gate()), token, |line| {
+            let not_told = Cell::new(false);
+            let result = super::run(&args, stop.clone(), Some(ask), Some(consent_gate()), token, |line| {
+                not_told.set(not_told.get() || tray::brain_not_told(&line));
                 post(&tx, Worker::Line(line))
+            });
+            after_run(result, fresh, not_told.get(), |line| {
+                post(&tx, Worker::Line(line.into()))
             })
-            .map_err(with_brain_exit)
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -792,19 +805,20 @@ fn allow_clicked() {
 /// address, a new one with a fresh owner token, so the brain proves itself
 /// and grants the tray what only its owner gets (Drive) with no config file.
 /// A Freefall brain someone else runs is used as it is, unverified.
-/// Returns where to connect and the token to prove (None: unverified).
-fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option<String>), String> {
+/// Returns where to connect, the token to prove (None: unverified), and
+/// whether this call started the brain.
+fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option<String>, bool), String> {
     let mut slot = BRAIN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(b) = slot.as_mut() {
         match b.started.exited() {
-            None => return Ok((b.url.clone(), Some(b.token.clone()))),
+            None => return Ok((b.url.clone(), Some(b.token.clone()), false)),
             Some(why) => {
                 say(&why);
                 *slot = None;
             }
         }
     }
-    let unverified = || (DEFAULT_BRAIN_URL.to_string(), None);
+    let unverified = || (DEFAULT_BRAIN_URL.to_string(), None, false);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let Some(python) = tray::brain_python(brain::bundled_python(&exe), std::env::var_os(tray::PYTHON_ENV)) else {
         say(tray::NO_BRAIN_PYTHON);
@@ -844,22 +858,36 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option
                 url: url.clone(),
                 token: token.clone(),
             });
-            Ok((url, Some(token)))
+            Ok((url, Some(token), true))
         }
     }
 }
 
-/// A task's error, with the brain's own output when the brain this tray
-/// started has died (the next task starts a new one).
-fn with_brain_exit(error: String) -> String {
+/// A task's outcome, with the brain's own output when the brain this tray
+/// started has died. A brain that stopped answering is stopped too, since
+/// it would fail every later task the same way: it took nothing for a while
+/// (the run's error, or a stop it could not be told about, `not_told`), or
+/// a session got no handshake from a brain this task did not just start
+/// (`fresh`: one still loading gets the benefit of the doubt). The next
+/// task starts a new one.
+fn after_run(result: Result<(), String>, fresh: bool, not_told: bool, say: impl Fn(&str)) -> Result<(), String> {
     let mut slot = BRAIN.lock().unwrap_or_else(|e| e.into_inner());
-    match slot.as_mut().and_then(|b| b.started.exited()) {
-        Some(why) => {
-            *slot = None;
-            format!("{error}\n{why}")
-        }
-        None => error,
+    let Some(b) = slot.as_mut() else { return result };
+    if let Some(why) = b.started.exited() {
+        drop(slot.take());
+        return result.map_err(|e| format!("{e}\n{why}"));
     }
+    let stuck = not_told || result.as_ref().err().is_some_and(|e| tray::brain_is_stuck(e, fresh));
+    if !stuck {
+        return result;
+    }
+    let brain = slot.take();
+    drop(slot);
+    drop(brain);
+    if result.is_ok() {
+        say(tray::STUCK_BRAIN_STOPPED);
+    }
+    result.map_err(|e| format!("{e}\n{}", tray::STUCK_BRAIN_STOPPED))
 }
 
 /// Quit: stop the brain this tray started (it would also exit on its own
@@ -949,7 +977,7 @@ fn talk() {
         );
         post(&tx, Worker::Line(tray::VOICE_DISCLOSURE.into()));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let (url, token) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            let (url, token, fresh) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED_EARLY.to_string());
             }
@@ -968,16 +996,22 @@ fn talk() {
                 Err(TryRecvError::Disconnected) => MicRead::Failed("the recording stopped".into()),
             };
             let ask = confirmer(tx.clone(), window);
-            super::run_voice(
+            let not_told = Cell::new(false);
+            let result = super::run_voice(
                 &args,
                 stop.clone(),
                 Some(ask),
                 Some(consent_gate()),
                 token,
                 mic,
-                |line| post(&tx, Worker::Line(line)),
-            )
-            .map_err(with_brain_exit)
+                |line| {
+                    not_told.set(not_told.get() || tray::brain_not_told(&line));
+                    post(&tx, Worker::Line(line))
+                },
+            );
+            after_run(result, fresh, not_told.get(), |line| {
+                post(&tx, Worker::Line(line.into()))
+            })
         }))
         .unwrap_or_else(|_| Err("the task crashed; nothing more runs for it".into()));
         post(&tx, Worker::Finished(result));
@@ -1099,7 +1133,11 @@ fn drain_worker() {
             Worker::Tapped => {
                 end_task();
                 if let Some(ui) = UI.get() {
-                    show(ui.window);
+                    if QUITTING.get() {
+                        quit(ui.window);
+                    } else {
+                        show(ui.window);
+                    }
                 }
             }
             Worker::Finished(result) => {

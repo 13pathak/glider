@@ -646,6 +646,44 @@ fn escape_twice_releases_what_the_agent_holds() {
 }
 
 #[test]
+fn escape_twice_still_stops_and_lets_go_when_the_brain_cannot_be_told() {
+    // A hung or vanished brain: the user's own stop must not end as an error.
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    drop(brain);
+    // The first Esc is a takeover (the agent holds a key): it lets go, and
+    // telling the gone brain fails like any send.
+    assert!(c.on_user_event(esc(1.0)).is_err());
+    assert!(h.held.borrow().is_empty());
+    assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(
+        c.log
+            .iter()
+            .any(|l| l.starts_with("stopped, but the brain was not told")),
+        "{:?}",
+        c.log
+    );
+}
+
+#[test]
+fn the_stop_buttons_two_escs_stop_the_run_even_when_the_brain_is_gone() {
+    // Stop sends both Escs in one poll. The first is a takeover the gone brain
+    // cannot be told about; it must not hide the second, which stops the run.
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold shift")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    drop(brain);
+    c.set_user_monitor(monitor(vec![vec![esc(1.0), esc(1.2)]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(h.held.borrow().is_empty());
+    // Stopped: later events tell the brain nothing more.
+    assert_eq!(c.on_user_event(esc(2.0)).unwrap(), Decision::Ignore);
+}
+
+#[test]
 fn a_stop_mid_drag_lets_go_where_the_button_went_down() {
     // Esc twice, a takeover or exit while the agent drags: letting go over
     // whatever the pointer was dragged onto would fire it.
