@@ -111,6 +111,10 @@ behaviour) and the commits on this branch.
    - A deliberate mouse movement (3 moves within 0.25 s, `hooks::MoveBurst`)
      stops a line being typed, not only the next command.
    - A run the user stopped ends with "Stopped by you." instead of "Done.".
+8. `f000aa6`: Esc answers No while the Allow prompt is up. The session reads
+   no input while it waits for the answer, so before this, Esc did nothing
+   until the prompt timed out. Mouse movement does not answer, since it is
+   how Allow is reached.
 
 Checked live on the user's desktop:
 - Background typing in Notepad.
@@ -122,13 +126,18 @@ Checked live on the user's desktop:
     typing", then "stopped: Esc pressed twice").
   - Moving the mouse stopped the line mid-way (after `d805369`).
   - No key was left held down afterwards (GetAsyncKeyState over all keys).
+- Held keys (after `f000aa6`, run by script with the user's Drive consent):
+  - "hold the shift key, then type hello world, then release shift".
+  - The prompt showed "(held: shift)" with Shift really down.
+  - Esc twice gave "Esc pressed, declined" and "stopped: Esc pressed
+    twice", and Shift came up within 0.1 s.
+  - Shift was also released every time a prompt timed out.
 
 ## What is next (in rough order)
 
-1. **The rest of Drive's safety rails, live.** Esc twice and mouse takeover
-   while typing passed on a real desktop. Still tested only with fakes:
-   - Keys Freefall holds (a command like "hold shift") being released on
-     Esc twice or a takeover.
+1. **The rest of Drive's safety rails, live.** Esc twice, mouse takeover
+   and the release of held keys passed on a real desktop. Still tested only
+   with fakes:
    - A SendInput batch that Windows cuts short (UIPI, a secure desktop).
    - Drive clicks in full screen. Only Private-mode typing was tried.
 
@@ -151,6 +160,12 @@ Checked live on the user's desktop:
      `stale_target`, and the first planner reply was slow (30 to 55 s).
 
 ## Gotchas met so far
+
+- Drive with a Private app needs that app in front when the task starts:
+  "hold shift" etc. fail with `off_target_window` if the Freefall window
+  (or anything else) is in front. Click into the app before the shortcut.
+- The safety gate may let several rounds of typing through without asking
+  and ask only later; a test that waits for the prompt must expect that.
 
 - Windows 11 Notepad's text box is `RichEditD2DPT`: post characters to it,
   not to the top-level window.
