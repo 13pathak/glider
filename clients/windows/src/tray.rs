@@ -232,8 +232,11 @@ pub fn brain_start_args(launcher: &Path) -> Result<String, String> {
 }
 
 /// The last line of a run in the log.
-pub fn outcome_line(result: &Result<(), String>) -> String {
+pub fn outcome_line(result: &Result<(), String>, user_stopped: bool) -> String {
     match result {
+        // The runner ends a run the user stopped (Esc twice, a spoken
+        // "stop") without an error; it is still not done.
+        Ok(()) if user_stopped => "Stopped by you.".into(),
         Ok(()) => "Done.".into(),
         Err(e) if e.starts_with("cannot reach the brain") => format!(
             "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start one with `freefall serve`, \
@@ -241,6 +244,11 @@ pub fn outcome_line(result: &Result<(), String>) -> String {
         ),
         Err(e) => format!("Stopped: {e}"),
     }
+}
+
+/// A run's line saying the user stopped it (the runner's wording).
+pub fn is_user_stop(line: &str) -> bool {
+    line.starts_with("stopped: ") || line == "heard: stop"
 }
 
 /// The Ask window's log: the newest lines, Windows line endings, capped so
@@ -412,9 +420,17 @@ mod tests {
 
     #[test]
     fn outcomes_say_what_to_do_next() {
-        assert_eq!(outcome_line(&Ok(())), "Done.");
-        assert!(outcome_line(&Err("cannot reach the brain: connection refused".into())).contains("freefall serve"));
-        assert_eq!(outcome_line(&Err("task stopped".into())), "Stopped: task stopped");
+        assert_eq!(outcome_line(&Ok(()), false), "Done.");
+        assert_eq!(outcome_line(&Ok(()), true), "Stopped by you.");
+        assert!(is_user_stop("stopped: Esc pressed twice") && is_user_stop("heard: stop"));
+        assert!(!is_user_stop("heard: stop the music") && !is_user_stop("Stopped: task stopped"));
+        assert!(
+            outcome_line(&Err("cannot reach the brain: connection refused".into()), false).contains("freefall serve")
+        );
+        assert_eq!(
+            outcome_line(&Err("task stopped".into()), false),
+            "Stopped: task stopped"
+        );
     }
 
     #[test]

@@ -84,6 +84,10 @@ enum Worker {
 /// The confirmation on screen: who waits for the answer, and when.
 struct Pending {
     reply: Sender<bool>,
+    /// The window in front when the prompt appeared (the app being worked
+    /// on). Clicking Allow brings this window forward; in Drive the app
+    /// goes back in front before the step runs.
+    front: isize,
     summary: String,
     shown: Instant,
     deadline: Instant,
@@ -125,6 +129,8 @@ thread_local! {
     static DRIVE_OK: Cell<bool> = const { Cell::new(false) };
     /// The running task drives: the window stays out of the way.
     static DRIVING: Cell<bool> = const { Cell::new(false) };
+    /// The running task printed that the user stopped it.
+    static USER_STOPPED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The tray app's entry point; returns the process exit code.
@@ -623,6 +629,8 @@ fn ask_user(summary: String, seconds: u64, reply: Sender<bool>) {
     PENDING.with(|p| {
         *p.borrow_mut() = Some(Pending {
             reply,
+            // SAFETY: a plain read.
+            front: unsafe { GetForegroundWindow() }.0 as isize,
             summary: summary.clone(),
             shown: now,
             deadline: now + Duration::from_secs(seconds),
@@ -670,6 +678,21 @@ fn answer(yes: Option<bool>) {
         return;
     };
     let approved = yes == Some(true);
+    if DRIVING.get() {
+        // Out of the way first: the step runs as soon as the reply is sent,
+        // and Drive refuses to type into this window.
+        if let Some(ui) = UI.get() {
+            // SAFETY: a window this thread owns; the other is only brought
+            // forward (this process is in front, so Windows allows it).
+            unsafe {
+                let _ = ShowWindow(ui.window, SW_HIDE);
+                let front = HWND(p.front as *mut _);
+                if front != ui.window && !front.0.is_null() {
+                    let _ = SetForegroundWindow(front);
+                }
+            }
+        }
+    }
     let _ = p.reply.send(approved);
     if let Some(ui) = UI.get() {
         // SAFETY: controls and a timer of a window this thread owns.
@@ -677,14 +700,6 @@ fn answer(yes: Option<bool>) {
             let _ = KillTimer(Some(ui.window), TIMER_CONFIRM);
             for h in [ui.prompt, ui.allow, ui.deny] {
                 let _ = ShowWindow(h, SW_HIDE);
-            }
-        }
-    }
-    if DRIVING.get() {
-        if let Some(ui) = UI.get() {
-            // SAFETY: a window this thread owns.
-            unsafe {
-                let _ = ShowWindow(ui.window, SW_HIDE);
             }
         }
     }
@@ -938,7 +953,12 @@ fn drain_worker() {
     });
     for m in messages {
         match m {
-            Worker::Line(line) => log_line(&line),
+            Worker::Line(line) => {
+                if tray::is_user_stop(&line) {
+                    USER_STOPPED.set(true);
+                }
+                log_line(&line)
+            }
             Worker::Confirm {
                 summary,
                 seconds,
@@ -961,7 +981,7 @@ fn drain_worker() {
                 }
             }
             Worker::Finished(result) => {
-                log_line(&tray::outcome_line(&result));
+                log_line(&tray::outcome_line(&result, USER_STOPPED.replace(false)));
                 end_task();
                 if let Some(ui) = UI.get() {
                     if QUITTING.get() {
