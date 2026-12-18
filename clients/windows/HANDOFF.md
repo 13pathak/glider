@@ -244,11 +244,41 @@ Checked live on the user's desktop:
      `test_lines_parity_fixture`, `test_live_burst` (1 each). Run the suite
      with `USERPROFILE` pointing at an empty folder, or the user's
      `~/.config/freefall/config.toml` leaks into tests.
-2. **The last Drive rails, live.** Still tested only with fakes:
-   - A SendInput batch that Windows cuts short (UIPI, a secure desktop).
-   - Drive clicks in full screen. Only Private-mode typing was tried.
+2. **The last Drive rails, live.** Done 18 Dec (tray, Gemini Flash Lite):
+   - Full-screen Drive click: "click the Edit menu in Notepad" opened it.
+   - Private notepad, "click the Windows Start button": the brain refused
+     `press win` (private_refused) four times, then the tray refused
+     `click` near the taskbar with off_target_window. Nothing outside ran.
+   - **Found and fixed (`4451ae4`): UIPI drops input silently.** With a
+     Notepad run as administrator in front, `press enter` came back ok=true
+     and never arrived (SendInput reports every record sent). Drive now
+     refuses a batch aimed at a window of a higher integrity level (keys:
+     the window in front; pointer: the window under each point), and the
+     typing watch checks between characters: "blocked_by_windows: ...".
+     Retested live: a click on the admin Notepad was refused.
+   - Secure desktop: a UAC prompt raised mid-typing (a script started an
+     admin `cmd` once 2 new digit groups showed in Notepad; the user
+     answered No) cut the batch: "SendInput was blocked part way (UIPI or a
+     secure desktop); held keys released". No key left down.
+   - Not testable live: release on exit (any user action to quit is a
+     takeover first). Tested with fakes.
 
-   The TODO(drive) note in `clients/core/src/runner.rs` lists them.
+   Found on the way, not fixed (the user chose to look at them later):
+   - **A misheard voice request drives.** In full-screen Drive the brain
+     heard "Bom", the planner invented a task (`press win`, `type
+     "notepad"`, ...), and the Start menu opened before the gate asked at
+     `press return`. Idea: in Drive, show what was heard and wait for OK.
+   - Full screen with 0 elements in the table: the planner opened Notepad
+     through the Start menu instead of clicking the open one.
+   - The planner pressed `ctrl+a`, `backspace` unasked (in a new tab it
+     opened); the gate allowed it.
+   - **Push to talk does not work while an admin window is in front.**
+     Windows hides key state from a lower-level app, so a hold reads as a
+     tap. Esc twice is affected likewise (the disclosure says so).
+   - Scripts in this app's shell cannot use the tray's window handles
+     (FindWindow returns 0; UI Automation shows the controls without
+     patterns). Read results from `C:\ft\brain-runs` instead, and Notepad's
+     text with UI Automation.
 3. **Focus reporting without a Private app.** Today `ax_focus` is sent only in
    Private mode (`report_focus` in `clients/core/src/session.rs`). In full
    screen, the gate asks before every typed text with a space.

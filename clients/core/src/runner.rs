@@ -65,11 +65,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
     // The command line never drives: only an app with a consent dialog sets
-    // Args::drive_consent (the Windows tray does). TODO(drive): of the drive
-    // fixes from the #55 review, Esc twice, takeover while typing and held
-    // keys released on Esc twice have run on a real Windows desktop (the
-    // tray, Private notepad); a cut-short SendInput, exit, and drive points
-    // refused outside the target (keys::require_on_target) have not.
+    // Args::drive_consent (the Windows tray does). The drive fixes from the
+    // #55 review have run on a real Windows desktop (the tray): Esc twice,
+    // takeover while typing, held keys released, points refused outside the
+    // Private target, a SendInput cut short by a UAC secure desktop, and
+    // input refused before it goes to an app run as administrator (UIPI
+    // drops it while SendInput reports it sent). TODO(drive): release on
+    // exit is tested only with fakes (any user action to quit is a takeover
+    // first).
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
