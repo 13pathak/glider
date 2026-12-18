@@ -307,8 +307,18 @@ Checked live on the user's desktop:
    `+crt-static` needs no Visual C++ DLL; the build script, run with real
    program bytes, copies and checks both (`test_msi_paths` and
    `test_msi_rustflags` fail upstream too: their fake exe is not a PE file).
-   Not checked here: a full `build-msi.ps1` (downloads Python and WiX) and
-   `check-msi.ps1` (needs admin, installs per machine). Known limits:
+   Full `build-msi.ps1` run 18 Dec on this PC: it built
+   Freefall-0.3.0-x64.msi (31.6 MB) and `check_msi.py tables` passes, with
+   both Start menu entries and `bin\freefall-tray.exe`. Two things that
+   build needed on this PC:
+   - a short checkout path (`git worktree add --detach C:/ft/msi`): the
+     session folder's path is too long for the linker (LNK1104);
+   - the .NET 8 SDK for WiX, installed with Microsoft's signed
+     dotnet-install.ps1 into `C:\ft\dotnet` (put it on PATH and set
+     DOTNET_ROOT for the build). Its first run also made an untrusted
+     ASP.NET HTTPS development certificate in the user's certificate store.
+   Not checked yet: `check-msi.ps1` (needs admin, installs per machine and
+   changes the machine PATH). Known limits:
    - The bundled brain has no local speech (onnx-asr is not in
      `scripts/brain-lock-windows.txt`): voice in an installed tray needs a
      hosted speech service named in the config.
