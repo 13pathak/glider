@@ -28,6 +28,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+# A per-machine install needs an elevated shell: with /qn, msiexec cannot ask
+# for it and fails late with 1603 (Error 1925).
+$Me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $Me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  throw "run this from a PowerShell window opened with Run as administrator"
+}
 
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 if (-not $Version) {
