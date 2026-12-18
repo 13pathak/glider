@@ -317,8 +317,13 @@ Checked live on the user's desktop:
      dotnet-install.ps1 into `C:\ft\dotnet` (put it on PATH and set
      DOTNET_ROOT for the build). Its first run also made an untrusted
      ASP.NET HTTPS development certificate in the user's certificate store.
-   Not checked yet: `check-msi.ps1` (needs admin, installs per machine and
-   changes the machine PATH). Known limits:
+   `check-msi.ps1` passed 18 Dec, run by the user from an administrator
+   PowerShell (this app's Terminal tab is not elevated: msiexec then fails
+   with 1603 / Error 1925, and the script now says so up front): install,
+   Apps and features, both commands on PATH, the brain by name, both Start
+   menu entries (Freefall Tray -> bin\freefall-tray.exe), the installed
+   brain imports, and the uninstall removes it all. The installed tray was
+   not started (the check uninstalls at once). Known limits:
    - The bundled brain has no local speech (onnx-asr is not in
      `scripts/brain-lock-windows.txt`): voice in an installed tray needs a
      hosted speech service named in the config.
