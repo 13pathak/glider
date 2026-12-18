@@ -13,6 +13,10 @@ behaviour) and `git log` on this branch.
     `git push origin windows/tray-app` and
     `git push origin windows/tray-app:main`.
 - Upstream is `walidboulanouar/freefall`. Its **0.3.0** release is merged in.
+- On 18 Dec the user detached `13pathak/freefall` from upstream's fork network
+  (GitHub "Leave fork network"; permanent): it is a standalone repository and
+  the user keeps their work there. No pull requests go to upstream. Its public
+  code can still be fetched from the `upstream` remote.
   - No pull request has been opened there.
   - The user wants one only after the remaining Drive tests pass, and only
     with their go-ahead on the title and text.
@@ -346,7 +350,12 @@ Checked live on the user's desktop:
    - Nothing starts at sign-in (the user's call).
    - A running tray locks its exe during an upgrade or uninstall (Windows
      asks to close it).
-5. Then, with the user's OK, a pull request to upstream (see above).
+5. ~~A pull request to upstream~~: dropped 18 Dec. The user keeps the work in
+   their own repository, now detached from the fork network (see the top).
+6. Live mode (commit `7e7d53d`, 18 Dec): a Start Live / Stop Live button in
+   the tray and `--live` on the command line. Tested with a scripted brain and
+   against the real brain's fake Live model. Not yet tried live with Gemini
+   Live: first in Private notepad, Background mode.
 6. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.
