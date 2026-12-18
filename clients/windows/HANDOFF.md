@@ -322,8 +322,24 @@ Checked live on the user's desktop:
    with 1603 / Error 1925, and the script now says so up front): install,
    Apps and features, both commands on PATH, the brain by name, both Start
    menu entries (Freefall Tray -> bin\freefall-tray.exe), the installed
-   brain imports, and the uninstall removes it all. The installed tray was
-   not started (the check uninstalls at once). Known limits:
+   brain imports, and the uninstall removes it all. Then the user installed
+   it for real and used the installed tray by voice in Brave (config: stt
+   switched to gemini:gemini-3.1-flash-lite, old one in
+   config.toml.bak-parakeet): the bundled brain started from Program Files,
+   "brain verified", Gemini heard all three requests right. Step 3 is
+   confirmed live there: full-screen Drive reported the browser's focus
+   (`document "whatsapp.com - Google Search"`). Findings from that run:
+   - "Close this tab": ctrl+w worked, then the verifier judged the task not
+     done (another tab looks the same) and the planner pressed ctrl+w
+     again; the Allow prompt caught it (no answer, declined).
+   - The planner wrote a bare `ctrl+l` line (no `press`). `parse_line`
+     treats it as prose and drops it, the rest of the plan ran, and
+     "whatsapp.com" went into the Google search box instead of the
+     address bar.
+   - A Return planned in the same batch as a focus move (ctrl+t) has no
+     fresh focus report, so it asks ("focused element is unknown"): safe,
+     by design.
+   Known limits:
    - The bundled brain has no local speech (onnx-asr is not in
      `scripts/brain-lock-windows.txt`): voice in an installed tray needs a
      hosted speech service named in the config.
