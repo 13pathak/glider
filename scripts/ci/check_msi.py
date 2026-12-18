@@ -41,6 +41,7 @@ REQUIRED_FILES = (
     "freefall-brain.cmd",
     "bin\\freefall-brain.cmd",
     "bin\\freefall-windows.exe",
+    "bin\\freefall-tray.exe",
     "brain\\python\\python.exe",
     "LICENSE.txt",
 )
@@ -211,6 +212,15 @@ def problems(tables: dict[str, Table]) -> list[str]:
         ]
         if not entry:
             out.append("Shortcut table: no Start menu entry Freefall running freefall.cmd")
+        tray = shipped.get("bin\\freefall-tray.exe")
+        tray_targets = {"[installfolder]bin\\freefall-tray.exe"} | ({f"[#{tray}]".lower()} if tray else set())
+        if not any(
+            s.get("Directory_") == "ProgramMenuFolder"
+            and _long(s.get("Name", "")) == "Freefall Tray"
+            and s.get("Target", "").lower() in tray_targets
+            for s in tables["Shortcut"]
+        ):
+            out.append("Shortcut table: no Start menu entry Freefall Tray running bin\\freefall-tray.exe")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")

@@ -5,7 +5,8 @@
   files and passes the three variables below.
   Per-machine install into Program Files; bin\ goes on PATH. A Start menu
   entry "Freefall" runs freefall.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
+  tasks; "Freefall Tray" runs bin\freefall-tray.exe, the tray app, which
+  starts its own brain. The installer shows the license, progress, and a last page that says
   where Freefall went and how to start it. Apps and features lists it.
 
   Built on the public msi job, which also installs it, checks the Start menu
@@ -55,12 +56,23 @@
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <!-- The tray app: a notification-area icon and a hotkey for tasks. It
+           is not started at sign-in. -->
+      <Component Id="TrayStartMenuEntry" Guid="9A4E2C71-5B3D-4F86-B0E9-2D7C1A6F4B58">
+        <Shortcut Id="FreefallTrayStart"
+                  Name="Freefall Tray"
+                  Description="Freefall in the notification area: ask for tasks by hotkey or voice"
+                  Target="[INSTALLFOLDER]bin\freefall-tray.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="TrayStartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuEntry" />
+      <ComponentRef Id="TrayStartMenuEntry" />
     </Feature>
 
     <!-- License, progress and a last page. The last page names the folder,

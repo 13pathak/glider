@@ -299,9 +299,22 @@ Checked live on the user's desktop:
    Freefall's own window or an admin app). The brain already read
    `ax_focus` as "the frontmost app without a target". Other full-screen
    modes send none (they do not act).
-4. **Installer.** `clients/windows/packaging` (Freefall.wxs) does not ship
-   `freefall-tray.exe` yet. Add it, a Start-menu entry, and maybe start at
-   sign-in.
+4. **Installer.** Code done 18 Dec. The MSI ships `bin\freefall-tray.exe`
+   (built in the same cargo call as the client, so it also has the static C
+   runtime, and checked for runtime DLLs) and a Start menu entry
+   "Freefall Tray"; `check_msi.py` and `check-msi.ps1` check both.
+   Checked here: the installer tests; a release build of both programs with
+   `+crt-static` needs no Visual C++ DLL; the build script, run with real
+   program bytes, copies and checks both (`test_msi_paths` and
+   `test_msi_rustflags` fail upstream too: their fake exe is not a PE file).
+   Not checked here: a full `build-msi.ps1` (downloads Python and WiX) and
+   `check-msi.ps1` (needs admin, installs per machine). Known limits:
+   - The bundled brain has no local speech (onnx-asr is not in
+     `scripts/brain-lock-windows.txt`): voice in an installed tray needs a
+     hosted speech service named in the config.
+   - Nothing starts at sign-in (the user's call).
+   - A running tray locks its exe during an upgrade or uninstall (Windows
+     asks to close it).
 5. Then, with the user's OK, a pull request to upstream (see above).
 6. Smaller items:
    - Readable command lines in the log, not cmd ids.
