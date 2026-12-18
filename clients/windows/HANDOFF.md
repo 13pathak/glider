@@ -267,7 +267,20 @@ Checked live on the user's desktop:
    - **A misheard voice request drives.** In full-screen Drive the brain
      heard "Bom", the planner invented a task (`press win`, `type
      "notepad"`, ...), and the Start menu opened before the gate asked at
-     `press return`. Idea: in Drive, show what was heard and wait for OK.
+     `press return`. Agreed design, set aside on 18 Dec (the user wants
+     voice to stay hands-free, so no OK on every request):
+     - In the brain's `listen()`, before `start()`, Drive voice only: when
+       the transcript looks off, do not start. Keep it pending (Hub-level,
+       about 30 s) and say "Heard: ... Say yes to run it, or say it again."
+     - The next utterance: "yes" / "okay" / "haan" runs the pending text;
+       anything else replaces it (a correction); stop words still stop; a
+       bare "yes" with nothing pending never reaches the planner.
+     - "Looks off": a one-word request catches "Bom". It does not catch
+       "type hello" heard as "I'm I am an alien" (5 words). The STT gives
+       no confidence score. An "is this a sensible instruction?" check by
+       the decider would, at about 2 s per spoken Drive request: the user
+       has not chosen yet.
+     - Use existing events (error / label) rather than new wire fields.
    - Full screen with 0 elements in the table: the planner opened Notepad
      through the Start menu instead of clicking the open one.
    - The planner pressed `ctrl+a`, `backspace` unasked (in a new tab it
@@ -279,9 +292,13 @@ Checked live on the user's desktop:
      (FindWindow returns 0; UI Automation shows the controls without
      patterns). Read results from `C:\ft\brain-runs` instead, and Notepad's
      text with UI Automation.
-3. **Focus reporting without a Private app.** Today `ax_focus` is sent only in
-   Private mode (`report_focus` in `clients/core/src/session.rs`). In full
-   screen, the gate asks before every typed text with a space.
+3. **Focus reporting without a Private app.** Code done 18 Dec; live check
+   pending. Full-screen Drive frames now carry the front app's focus
+   (`Accessibility::focus_front`; Windows: UI Automation's focused element
+   when it belongs to the foreground window's process; nothing for
+   Freefall's own window or an admin app). The brain already read
+   `ax_focus` as "the frontmost app without a target". Other full-screen
+   modes send none (they do not act).
 4. **Installer.** `clients/windows/packaging` (Freefall.wxs) does not ship
    `freefall-tray.exe` yet. Add it, a Start-menu entry, and maybe start at
    sign-in.

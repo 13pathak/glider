@@ -48,7 +48,7 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// A window of this process (the tray's Ask window): Drive never clicks or
 /// types into Freefall itself. The planner cannot see it (it is excluded
 /// from capture), so a click planned "under" it would land on its buttons.
-fn ours(h: HWND) -> bool {
+pub(super) fn ours(h: HWND) -> bool {
     // SAFETY: a plain read.
     !h.0.is_null() && probe::pid_of(h) == unsafe { GetCurrentProcessId() }
 }
@@ -252,7 +252,7 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 
 /// Whether Windows' UIPI shields window `h` from our input (its app runs
 /// at a higher integrity level: as administrator). No window: no.
-fn shielded(h: HWND) -> bool {
+pub(super) fn shielded(h: HWND) -> bool {
     static OURS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     if h.0.is_null() {
         return false;

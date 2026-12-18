@@ -55,6 +55,13 @@ pub trait Accessibility {
     fn focus(&mut self, _target: TargetBinding) -> Result<Option<AxFocus>, String> {
         Ok(None)
     }
+    /// [`focus`](Self::focus) for a full-screen session (no bound app): the
+    /// focused control of the app in front, by the same rules (role and
+    /// name, never a value; a password field only says so). None when it
+    /// cannot be named, or the front app is one input would not reach.
+    fn focus_front(&mut self) -> Result<Option<AxFocus>, String> {
+        Ok(None)
+    }
 }
 
 pub trait Input {

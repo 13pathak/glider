@@ -1095,6 +1095,46 @@ impl freefall_client_core::backend::Accessibility for FocusAx {
     fn focus(&mut self, _: TargetBinding) -> Result<Option<brain::AxFocus>, String> {
         Ok(self.0.clone())
     }
+    fn focus_front(&mut self) -> Result<Option<brain::AxFocus>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn full_screen_drive_frames_carry_the_front_apps_focus_and_other_modes_none() {
+    let focus_states = |mode: Mode| {
+        let (client_end, brain_end) = mem_pair();
+        let (mut backends, _h) = fakes::backends(None);
+        backends.ax = Box::new(FocusAx(Some(brain::AxFocus {
+            role: "document".into(),
+            title: "Text editor".into(),
+            context: None,
+            after_cmd: None,
+        })));
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = mode;
+        cfg.drive_consent = mode == Mode::Drive;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        brain.expect("session.create");
+        assert!(c.capture_once().unwrap());
+        drain(&mut brain)
+            .into_iter()
+            .filter(|(k, _)| k == "client.state")
+            .map(|(_, d)| d["ax_focus"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        focus_states(Mode::Drive),
+        [json!({"role": "document", "title": "Text editor"})],
+        "full-screen Drive names the front app's focus"
+    );
+    assert!(
+        focus_states(Mode::DryRun).is_empty(),
+        "nothing acts in full-screen dry-run"
+    );
 }
 
 /// Every event the client sends until it goes quiet.

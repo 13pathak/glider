@@ -385,19 +385,28 @@ impl<T: Transport> Client<T> {
         }
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
-            self.report_focus(target)?;
+            self.report_focus(Some(target))?;
+        } else if self.cfg.mode == Mode::Drive {
+            // Full screen: the front app's focus, so the gate need not ask
+            // before every typed space. Only Drive acts without a bound app.
+            self.report_focus(None)?;
         }
         Ok(true)
     }
 
-    /// `client.state` with the target's focus, after each frame: the gate
-    /// reads it to know what a typed space or line break would press.
-    /// `after_cmd` is the last command finished before the read, so the brain
-    /// drops a report that a later focus-moving line may have made stale.
-    fn report_focus(&mut self, target: TargetBinding) -> Result<(), String> {
+    /// `client.state` with the target's focus (`None`: full screen, the front
+    /// app's), after each frame: the gate reads it to know what a typed space
+    /// or line break would press. `after_cmd` is the last command finished
+    /// before the read, so the brain drops a report that a later
+    /// focus-moving line may have made stale.
+    fn report_focus(&mut self, target: Option<TargetBinding>) -> Result<(), String> {
         let after_cmd = self.results.last().map(|r| r.cmd_id.clone());
+        let read = match target {
+            Some(target) => self.b.ax.focus(target),
+            None => self.b.ax.focus_front(),
+        };
         // A failed read names nothing; the gate then asks, as before.
-        let ax_focus = self.b.ax.focus(target).ok().flatten().map(|mut f| {
+        let ax_focus = read.ok().flatten().map(|mut f| {
             f.after_cmd = after_cmd;
             f
         });
