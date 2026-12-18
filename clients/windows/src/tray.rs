@@ -126,6 +126,34 @@ pub fn voice_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Res
     with_drive(runner::parse_args(&args)?, mode, drive_consent)
 }
 
+/// How long Live may stay on before it turns itself off: a guard against a
+/// Live left on by mistake (the brain keeps the Gemini Live connection going
+/// past its own session limits).
+pub const LIVE_SECONDS: u64 = 4 * 60 * 60;
+
+/// The runner's arguments for Live mode: the mode and Private app of a voice
+/// request, for up to [`LIVE_SECONDS`].
+pub fn live_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
+    Ok(Args {
+        live: true,
+        seconds: LIVE_SECONDS,
+        ..voice_args(mode, private, drive_consent)?
+    })
+}
+
+pub const LIVE_CONSENT_TITLE: &str = "Freefall: turn on Live?";
+/// Asked each time Live is turned on: what Live sends, and for how long.
+pub const LIVE_CONSENT_TEXT: &str = "Live keeps listening: your voice and the screen (only the Private app, \
+    if you name one) go to the brain's Live model, Google's Gemini Live, the whole time it is on, \
+    not only while you hold a key.\n\n\
+    It acts in the mode you picked (in Drive it uses your mouse and keyboard). Anything it hears, \
+    a video playing nearby too, can be taken as a request; risky steps still ask you first.\n\n\
+    Turn it off with the Live button, Stop, or Esc twice. Turn Live on?";
+
+/// Said when Live starts, after the screen disclosure.
+pub const LIVE_DISCLOSURE: &str = "Live: the microphone stays on and goes to the brain's Live model \
+    until you turn Live off.";
+
 /// Said before a push-to-talk run, after the screen disclosure: where the
 /// voice goes.
 pub const VOICE_DISCLOSURE: &str = "While you hold the talk shortcut, your voice goes to the brain, \
@@ -398,6 +426,16 @@ mod tests {
         assert_eq!(a.seconds, TASK_SECONDS);
         assert!(voice_args(Mode::Drive, None, false).is_err(), "drive waits for consent");
         assert_eq!(voice_args(Mode::Drive, None, true).unwrap().mode, Mode::Drive);
+    }
+
+    #[test]
+    fn live_args_are_a_voice_run_that_stays_on() {
+        let a = live_args(Mode::DryRun, Some("notepad.exe"), false).unwrap();
+        assert!(a.live && a.text.is_none());
+        assert_eq!((a.private.as_deref(), a.seconds), (Some("notepad"), LIVE_SECONDS));
+        assert!(live_args(Mode::Drive, None, false).is_err(), "drive waits for consent");
+        assert_eq!(live_args(Mode::Drive, None, true).unwrap().mode, Mode::Drive);
+        assert!(LIVE_CONSENT_TEXT.contains("Gemini Live") && LIVE_CONSENT_TEXT.contains("Esc twice"));
     }
 
     #[test]

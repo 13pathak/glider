@@ -327,6 +327,24 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
+    /// Ask the brain to start Live mode: its realtime model hears the audio
+    /// sent after `live.state` says on, and watches the frames. Spoken
+    /// replies stay off (this client plays no agent audio).
+    pub fn live_start(&mut self) -> Result<(), String> {
+        self.send(
+            ev::LIVE_START,
+            &crate::protocol::brain::LiveStart {
+                provider: None,
+                speak: None,
+            },
+        )
+    }
+
+    /// End Live mode; the brain answers with `live.state` off.
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -539,7 +557,11 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveState(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }

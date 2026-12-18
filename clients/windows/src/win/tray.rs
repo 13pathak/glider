@@ -49,6 +49,7 @@ const ID_REQUEST: i32 = 101;
 const ID_PRIVATE: i32 = 102;
 const ID_LOG: i32 = 103;
 const ID_STOP: i32 = 104;
+const ID_LIVE: i32 = 105;
 const ID_MODE: i32 = 110; // + index into MODES
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
@@ -129,6 +130,7 @@ struct Ui {
     log: HWND,
     go: HWND,
     stop: HWND,
+    live: HWND,
     modes: [HWND; MODES.len()],
     prompt: HWND,
     allow: HWND,
@@ -145,6 +147,10 @@ thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     /// The user said yes to Drive in this run (never saved).
     static DRIVE_OK: Cell<bool> = const { Cell::new(false) };
+    /// The running task is Live mode: the Live button turns it off.
+    static LIVE_ON: Cell<bool> = const { Cell::new(false) };
+    /// Set to turn Live off: the recorder lets go, and the run ends Live.
+    static LIVE_OFF: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     /// The running task drives: the window stays out of the way.
     static DRIVING: Cell<bool> = const { Cell::new(false) };
     /// The running task printed that the user stopped it.
@@ -341,6 +347,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             let _ = ShowWindow(h, SW_HIDE);
         }
         let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 416, 120, 26)?;
+        let live = child(w!("BUTTON"), LIVE_START_LABEL, tab, ID_LIVE, 12, 416, 120, 26)?;
         let _ = EnableWindow(stop, false);
 
         // The outer size for a 544 x 452 client area at this DPI.
@@ -367,6 +374,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             SWP_NOMOVE | SWP_NOZORDER,
         );
         UI.set(Some(Ui {
+            live,
             window,
             request,
             private,
@@ -902,6 +910,11 @@ fn stop_brain() {
 fn end_task() {
     answer(None);
     DRIVING.set(false);
+    LIVE_ON.set(false);
+    LIVE_OFF.with(|o| *o.borrow_mut() = None);
+    if let Some(ui) = UI.get() {
+        set_live_label(&ui, false);
+    }
     RX.with(|r| *r.borrow_mut() = None);
     STOP.with(|s| *s.borrow_mut() = None);
     if let Some(ui) = UI.get() {
@@ -921,12 +934,163 @@ fn end_task() {
     }
 }
 
+const LIVE_START_LABEL: &str = "Start Live";
+const LIVE_STOP_LABEL: &str = "Stop Live";
+
+fn set_live_label(ui: &Ui, on: bool) {
+    let text = wide(if on { LIVE_STOP_LABEL } else { LIVE_START_LABEL });
+    // SAFETY: a button this thread owns; NUL-terminated text.
+    unsafe {
+        let _ = SetWindowTextW(ui.live, PCWSTR(text.as_ptr()));
+    }
+}
+
+/// The Live button: turn Live off when it is on; otherwise, once the user
+/// says yes, turn it on: the brain's Live model hears the microphone and
+/// watches the screen (or the Private app) until it is turned off.
+fn live_clicked() {
+    let Some(ui) = UI.get() else { return };
+    if LIVE_ON.get() {
+        LIVE_OFF.with(|o| {
+            if let Some(off) = o.borrow().as_ref() {
+                off.store(true, Ordering::SeqCst);
+            }
+        });
+        log_line("Turning Live off…");
+        return;
+    }
+    if RX.with(|rx| rx.borrow().is_some()) {
+        log_line("A task is running. Stop it first (Esc twice or the Stop button).");
+        return;
+    }
+    let args = match tray::live_args(selected_mode(&ui), Some(&text_of(ui.private)), DRIVE_OK.get()) {
+        Ok(a) => a,
+        Err(e) => {
+            log_line(&e);
+            return;
+        }
+    };
+    let text = wide(tray::LIVE_CONSENT_TEXT);
+    let title = wide(tray::LIVE_CONSENT_TITLE);
+    // SAFETY: a modal dialog owned by this thread's window; NUL-terminated text.
+    let yes = unsafe {
+        MessageBoxW(
+            Some(ui.window),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    } == IDYES;
+    if !yes {
+        log_line("Live stays off.");
+        return;
+    }
+    log_line("");
+    log_line("Live: starting…");
+    log_line(&crate::disclosure_for(&args, "press Stop in this window"));
+    log_line(tray::LIVE_DISCLOSURE);
+    let (tx, rx) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let off = Arc::new(AtomicBool::new(false));
+    RX.with(|r| *r.borrow_mut() = Some(rx));
+    STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
+    LIVE_OFF.with(|o| *o.borrow_mut() = Some(off.clone()));
+    LIVE_ON.set(true);
+    set_running(&ui, true);
+    set_live_label(&ui, true);
+    start_driving(args.mode, ui.window);
+    let window = ui.window.0 as isize;
+    std::thread::spawn(move || {
+        let post = |tx: &Sender<Worker>, m: Worker| {
+            let _ = tx.send(m);
+            // SAFETY: posting to a window handle; a stale one just fails.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0));
+            }
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (url, token, fresh) = ensure_brain(&stop, |line| post(&tx, Worker::Line(line.into())))?;
+            if stop.load(Ordering::SeqCst) || off.load(Ordering::SeqCst) {
+                return Err(STOPPED_EARLY.to_string());
+            }
+            let args = runner::Args { brain: url, ..args };
+            let (mic_tx, mic_rx) = channel();
+            let recorder_off = off.clone();
+            std::thread::spawn(move || record_live(mic_tx, recorder_off));
+            // The recorder ends when this closure is dropped (the run ended).
+            let mic = || match mic_rx.try_recv() {
+                Ok(MicMsg::Read(r)) => r,
+                Ok(_) | Err(TryRecvError::Empty) => MicRead::Waiting,
+                Err(TryRecvError::Disconnected) => MicRead::Failed("the recording stopped".into()),
+            };
+            let ask = confirmer(tx.clone(), window);
+            let not_told = Cell::new(false);
+            let result = super::run_live(
+                &args,
+                stop.clone(),
+                Some(ask),
+                Some(consent_gate()),
+                token,
+                mic,
+                |line| {
+                    not_told.set(not_told.get() || tray::brain_not_told(&line));
+                    post(&tx, Worker::Line(line))
+                },
+            );
+            after_run(result, fresh, not_told.get(), |line| {
+                post(&tx, Worker::Line(line.into()))
+            })
+        }))
+        .unwrap_or_else(|_| Err("Live crashed; it is off".into()));
+        post(&tx, Worker::Finished(result));
+    });
+}
+
+/// Live's recording thread: hand over 40 ms chunks until `off` is set
+/// (then the tail and [`MicRead::Released`]) or the run is gone.
+fn record_live(tx: Sender<MicMsg>, off: Arc<AtomicBool>) {
+    let fail = |e: String| {
+        let _ = tx.send(MicMsg::Read(MicRead::Failed(e)));
+    };
+    if let Err(e) = super::init() {
+        return fail(e);
+    }
+    let mut mic = match Mic::open() {
+        Ok(m) => m,
+        Err(e) => return fail(e),
+    };
+    let mut chunker = Chunker::default();
+    loop {
+        if off.load(Ordering::SeqCst) {
+            if let Some(tail) = chunker.flush() {
+                let _ = tx.send(MicMsg::Read(MicRead::Chunk(tail)));
+            }
+            let _ = tx.send(MicMsg::Read(MicRead::Released));
+            return;
+        }
+        let pcm = match mic.read() {
+            Ok(p) => p,
+            Err(e) => return fail(e),
+        };
+        for c in chunker.push(&pcm) {
+            if tx.send(MicMsg::Read(MicRead::Chunk(c))).is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The talk shortcut went down: record while it is held, then run the
 /// request by voice. A tap opens the Ask window instead. The window shows
 /// without taking focus from the app the user is talking about.
 fn talk() {
     let Some(ui) = UI.get() else { return };
     show_passive(ui.window);
+    if LIVE_ON.get() {
+        log_line("Live is on: just talk, no shortcut needed. The Live button turns it off.");
+        return;
+    }
     if RX.with(|rx| rx.borrow().is_some()) {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
@@ -1167,6 +1331,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         }
                     }
                     ID_DENY => answer(Some(false)),
+                    ID_LIVE => live_clicked(),
                     ID_STOP => {
                         answer(Some(false));
                         stop_task();

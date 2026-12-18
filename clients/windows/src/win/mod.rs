@@ -78,6 +78,21 @@ pub fn run(
     runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
 }
 
+/// [`run`] for Live mode with the microphone (`a.live`): `mic` streams until
+/// Live is switched off (see `runner::run_live_with_output`).
+pub fn run_live(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
+    mic: impl FnMut() -> runner::MicRead,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
+    runner::run_live_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
+}
+
 /// [`run`] for push to talk: `mic` streams the microphone until the talk
 /// keys are let go (see `runner::run_voice_with_output`).
 pub fn run_voice(
