@@ -50,6 +50,7 @@ const ID_PRIVATE: i32 = 102;
 const ID_LOG: i32 = 103;
 const ID_STOP: i32 = 104;
 const ID_LIVE: i32 = 105;
+const ID_SAFETY: i32 = 106;
 const ID_MODE: i32 = 110; // + index into MODES
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
@@ -131,6 +132,7 @@ struct Ui {
     go: HWND,
     stop: HWND,
     live: HWND,
+    safety: HWND,
     modes: [HWND; MODES.len()],
     prompt: HWND,
     allow: HWND,
@@ -349,6 +351,22 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
         let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 416, 120, 26)?;
         let live = child(w!("BUTTON"), LIVE_START_LABEL, tab, ID_LIVE, 12, 416, 120, 26)?;
         let _ = EnableWindow(stop, false);
+        child(w!("STATIC"), "Safety:", 0, -1, 140, 421, 46, 18)?;
+        let safety = child(
+            w!("COMBOBOX"),
+            "",
+            tab | WS_GROUP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
+            ID_SAFETY,
+            188,
+            417,
+            216,
+            160,
+        )?;
+        for (label, _, _) in tray::SAFETY_CHOICES {
+            let text = wide(label);
+            SendMessageW(safety, CB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
+        }
+        SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(0)), None);
 
         // The outer size for a 544 x 452 client area at this DPI.
         let mut rect = windows::Win32::Foundation::RECT {
@@ -375,6 +393,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
         );
         UI.set(Some(Ui {
             live,
+            safety,
             window,
             request,
             private,
@@ -496,6 +515,13 @@ fn selected_mode(ui: &Ui) -> Mode {
     Mode::DryRun
 }
 
+/// The picked safety check's `safety_check` value (None: careful).
+fn selected_safety(ui: &Ui) -> Option<String> {
+    // SAFETY: a combo box this thread owns.
+    let index = unsafe { SendMessageW(ui.safety, CB_GETCURSEL, None, None) }.0;
+    usize::try_from(index).ok().and_then(tray::safety_check)
+}
+
 fn set_running(ui: &Ui, running: bool) {
     // SAFETY: controls this thread owns.
     unsafe {
@@ -543,7 +569,10 @@ fn go() {
     }
     let private = text_of(ui.private);
     let args = match tray::request_args(&text_of(ui.request), selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
-        Ok(a) => a,
+        Ok(a) => runner::Args {
+            safety_check: selected_safety(&ui),
+            ..a
+        },
         Err(e) => {
             log_line(&e);
             return;
@@ -964,7 +993,10 @@ fn live_clicked() {
         return;
     }
     let args = match tray::live_args(selected_mode(&ui), Some(&text_of(ui.private)), DRIVE_OK.get()) {
-        Ok(a) => a,
+        Ok(a) => runner::Args {
+            safety_check: selected_safety(&ui),
+            ..a
+        },
         Err(e) => {
             log_line(&e);
             return;
@@ -1096,7 +1128,10 @@ fn talk() {
         return;
     }
     let args = match tray::voice_args(selected_mode(&ui), Some(&text_of(ui.private)), DRIVE_OK.get()) {
-        Ok(a) => a,
+        Ok(a) => runner::Args {
+            safety_check: selected_safety(&ui),
+            ..a
+        },
         Err(e) => {
             log_line(&e);
             return;
@@ -1332,6 +1367,19 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     }
                     ID_DENY => answer(Some(false)),
                     ID_LIVE => live_clicked(),
+                    ID_SAFETY if ((wparam.0 >> 16) & 0xFFFF) as u32 == CBN_SELCHANGE => {
+                        if let Some(ui) = UI.get() {
+                            let index = SendMessageW(ui.safety, CB_GETCURSEL, None, None).0;
+                            if let Some((_, _, said)) =
+                                usize::try_from(index).ok().and_then(|i| tray::SAFETY_CHOICES.get(i))
+                            {
+                                log_line(said);
+                                if RX.with(|rx| rx.borrow().is_some()) {
+                                    log_line("It applies from the next request (or the next time Live starts).");
+                                }
+                            }
+                        }
+                    }
                     ID_STOP => {
                         answer(Some(false));
                         stop_task();

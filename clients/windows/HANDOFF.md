@@ -354,9 +354,23 @@ Checked live on the user's desktop:
    their own repository, now detached from the fork network (see the top).
 6. Live mode (commit `7e7d53d`, 18 Dec): a Start Live / Stop Live button in
    the tray and `--live` on the command line. Tested with a scripted brain and
-   against the real brain's fake Live model. Not yet tried live with Gemini
-   Live: first in Private notepad, Background mode.
-6. Smaller items:
+   against the real brain's fake Live model. The user then used it with
+   Gemini Live: it worked, but each request took 2-8 s.
+7. Live speed (18 Dec). The run log now has `live_tool` (after_voice_ms:
+   Gemini's part; ms: Freefall's part), `live_act` and a `timing` event per
+   command (check_ms, refocus_ms, risk_ms, risk_backend). Two tests showed
+   Gemini answers 0.2-0.8 s after speech ends; the rest is Freefall, mainly
+   the hosted safety check on typing into Notepad (1.3 s, or a 2.5 s
+   timeout), plus about 2 s not yet explained (check_ms/refocus_ms were
+   added to find it). A Safety picker in the tray (session.create
+   `safety_check`, `--safety-check`) lets the user choose: careful (the
+   default), quick typing (one plain line into a named text control of the
+   Private app gets the offline check), fast model (OpenAI's decision model,
+   needs OPENAI_API_KEY, which this PC does not have) or offline (the gate
+   only; other questions keep the configured decider). Only the owner app
+   gets anything but careful. Not yet tried live, and the installed MSI does
+   not have it.
+8. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.
    - Full-screen clicks with Gemini Flash Lite often came back

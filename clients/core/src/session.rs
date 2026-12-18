@@ -36,6 +36,9 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// `safety_check` in session.create (careful, quick_typing, fast_model,
+    /// offline). None: the brain's default, careful.
+    pub safety_check: Option<String>,
 }
 
 impl ClientConfig {
@@ -48,6 +51,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            safety_check: None,
         }
     }
 }
@@ -255,6 +259,7 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            safety_check: self.cfg.safety_check.clone(),
             owner_nonce: None,
             owner_proof: None,
         };

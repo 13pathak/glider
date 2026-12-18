@@ -48,6 +48,46 @@ pub const MODES: [(Mode, &str); 4] = [
     (Mode::Drive, "Drive (moves your mouse and types; asks you first)"),
 ];
 
+/// The tray's safety check choices: the label in the window, the
+/// session.create `safety_check` value (runner::SAFETY_CHECKS), and what
+/// the log says when it is picked. Careful is first, the default; the
+/// choice is never saved.
+pub const SAFETY_CHOICES: [(&str, &str, &str); 4] = [
+    (
+        "Careful (checks every step)",
+        "careful",
+        "Safety check: careful. The brain's safety model checks every risky step, about 1-2 s each.",
+    ),
+    (
+        "Quick typing in Private app",
+        "quick_typing",
+        "Safety check: quick typing. A line typed into a named text box of the Private app gets the \
+         instant offline check; Enter, shortcuts, clicks and everything else still go to the safety model.",
+    ),
+    (
+        "Fast model (needs OpenAI key)",
+        "fast_model",
+        "Safety check: fast model. OpenAI's decision model checks every risky step, so the screen also \
+         goes to OpenAI. Needs OPENAI_API_KEY; without it the brain stays careful.",
+    ),
+    (
+        "Offline check (instant, weaker)",
+        "offline",
+        "Safety check: offline. Only the offline check runs: instant and nothing is sent for it, but it \
+         cannot see the screen and misses more. Send, delete and pay buttons still ask you.",
+    ),
+];
+
+/// The `safety_check` to send for a choice: None for careful (the brain's
+/// default, and what an older brain does anyway).
+pub fn safety_check(index: usize) -> Option<String> {
+    SAFETY_CHOICES
+        .get(index)
+        .map(|c| c.1)
+        .filter(|v| *v != "careful")
+        .map(str::to_string)
+}
+
 /// The consent dialog shown the first time Drive is picked in a run.
 pub const DRIVE_CONSENT_TITLE: &str = "Let Freefall drive?";
 pub const DRIVE_CONSENT_TEXT: &str = "In Drive mode Freefall moves your real mouse and types with your keyboard, \
@@ -459,6 +499,20 @@ mod tests {
             recorded_line(48_000 * 2, std::time::Duration::from_millis(2_040)),
             "Recorded 2.0 s of audio (held 2.0 s)."
         );
+    }
+
+    #[test]
+    fn safety_choices_are_the_runners_and_careful_sends_nothing() {
+        let values: Vec<&str> = SAFETY_CHOICES.iter().map(|c| c.1).collect();
+        assert_eq!(values, runner::SAFETY_CHECKS);
+        assert_eq!(safety_check(0), None);
+        assert_eq!(safety_check(1).as_deref(), Some("quick_typing"));
+        assert_eq!(safety_check(3).as_deref(), Some("offline"));
+        assert_eq!(safety_check(9), None);
+        for (label, _, said) in SAFETY_CHOICES {
+            assert!(label.len() <= 32, "{label} fits the box");
+            assert!(said.starts_with("Safety check: "));
+        }
     }
 
     #[test]

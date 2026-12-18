@@ -41,7 +41,16 @@ pub struct Args {
     /// the tray, hears the microphone) for `seconds`, or until it is turned
     /// off. The command line sends no audio, as on macOS.
     pub live: bool,
+    /// `safety_check` in session.create (SAFETY_CHECKS). None: careful.
+    pub safety_check: Option<String>,
 }
+
+/// How the brain's safety check may run (session.create `safety_check`):
+/// careful checks with the configured model, quick_typing gives one plain
+/// typed line in the Private app the offline check, fast_model uses
+/// OpenAI's decision model, offline uses the offline check for everything.
+/// A brain this launch did not start keeps careful whatever is asked.
+pub const SAFETY_CHECKS: [&str; 4] = ["careful", "quick_typing", "fast_model", "offline"];
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -54,6 +63,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         yes: false,
         drive_consent: false,
         live: false,
+        safety_check: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -67,6 +77,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--live" => a.live = true,
+            "--safety-check" => {
+                let v = value()?;
+                if !SAFETY_CHECKS.contains(&v.as_str()) {
+                    return Err(format!("safety check is one of {}", SAFETY_CHECKS.join(", ")));
+                }
+                a.safety_check = Some(v);
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -97,7 +114,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--live]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--live] [--safety-check careful|quick_typing|fast_model|offline]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -113,6 +130,38 @@ pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connecti
 /// Printed for a brain this launch did not start: it holds no token we
 /// gave it, so it cannot prove what it is.
 pub const NOT_VERIFIED: &str = "brain not verified: this launch did not start the brain";
+
+/// What the run says about the safety check: the one the brain uses, and
+/// why it is not the one asked for. None when careful was neither asked for
+/// nor changed (the usual run says nothing new).
+pub fn safety_check_line(asked: Option<&str>, used: Option<&str>) -> Option<String> {
+    let asked = asked.unwrap_or("careful");
+    let used = used.unwrap_or("careful");
+    if asked == used {
+        return (used != "careful").then(|| format!("safety check: {}", safety_check_name(used)));
+    }
+    let why = match asked {
+        "fast_model" => "the brain has no OpenAI key (OPENAI_API_KEY) or keeps the check on this computer",
+        _ if used == "careful" => "only the app that started the brain can choose it, or the brain is older",
+        _ => "the brain chose another",
+    };
+    Some(format!(
+        "safety check: {} ({} was asked for, but {why})",
+        safety_check_name(used),
+        safety_check_name(asked)
+    ))
+}
+
+/// The tray's name for a safety check choice.
+pub fn safety_check_name(choice: &str) -> &str {
+    match choice {
+        "careful" => "careful",
+        "quick_typing" => "quick typing",
+        "fast_model" => "fast model",
+        "offline" => "offline",
+        other => other,
+    }
+}
 
 /// The binaries' exit code for a run: 0 when the task finished (or there was
 /// no task, only a connection check), 3 when another Freefall's brain refused
@@ -297,6 +346,7 @@ fn run_request(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.safety_check = a.safety_check.clone();
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -329,6 +379,9 @@ fn run_request(
         output(format!("{NOT_VERIFIED} at {}", a.brain));
     }
     output(disclosure::line(&created, &disclosure::env_base_url));
+    if let Some(line) = safety_check_line(a.safety_check.as_deref(), created.safety_check.as_deref()) {
+        output(line);
+    }
     // No request, no frame: a bare launch (the Linux menu entry, the Windows
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
@@ -937,6 +990,33 @@ mod tests {
         assert!(args(&["--fake", "--live"]).unwrap().live);
         assert!(!args(&["--fake"]).unwrap().live);
         assert!(args(&["--live", "--text", "hi"]).is_err());
+    }
+
+    #[test]
+    fn the_safety_check_flag_takes_only_known_choices() {
+        let args = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&["--fake"]).unwrap().safety_check, None);
+        for c in SAFETY_CHECKS {
+            assert_eq!(args(&["--safety-check", c]).unwrap().safety_check.as_deref(), Some(c));
+        }
+        assert!(args(&["--safety-check", "none"]).is_err());
+        assert!(args(&["--safety-check"]).is_err());
+    }
+
+    #[test]
+    fn the_run_says_which_safety_check_the_brain_uses_and_why_not_the_asked_one() {
+        assert_eq!(safety_check_line(None, None), None);
+        assert_eq!(safety_check_line(Some("careful"), Some("careful")), None);
+        assert_eq!(
+            safety_check_line(Some("offline"), Some("offline")).as_deref(),
+            Some("safety check: offline")
+        );
+        let no_key = safety_check_line(Some("fast_model"), Some("careful")).unwrap();
+        assert!(no_key.starts_with("safety check: careful (fast model was asked for"));
+        assert!(no_key.contains("OPENAI_API_KEY"));
+        // An older brain sends no safety_check: it is careful.
+        let old = safety_check_line(Some("quick_typing"), None).unwrap();
+        assert!(old.starts_with("safety check: careful (quick typing was asked for"));
     }
 
     #[test]

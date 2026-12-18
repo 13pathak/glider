@@ -1387,6 +1387,7 @@ class Brain:
             )
         else:
             verdict = await self._finalize(cmd, await assessment)
+        checked_t = self.clock.now()
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1419,6 +1420,10 @@ class Brain:
             self._skip_stopped(cmd, timing, held)
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
+        # Where a slow dispatch went: the safety check (decider, confirmation),
+        # bringing the target back to front, then the client's round trip.
+        timing.extra["check_ms"] = round((checked_t - (timing.line_done_t or checked_t)) * 1000)
+        timing.extra["refocus_ms"] = round((self.clock.now() - checked_t) * 1000)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:

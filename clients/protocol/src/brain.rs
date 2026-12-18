@@ -65,6 +65,9 @@ pub struct SessionCreate {
     pub platform: Option<Platform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
+    /// careful, quick_typing, fast_model or offline; absent: careful.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_check: Option<String>,
     /// The app that started the brain proves its owner token with a fresh
     /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce); the
     /// token itself never crosses the socket.

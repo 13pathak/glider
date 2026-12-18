@@ -41,6 +41,20 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+
+# How the safety check runs, the app's choice (session.create `safety_check`):
+# - careful: every checked line waits for the configured decider (default).
+# - quick_typing: as careful, but one plain line typed into the Private app's
+#   focused text control is scored by the offline check (gate.quick_typing).
+# - fast_model: the OpenAI decision model (FAST_DECIDER) instead of the
+#   configured one; needs an OpenAI key.
+# - offline: the safety check scores every line with the offline keyword
+#   check. Other questions (Live's check tool, element choices, a task's
+#   step checks) keep the configured decider: the offline one cannot see
+#   the screen and would answer them at random.
+# Only the app that started the brain picks anything but careful.
+SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline")
+FAST_DECIDER = "openai:gpt-6-luna"
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -321,6 +335,7 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        self.safety_check = "careful"  # SAFETY_CHECKS; session.create may change it
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -482,12 +497,24 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        check = data.get("safety_check")
+        if check is not None and check not in SAFETY_CHECKS:
+            raise ValueError("invalid safety_check")
+        # Anyone may ask for careful; only the app that started the brain
+        # loosens it. A choice it cannot have (no OpenAI key, or the decider
+        # was kept on this computer) stays careful: session.created says so.
+        self.safety_check = "careful"
+        if check in ("quick_typing", "offline") and self.owner:
+            self.safety_check = check
+        elif check == "fast_model" and self.owner and self.fast_decider_ok():
+            self.safety_check = check
         await self.emit(
             "session.created",
             session=self.id,
             brain="freefall/0.2",
             provider=self.cfg.provider,
-            decider=self.cfg.decider,
+            decider=self.decider_name(),
+            safety_check=self.safety_check,
             # The app names every company these send data to in its disclosure,
             # including for a brain it did not start (public #1250).
             stt=self.cfg.stt,
@@ -974,15 +1001,34 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def fast_decider_ok(self) -> bool:
+        """The fast_model choice is possible: an OpenAI key is set, and the
+        user did not keep the safety check on this computer (egress.keep_local)."""
+        cfg = self.cfg
+        return bool(cfg.api_key("openai")) and "decider" not in (getattr(cfg, "kept_local", None) or [])
+
+    def decider_name(self) -> str:
+        """The decider this session asks (safety_check): the OpenAI model for
+        fast_model, else the configured one. Offline still asks it the
+        questions that are not the safety check (safety_decider)."""
+        if self.safety_check == "fast_model":
+            return FAST_DECIDER
+        return self.cfg.decider
+
+    def safety_decider(self, decision):
+        """The decider the safety gate scores lines with: the offline check
+        for the offline choice, else `decision`."""
+        return get_decider("local", self.cfg) if self.safety_check == "offline" else decision
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
         if model is None:
-            decision = get_decider(decider or cfg.decider, cfg)
+            decision = get_decider(decider or self.decider_name(), cfg)
         else:
             try:
-                decision = get_decider(decider or cfg.decider, cfg)
+                decision = get_decider(decider or self.decider_name(), cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
@@ -995,7 +1041,7 @@ class Session:
             executor=sink,
             clock=self.clock,
             tasks=self.tasks,
-            gate=WireGate(self, decision),
+            gate=WireGate(self, self.safety_decider(decision) if decider is None else decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
@@ -1023,6 +1069,12 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        if self.safety_check == "quick_typing" and not self.local:
+            # Read at check time: the mode can change, and a report older
+            # than the last focus move is None (client_focus).
+            b.gate.quick_focus = lambda: (
+                b.client_focus() if self.mode == "background" and self.target_app else None
+            )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -1473,7 +1525,7 @@ class Session:
                     except Exception:
                         grounder = None
                 ax = self.ax_query if "ax.query" in self.capabilities else None
-                decider = get_decider(cfg.decider, cfg)
+                decider = get_decider(self.decider_name(), cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)

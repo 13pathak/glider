@@ -193,6 +193,11 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// How the safety check runs: careful (default), quick_typing,
+    /// fast_model or offline. Only the app that started the brain gets
+    /// anything but careful; session.created says which one applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_check: Option<String>,
     /// The owner proof of a client whose launcher started the brain: a
     /// fresh nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,6 +350,10 @@ pub struct SessionCreated {
     /// Speech-to-text runs on this computer. Absent from older brains.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_local: Option<bool>,
+    /// The safety check this session uses (session.create `safety_check`).
+    /// Absent from older brains, which have only careful.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_check: Option<String>,
     /// The brain's answer to the owner proof: HMAC-SHA256(token,
     /// "freefall owner brain\n" + nonce). Absent when no proof was asked or
     /// the brain holds no token.

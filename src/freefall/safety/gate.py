@@ -1472,6 +1472,14 @@ TEXT_VERBS = {"type", "el_type"}
 # editors), and so is AXComboBox (a select-style combo box picks an option,
 # such as Delete, from one typed letter).
 FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
+# Quick typing (the app's "Quick typing" safety choice, session.create
+# `safety_check: "quick_typing"`): one plain line typed by keys into the
+# Private app, where the client reports keyboard focus on one of these, is
+# scored by the offline check instead of the hosted decider. Text areas count
+# here (Notepad is a "document"): typing a line without Return, Tab or a
+# shortcut cannot send, delete or pay; those lines keep the hosted check.
+# Never a combo box (one letter picks an option) or a password field.
+QUICK_TYPING_ROLES = {"AXTextField", "AXSearchField", "AXTextArea", "field", "document"}
 FAST_VERBS = {"el_press", "el_type"}
 # A fast line goes to the client with `ax_only`: if the field refuses AX
 # focus, the client refuses the line with this error instead of clicking or
@@ -1632,6 +1640,10 @@ class SafetyGate:
         fast_path: bool = True,
     ):
         self.fast_path = fast_path
+        # Quick typing: the keyboard focus in the Private app as the client
+        # last reported it, or None (not this choice, no Private app, a stale
+        # report). Set by the server; None leaves every line on the decider.
+        self.quick_focus: Callable[[], dict | None] | None = None
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -1861,8 +1873,38 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def quick_typing(self, cmd: Command, held: Iterable[str] = ()) -> dict | None:
+        """Quick typing: the focused element a plain `type` line goes to, when
+        the offline check may score it instead of the decider; else None.
+        Only key typing (never pixel or element lines), one plain line, no
+        held key or mouse button, a fresh focus report of a named text
+        control whose name `fast_name_ok` clears, outside any dialog, with an
+        empty floor. Deny rules ran before this."""
+        if self.quick_focus is None or self.mode == "off" or cmd.verb != "type":
+            return None
+        if self.held_keys(held) or self.mouse_held(held) or not plain_line(cmd.args["text"]):
+            return None
+        el = self.quick_focus()
+        if not isinstance(el, dict):
+            return None
+        role = str(el.get("role") or "")
+        if role not in QUICK_TYPING_ROLES or "secure" in f"{role} {el.get('subrole') or ''}".lower():
+            return None
+        if not element_name(el) or element_dialog(el):
+            return None
+        names = element_names(el)
+        if not names or not all(fast_name_ok(n) for n in names) or self.floor(cmd, "", [el]):
+            return None
+        return el
+
     async def risk(
-        self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
+        self,
+        cmd: Command,
+        frame: Frame | None,
+        context: str,
+        under: str = "",
+        targets: Sequence[dict] = (),
+        offline: bool = False,
     ) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         # The element's role and name come from the target app: their own
@@ -1874,8 +1916,8 @@ class SafetyGate:
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
         answers = None
-        backend = ""
-        if self.decider is not None:
+        backend = "quick typing: offline check" if offline else ""
+        if self.decider is not None and not offline:
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
@@ -1956,7 +1998,10 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+            quick = self.quick_typing(cmd, held) if allow_fast else None
+            if quick is not None:
+                targets = [*targets, quick]
+            score, ms, backend = await self.risk(cmd, frame, context, under, targets, offline=quick is not None)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
