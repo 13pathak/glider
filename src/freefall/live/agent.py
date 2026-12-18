@@ -591,7 +591,33 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        self._log_tool(ev, t0, done, result)
         await self._reply(ev, result)
+
+    def _log_tool(self, ev: LiveEvent, t0: float, done: float, result: dict) -> None:
+        """One `live_tool` run-log event per tool call, so a slow Live action
+        shows where its time went: `after_voice_ms` is from the last voiced
+        audio the brain got to the model's call (end-of-speech wait, the
+        model and the network), `ms` is Freefall's own part (find, safety
+        gate, the client doing it). Only when session logs are on."""
+        tel = getattr(self.s, "telemetry", None)
+        if tel is None:
+            return
+        ends = [t for t, active in self.metrics.speech_events if not active and t <= t0]
+        fields = {
+            "name": ev.name,
+            "ms": round((done - t0) * 1000),
+            # -1e9 until the first voiced audio (a typed or scripted call).
+            "after_voice_ms": round((t0 - self.last_voice_t) * 1000) if self.last_voice_t > -1e8 else None,
+            "after_vad_end_ms": round((t0 - ends[-1]) * 1000) if ends else None,
+            "ok": bool(result.get("ok", True)),
+        }
+        if ev.name == "act":
+            fields["lines"] = [str(line)[:120] for line in (ev.args.get("lines") or [])][:8]
+        try:
+            tel.event("live_tool", **fields)
+        except Exception as exc:  # a log write never breaks a Live action
+            self.metrics.errors.append(f"live_tool log: {exc}"[:200])
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:

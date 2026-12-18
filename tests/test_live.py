@@ -539,6 +539,33 @@ def test_live_agent_end_to_end_with_fake_backend():
     assert seen and any(t.get("vad") == "end" for t in trace)
 
 
+def test_each_live_tool_call_logs_where_its_time_went():
+    async def run():
+        s, _ = local_session()
+        events = []
+        s.telemetry = Mock(event=lambda kind, **f: events.append((kind, f)))
+        await s.live_start()
+        for chunk in (tone(0.6), silence(0.5)):
+            for i in range(0, len(chunk), 1920):
+                s.media(bytes([2]) + b"\0" * 12 + chunk[i : i + 1920])
+            await asyncio.sleep(0.05)
+        for _ in range(100):
+            if any(kind == "live_tool" for kind, _ in events):
+                break
+            await asyncio.sleep(0.05)
+        await s.live_stop()
+        return [f for kind, f in events if kind == "live_tool"]
+
+    logged = asyncio.run(run())
+    assert logged, "a live_tool event per tool call"
+    first = logged[0]
+    assert first["name"] == "act" and first["ok"]
+    assert first["lines"][0] == 'click @"search field"'
+    assert first["ms"] >= 0
+    # Voice came first, so the wait from the last voiced audio is known.
+    assert first["after_voice_ms"] is not None and first["after_voice_ms"] >= 0
+
+
 def test_act_rejects_raw_coordinates_and_unknown_refs():
     async def run():
         s, _ = local_session()
