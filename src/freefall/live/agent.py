@@ -559,6 +559,7 @@ class LiveAgent:
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
+        voice_t = self.last_voice_t  # before this call: speech may go on while it runs
         self.last_tool_t = t0
         handler = {
             "act": self.tool_act,
@@ -591,10 +592,10 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
-        self._log_tool(ev, t0, done, result)
+        self._log_tool(ev, t0, done, result, voice_t)
         await self._reply(ev, result)
 
-    def _log_tool(self, ev: LiveEvent, t0: float, done: float, result: dict) -> None:
+    def _log_tool(self, ev: LiveEvent, t0: float, done: float, result: dict, voice_t: float) -> None:
         """One `live_tool` run-log event per tool call, so a slow Live action
         shows where its time went: `after_voice_ms` is from the last voiced
         audio the brain got to the model's call (end-of-speech wait, the
@@ -608,7 +609,7 @@ class LiveAgent:
             "name": ev.name,
             "ms": round((done - t0) * 1000),
             # -1e9 until the first voiced audio (a typed or scripted call).
-            "after_voice_ms": round((t0 - self.last_voice_t) * 1000) if self.last_voice_t > -1e8 else None,
+            "after_voice_ms": round((t0 - voice_t) * 1000) if voice_t > -1e8 else None,
             "after_vad_end_ms": round((t0 - ends[-1]) * 1000) if ends else None,
             "ok": bool(result.get("ok", True)),
         }

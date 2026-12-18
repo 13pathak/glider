@@ -661,6 +661,7 @@ class SessionBrain(Brain):
         self.task = "Direct commands"
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
+        logged = len(self.timings)
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
@@ -683,6 +684,10 @@ class SessionBrain(Brain):
                 # MCP act, Live act and Insert end here, and the caller then goes
                 # back to Listening: never leave the mouse button down.
                 await self._let_go_bounded("direct commands ended")
+                # As a planner run logs its commands' timings (safety check,
+                # client round trip), so a slow direct command shows why.
+                for timing in self.timings[logged:]:
+                    self._log("timing", **timing.to_dict())
         return self.confirmed
 
     async def _release_after_stalled_move(self):

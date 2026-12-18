@@ -1587,10 +1587,20 @@ class Session:
             if self.frames_held is not None:
                 # The last frame may be stale: nothing acts on it.
                 return [self.held_message()]
+            t0 = self.clock.now()
             await self.fresh()
+            t1 = self.clock.now()
             try:
                 return await self.brain().raw(lines)
             finally:
+                if self.telemetry is not None:
+                    # Where a Live act's time went: waiting for a frame newer
+                    # than the last focus move, then the commands themselves.
+                    self.telemetry.event(
+                        "live_act",
+                        fresh_ms=round((t1 - t0) * 1000),
+                        run_ms=round((self.clock.now() - t1) * 1000),
+                    )
                 await self.label("Listening")
 
     async def insert_answer(self, text):
