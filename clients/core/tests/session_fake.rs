@@ -218,6 +218,33 @@ fn the_pointer_hears_labels_and_where_each_action_lands() {
             PointerEvent::Target { x: 300.5, y: 200.5 },
         ]
     );
+    // What Freefall says, and Live's finished transcripts, go to the bubble;
+    // a transcript still being heard does not.
+    seen.borrow_mut().clear();
+    brain.say("say", json!({"text": "Opening your notes"}));
+    brain.say(
+        "live.transcript",
+        json!({"role": "user", "text": "open my no", "final": false}),
+    );
+    brain.say(
+        "live.transcript",
+        json!({"role": "user", "text": "open my notes", "final": true}),
+    );
+    brain.say(
+        "live.transcript",
+        json!({"role": "agent", "text": "Done.", "final": true}),
+    );
+    for _ in 0..4 {
+        c.pump(T).unwrap();
+    }
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            PointerEvent::Said("Opening your notes".into()),
+            PointerEvent::Heard("open my notes".into()),
+            PointerEvent::Said("Done.".into()),
+        ]
+    );
 }
 
 #[test]

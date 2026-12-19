@@ -51,6 +51,7 @@ const ID_LOG: i32 = 103;
 const ID_STOP: i32 = 104;
 const ID_LIVE: i32 = 105;
 const ID_SAFETY: i32 = 106;
+const ID_SHOW_POINTER: i32 = 107;
 const ID_MODE: i32 = 110; // + index into MODES
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
@@ -135,6 +136,7 @@ struct Ui {
     stop: HWND,
     live: HWND,
     safety: HWND,
+    show_pointer: HWND,
     modes: [HWND; MODES.len()],
     prompt: HWND,
     allow: HWND,
@@ -373,12 +375,24 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
         }
         SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(0)), None);
 
-        // The outer size for a 544 x 452 client area at this DPI.
+        let show_pointer = child(
+            w!("BUTTON"),
+            "Show Freefall's pointer while it works",
+            tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32,
+            ID_SHOW_POINTER,
+            12,
+            452,
+            300,
+            20,
+        )?;
+        SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
+
+        // The outer size for a 544 x 482 client area at this DPI.
         let mut rect = windows::Win32::Foundation::RECT {
             left: 0,
             top: 0,
             right: s(544),
-            bottom: s(452),
+            bottom: s(482),
         };
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
@@ -399,6 +413,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
         UI.set(Some(Ui {
             live,
             safety,
+            show_pointer,
             window,
             request,
             private,
@@ -1401,6 +1416,13 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     }
                     ID_DENY => answer(Some(false)),
                     ID_LIVE => live_clicked(),
+                    ID_SHOW_POINTER if ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
+                        if let Some(ui) = UI.get() {
+                            let on = SendMessageW(ui.show_pointer, BM_GETCHECK, None, None).0 as usize == BST_CHECKED;
+                            let running = RX.with(|rx| rx.borrow().is_some());
+                            super::pointer::set_enabled(on, running);
+                        }
+                    }
                     ID_SAFETY if ((wparam.0 >> 16) & 0xFFFF) as u32 == CBN_SELCHANGE => {
                         if let Some(ui) = UI.get() {
                             let index = SendMessageW(ui.safety, CB_GETCURSEL, None, None).0;

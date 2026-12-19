@@ -382,8 +382,11 @@ Checked live on the user's desktop:
    (click-through, never activates, left out of capture; fails closed when
    capture exclusion is refused) that flies to each spot on the macOS arc
    and rests beside the user's cursor otherwise. Shown while a task or Live
-   runs. Not yet in the MSI, not yet tried by the user. Still to port: the
-   tilt and trail, bubbles, drawing, a setting to turn it off.
+   runs. The user tried it 19 Dec ("amazingly well"). Then added: the lean,
+   growth and trail in flight (Flight.swift pose and trail), a bubble for
+   what Freefall says (say lines, Live's answers) and what Live heard, and
+   a "Show Freefall's pointer while it works" box in the tray (on by
+   default, not saved). Still to port: drawing (ink), the click ripple.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

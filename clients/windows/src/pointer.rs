@@ -1,10 +1,12 @@
 //! Freefall's own on-screen pointer, the Windows port of the macOS
 //! companion ("the Drop", app/Sources/FreefallClient/UI): an orange drop
 //! whose tip is where Freefall acts, with a small label for the brain's
-//! state. It flies to each action's spot on an arc that bows up the screen,
-//! and between actions it rests beside the user's own cursor.
+//! state and a bubble for what Freefall says (or, in Live, what it heard).
+//! It flies to each action's spot on an arc that bows up the screen, leaning
+//! into the flight with a fading trail, and between actions it rests beside
+//! the user's own cursor.
 //!
-//! This module is the platform-free part (shape, colours, motion), unit
+//! This module is the platform-free part (shapes, colours, motion), unit
 //! tested; `win::pointer` puts it in a click-through window that screen
 //! capture leaves out.
 
@@ -21,17 +23,28 @@ pub const REST_OFFSET: (f64, f64) = (24.0, 20.0);
 /// After landing, the drop stays on the spot this long before it goes back
 /// to the user's cursor.
 pub const HOLD_S: f64 = 2.5;
+/// The most the drop leans into a flight, in degrees (macOS maxTilt).
+const MAX_TILT: f64 = 40.0;
+const TRAIL_SAMPLES: usize = 12;
+const TRAIL_STEP_S: f64 = 0.022;
 
-/// The label pill, in points, to the right of the drop.
-pub const PILL_X: f64 = 31.0;
-pub const PILL_Y: f64 = 5.0;
+/// The label pill, in points from the tip, to the right of the drop.
+const PILL: (f64, f64) = (28.0, 2.0);
 pub const PILL_H: f64 = 22.0;
 /// From the pill's left edge to the start of the text (dot and gaps).
-pub const PILL_TEXT_X: f64 = 22.0;
+const PILL_TEXT_X: f64 = 22.0;
 const PILL_RIGHT_PAD: f64 = 10.0;
 const DOT: (f64, f64, f64) = (12.0, 11.0, 3.5); // x, y in the pill, radius
+/// The bubble, in points from the tip: below the pill.
+const BUBBLE: (f64, f64) = (28.0, 28.0);
+const BUBBLE_PAD: (f64, f64) = (10.0, 7.0);
+const BUBBLE_RADIUS: f64 = 10.0;
+/// The widest a bubble's text may be, in points.
+pub const BUBBLE_TEXT_MAX_W: f64 = 240.0;
+/// The most characters a bubble shows.
+const BUBBLE_MAX_CHARS: usize = 220;
 /// Room for the soft shadow around the shapes.
-const MARGIN: f64 = 3.0;
+const MARGIN: f64 = 4.0;
 
 /// What the drop shows, from the brain's `computer.label.updated` labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +97,88 @@ impl Look {
     }
 }
 
+// ------------------------------------------------------------------ bubble
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BubbleKind {
+    /// What Freefall says (a `say` line, Live's spoken answer).
+    Said,
+    /// What Live heard the user say.
+    Heard,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bubble {
+    pub text: String,
+    pub kind: BubbleKind,
+    pub start: f64,
+}
+
+impl Bubble {
+    /// None for empty text. Long text is cut with an ellipsis.
+    pub fn new(text: &str, kind: BubbleKind, now: f64) -> Option<Bubble> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return None;
+        }
+        let text = if text.chars().count() > BUBBLE_MAX_CHARS {
+            let cut: String = text.chars().take(BUBBLE_MAX_CHARS - 1).collect();
+            format!("{}…", cut.trim_end())
+        } else {
+            text
+        };
+        Some(Bubble { text, kind, start: now })
+    }
+
+    /// Said: long enough to read (macOS: 3 s, plus a little per word); heard:
+    /// 6 s, unless something newer replaces it first.
+    pub fn expired(&self, now: f64) -> bool {
+        let read = match self.kind {
+            BubbleKind::Said => {
+                let chars = self.text.chars().count() as f64;
+                let words = self.text.split(' ').count() as f64;
+                (0.022 * chars).min(0.9) + 3.0 + 0.04 * words + 0.4
+            }
+            BubbleKind::Heard => 6.0,
+        };
+        now > self.start + read
+    }
+}
+
 // ------------------------------------------------------------------ motion
+
+/// The drop's look in flight: its lean, its size, and the trail behind it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Pose {
+    /// Degrees, clockwise on screen.
+    pub tilt: f64,
+    /// 1 at rest, up to 1.12 mid-flight.
+    pub size: f64,
+    /// Newest first.
+    pub trail: Vec<Dot>,
+}
+
+impl Pose {
+    pub fn rest() -> Pose {
+        Pose {
+            tilt: 0.0,
+            size: 1.0,
+            trail: Vec::new(),
+        }
+    }
+
+    pub fn at_rest(&self) -> bool {
+        self.tilt == 0.0 && self.size == 1.0 && self.trail.is_empty()
+    }
+}
+
+/// One trail dot: where (screen pixels), how big (points) and how strong.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dot {
+    pub at: (f64, f64),
+    pub diameter: f64,
+    pub alpha: f64,
+}
 
 /// A flight from `start` to `end`: a quadratic Bezier that bows up the
 /// screen, eased in and out (Flight.swift).
@@ -119,13 +213,19 @@ impl Flight {
         }
     }
 
-    pub fn point_at(&self, time: f64) -> (f64, f64) {
-        let u = ((time - self.start_time) / self.duration).clamp(0.0, 1.0);
-        let e = if u < 0.5 {
+    fn progress(&self, time: f64) -> f64 {
+        ((time - self.start_time) / self.duration).clamp(0.0, 1.0)
+    }
+
+    fn ease(u: f64) -> f64 {
+        if u < 0.5 {
             4.0 * u * u * u
         } else {
             1.0 - (-2.0 * u + 2.0).powi(3) / 2.0
-        };
+        }
+    }
+
+    fn bezier(&self, e: f64) -> (f64, f64) {
         let (a, b, c) = ((1.0 - e) * (1.0 - e), 2.0 * (1.0 - e) * e, e * e);
         (
             a * self.start.0 + b * self.control.0 + c * self.end.0,
@@ -133,8 +233,52 @@ impl Flight {
         )
     }
 
+    pub fn point_at(&self, time: f64) -> (f64, f64) {
+        self.bezier(Self::ease(self.progress(time)))
+    }
+
     pub fn done(&self, time: f64) -> bool {
         time >= self.start_time + self.duration
+    }
+
+    /// The drop's lean, size and trail at `time` (Flight.swift `pose`,
+    /// `trail`): it turns toward its travel, most at mid-flight.
+    pub fn pose(&self, time: f64) -> Pose {
+        let u = self.progress(time);
+        let e = Self::ease(u);
+        let tan = (
+            2.0 * (1.0 - e) * (self.control.0 - self.start.0) + 2.0 * e * (self.end.0 - self.control.0),
+            2.0 * (1.0 - e) * (self.control.1 - self.start.1) + 2.0 * e * (self.end.1 - self.control.1),
+        );
+        // The tip points up-left (-135 degrees) at rest.
+        let mut angle = tan.1.atan2(tan.0).to_degrees() + 135.0;
+        while angle > 180.0 {
+            angle -= 360.0;
+        }
+        while angle < -180.0 {
+            angle += 360.0;
+        }
+        let w = (std::f64::consts::PI * u).sin();
+        let mut trail = Vec::new();
+        if !self.done(time) {
+            for i in 1..=TRAIL_SAMPLES {
+                let t = time - i as f64 * TRAIL_STEP_S;
+                if t <= self.start_time {
+                    break;
+                }
+                let k = (i - 1) as f64 / (TRAIL_SAMPLES - 1) as f64;
+                trail.push(Dot {
+                    at: self.point_at(t),
+                    diameter: 7.0 - 6.0 * k,
+                    alpha: 0.45 * (1.0 - k),
+                });
+            }
+        }
+        Pose {
+            tilt: (angle * w).clamp(-MAX_TILT, MAX_TILT),
+            size: 1.0 + 0.12 * w,
+            trail,
+        }
     }
 }
 
@@ -166,7 +310,7 @@ impl Motion {
 
     /// Advance to `now` (`dt` seconds since the last step). `rest`: where the
     /// drop rests beside the user's cursor, or None to stay put. Returns
-    /// whether it still moves (the window keeps its timer only then).
+    /// whether it still moves.
     pub fn step(&mut self, now: f64, dt: f64, rest: Option<(f64, f64)>) -> bool {
         if let Some(f) = self.flight {
             self.tip = f.point_at(now);
@@ -204,6 +348,14 @@ impl Motion {
     pub fn flying(&self) -> bool {
         self.flight.is_some()
     }
+
+    /// The drop's pose now: leaning with a trail in flight, else at rest.
+    pub fn pose(&self, now: f64) -> Pose {
+        match self.flight {
+            Some(f) => f.pose(now),
+            None => Pose::rest(),
+        }
+    }
 }
 
 /// The rest spot for the user's cursor at `cursor`, `scale` pixels per point.
@@ -213,97 +365,306 @@ pub fn rest_for(cursor: (f64, f64), scale: f64) -> (f64, f64) {
 
 // ------------------------------------------------------------------ drawing
 
+/// What one picture shows. Text is measured by GDI first: sizes in pixels.
+pub struct Scene<'a> {
+    pub look: Look,
+    pub pose: &'a Pose,
+    /// The tip on screen (pixels): the trail's dots are placed from it.
+    pub tip: (f64, f64),
+    /// The label word's width; 0 or a pose in flight: no pill.
+    pub pill_text_width: i32,
+    /// The bubble's kind and its wrapped text's width and height; shown
+    /// only at rest.
+    pub bubble: Option<(BubbleKind, i32, i32)>,
+}
+
 /// The picture for a layered window: premultiplied BGRA, top-down rows.
-/// `opaque` marks the pixels of the pill that are fully opaque: GDI draws
-/// the text there and clears their alpha, which `win::pointer` restores.
+/// `opaque` marks the pill's and bubble's fully opaque pixels: GDI draws the
+/// text there and clears their alpha, which [`restore_alpha`] gives back.
 pub struct Picture {
     pub width: usize,
     pub height: usize,
     pub bgra: Vec<u8>,
     pub opaque: Vec<bool>,
-    /// Where the text goes, in pixels: left, top, right, bottom.
-    pub text: Option<[i32; 4]>,
+    /// Where the label's and the bubble's text go, in pixels: left, top,
+    /// right, bottom.
+    pub pill_text: Option<[i32; 4]>,
+    pub bubble_text: Option<[i32; 4]>,
     /// The tip, in pixels from the picture's top left.
     pub tip: (i32, i32),
 }
 
-/// The picture of the drop for `look`, with its label pill when the look has
-/// a word. `text_width`: the word's width in pixels at this scale (GDI
-/// measures it). `scale`: pixels per point (dpi / 96).
-pub fn picture(look: Look, text_width: i32, scale: f64) -> Picture {
-    let px = |pt: f64| (pt * scale).ceil() as usize;
-    let pill_w = if look.word().is_empty() {
-        0.0
-    } else {
-        PILL_TEXT_X + text_width as f64 / scale + PILL_RIGHT_PAD
-    };
-    let width_pt = if pill_w > 0.0 { PILL_X + pill_w } else { BOX } + MARGIN;
-    let (width, height) = (px(width_pt), px(BOX + MARGIN + 1.0));
-    let mut bgra = vec![0u8; width * height * 4];
-    let mut opaque = vec![false; width * height];
-    let [hi, mid, deep] = look.colours();
-    for y in 0..height {
-        for x in 0..width {
-            // The pixel's centre, in points.
-            let p = ((x as f64 + 0.5) / scale, (y as f64 + 0.5) / scale);
-            let aa = 0.5 / scale; // half a pixel, in points
-            let mut out = [0.0f64; 4]; // premultiplied r, g, b, a in 0..1
-            // Soft shadow under both shapes, 1 pt lower.
-            let below = (p.0, p.1 - 1.0);
-            let shadow_d = drop_distance(below).min(if pill_w > 0.0 {
-                pill_distance(below, pill_w)
-            } else {
-                f64::MAX
-            });
-            let shadow = 0.22 * (1.0 - smooth(shadow_d, 0.0, 2.5));
-            over(&mut out, [0.0, 0.0, 0.0], shadow);
-            if pill_w > 0.0 {
-                let d = pill_distance(p, pill_w);
-                over(&mut out, rgb(0xDADBDD), coverage(d, aa));
-                let inside = coverage(d + 1.0 / scale, aa);
-                over(&mut out, rgb(0xFFFFFF), inside);
-                let dot = ((p.0 - PILL_X - DOT.0).hypot(p.1 - PILL_Y - DOT.1)) - DOT.2;
-                over(&mut out, rgb(mid), coverage(dot, aa));
-                if inside >= 1.0 && dot > aa {
-                    opaque[y * width + x] = true;
-                }
-            }
-            // The drop: a white rim, then the gradient body.
-            let d = drop_distance(p);
-            over(&mut out, rgb(0xFFFFFF), coverage(d - 1.5, aa));
-            let t = ((p.0 + p.1) / (2.0 * BOX)).clamp(0.0, 1.0);
-            let body = if t < 0.5 {
-                mix(rgb(hi), rgb(mid), t * 2.0)
-            } else {
-                mix(rgb(mid), rgb(deep), t * 2.0 - 1.0)
-            };
-            over(&mut out, body, coverage(d, aa));
-            let i = (y * width + x) * 4;
-            bgra[i] = (out[2] * 255.0).round() as u8;
-            bgra[i + 1] = (out[1] * 255.0).round() as u8;
-            bgra[i + 2] = (out[0] * 255.0).round() as u8;
-            bgra[i + 3] = (out[3] * 255.0).round() as u8;
-        }
+/// A rounded box, in points from the tip.
+#[derive(Clone, Copy)]
+struct RoundBox {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+}
+
+impl RoundBox {
+    fn distance(&self, p: (f64, f64)) -> f64 {
+        let (cx, cy) = (self.x + self.w / 2.0, self.y + self.h / 2.0);
+        let qx = ((p.0 - cx).abs() - (self.w / 2.0 - self.r)).max(0.0);
+        let qy = ((p.1 - cy).abs() - (self.h / 2.0 - self.r)).max(0.0);
+        qx.hypot(qy) - self.r
     }
-    let text = (pill_w > 0.0).then(|| {
-        [
-            ((PILL_X + PILL_TEXT_X) * scale).round() as i32,
-            (PILL_Y * scale).round() as i32,
-            ((PILL_X + pill_w - PILL_RIGHT_PAD / 2.0) * scale).round() as i32,
-            ((PILL_Y + PILL_H) * scale).round() as i32,
-        ]
+}
+
+/// Bounds in points from the tip: left, top, right, bottom.
+type Bounds = [f64; 4];
+
+fn union(a: Bounds, b: Bounds) -> Bounds {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// The picture for `scene` at `scale` pixels per point (dpi / 96).
+pub fn picture(scene: &Scene, scale: f64) -> Picture {
+    let pose = scene.pose;
+    let resting = pose.at_rest();
+    // The drop, in points from the tip: its box at rest; leaning, any
+    // direction its corners can turn to.
+    let reach = (BOX - TIP.0).hypot(BOX - TIP.1) * pose.size;
+    let drop_bounds = if resting {
+        [-TIP.0, -TIP.1, BOX - TIP.0, BOX - TIP.1]
+    } else {
+        [-reach, -reach, reach, reach]
+    };
+    let mut bounds = drop_bounds;
+    let dots: Vec<((f64, f64), f64, f64)> = pose
+        .trail
+        .iter()
+        .map(|d| {
+            (
+                ((d.at.0 - scene.tip.0) / scale, (d.at.1 - scene.tip.1) / scale),
+                d.diameter / 2.0,
+                d.alpha,
+            )
+        })
+        .collect();
+    for (c, r, _) in &dots {
+        bounds = union(bounds, [c.0 - r, c.1 - r, c.0 + r, c.1 + r]);
+    }
+    let pill = (resting && scene.pill_text_width > 0).then(|| RoundBox {
+        x: PILL.0,
+        y: PILL.1,
+        w: PILL_TEXT_X + scene.pill_text_width as f64 / scale + PILL_RIGHT_PAD,
+        h: PILL_H,
+        r: PILL_H / 2.0,
     });
+    if let Some(b) = pill {
+        bounds = union(bounds, [b.x, b.y, b.x + b.w, b.y + b.h]);
+    }
+    let bubble = scene.bubble.filter(|_| resting).map(|(kind, w, h)| {
+        (
+            kind,
+            RoundBox {
+                x: BUBBLE.0,
+                y: BUBBLE.1,
+                w: w as f64 / scale + 2.0 * BUBBLE_PAD.0,
+                h: h as f64 / scale + 2.0 * BUBBLE_PAD.1,
+                r: BUBBLE_RADIUS,
+            },
+        )
+    });
+    if let Some((_, b)) = bubble {
+        bounds = union(bounds, [b.x, b.y, b.x + b.w, b.y + b.h]);
+    }
+    let bounds = [
+        bounds[0] - MARGIN,
+        bounds[1] - MARGIN,
+        bounds[2] + MARGIN,
+        bounds[3] + MARGIN + 1.0,
+    ];
+    let origin = ((bounds[0] * scale).floor(), (bounds[1] * scale).floor());
+    let width = ((bounds[2] * scale).ceil() - origin.0) as usize;
+    let height = ((bounds[3] * scale).ceil() - origin.1) as usize;
+    let mut c = Canvas {
+        width,
+        height,
+        scale,
+        origin,
+        px: vec![[0.0; 4]; width * height],
+        opaque: vec![false; width * height],
+    };
+    let aa = 0.5 / scale; // half a pixel, in points
+    let [hi, mid, deep] = scene.look.colours();
+    // The drop in its own space: undo the lean and the size, about the tip.
+    let (sin, cos) = pose.tilt.to_radians().sin_cos();
+    let size = pose.size.max(0.01);
+    let to_drop = move |p: (f64, f64)| {
+        let (x, y) = (p.0 * cos + p.1 * sin, -p.0 * sin + p.1 * cos);
+        (x / size + TIP.0, y / size + TIP.1)
+    };
+    let drop_d = move |p: (f64, f64)| drop_distance(to_drop(p)) * size;
+
+    // Shadows, 1 pt lower, under the drop and the boxes.
+    let shadow = |d: f64| 0.22 * (1.0 - smooth(d, 0.0, 2.5));
+    c.paint(grow(drop_bounds, 3.0), |p| {
+        Some(([0.0; 3], shadow(drop_d((p.0, p.1 - 1.0)))))
+    });
+    for b in pill.iter().chain(bubble.iter().map(|(_, b)| b)) {
+        c.paint(grow([b.x, b.y, b.x + b.w, b.y + b.h], 3.0), |p| {
+            Some(([0.0; 3], 0.6 * shadow(b.distance((p.0, p.1 - 1.0)))))
+        });
+    }
+    // The trail, oldest first so the newest dots lie on top.
+    for (centre, r, alpha) in dots.iter().rev() {
+        c.paint(
+            [
+                centre.0 - r - 1.0,
+                centre.1 - r - 1.0,
+                centre.0 + r + 1.0,
+                centre.1 + r + 1.0,
+            ],
+            |p| {
+                let d = (p.0 - centre.0).hypot(p.1 - centre.1) - r;
+                Some((rgb(mid), alpha * coverage(d, aa)))
+            },
+        );
+    }
+    let mut boxes: Vec<(RoundBox, u32)> = Vec::new();
+    if let Some(b) = pill {
+        boxes.push((b, 0xFFFFFF));
+    }
+    if let Some((kind, b)) = bubble {
+        boxes.push((b, if kind == BubbleKind::Said { 0xFFFFFF } else { 0xF2F3F5 }));
+    }
+    for (b, fill) in &boxes {
+        c.paint_box(*b, *fill, aa);
+    }
+    if let Some(b) = pill {
+        // The state dot, in the drop's colour.
+        let (dx, dy) = (b.x + DOT.0, b.y + DOT.1);
+        c.paint(
+            [dx - DOT.2 - 1.0, dy - DOT.2 - 1.0, dx + DOT.2 + 1.0, dy + DOT.2 + 1.0],
+            |p| {
+                let d = (p.0 - dx).hypot(p.1 - dy) - DOT.2;
+                let a = coverage(d, aa);
+                (a > 0.0).then_some((rgb(mid), a))
+            },
+        );
+        c.unmark([dx - DOT.2 - 1.0, dy - DOT.2 - 1.0, dx + DOT.2 + 1.0, dy + DOT.2 + 1.0]);
+    }
+    // The drop: a white rim, then the gradient body.
+    c.paint(grow(drop_bounds, 2.0), |p| {
+        let d = drop_d(p);
+        let rim = coverage(d - 1.5, aa);
+        (rim > 0.0).then_some(([1.0; 3], rim))
+    });
+    c.paint(drop_bounds, |p| {
+        let a = coverage(drop_d(p), aa);
+        if a <= 0.0 {
+            return None;
+        }
+        let q = to_drop(p);
+        let t = ((q.0 + q.1) / (2.0 * BOX)).clamp(0.0, 1.0);
+        let body = if t < 0.5 {
+            mix(rgb(hi), rgb(mid), t * 2.0)
+        } else {
+            mix(rgb(mid), rgb(deep), t * 2.0 - 1.0)
+        };
+        Some((body, a))
+    });
+
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        [
+            (x0 * scale - origin.0).round() as i32,
+            (y0 * scale - origin.1).round() as i32,
+            (x1 * scale - origin.0).round() as i32,
+            (y1 * scale - origin.1).round() as i32,
+        ]
+    };
+    let pill_text = pill.map(|b| rect(b.x + PILL_TEXT_X, b.y, b.x + b.w - PILL_RIGHT_PAD / 2.0, b.y + b.h));
+    let bubble_text = bubble.map(|(_, b)| {
+        let [l, t, _, _] = rect(b.x + BUBBLE_PAD.0, b.y + BUBBLE_PAD.1, 0.0, 0.0);
+        let (w, h) = scene.bubble.map(|(_, w, h)| (w, h)).unwrap_or((0, 0));
+        [l, t, l + w, t + h]
+    });
+    let mut bgra = vec![0u8; width * height * 4];
+    for (i, p) in c.px.iter().enumerate() {
+        bgra[i * 4] = (p[2] * 255.0).round() as u8;
+        bgra[i * 4 + 1] = (p[1] * 255.0).round() as u8;
+        bgra[i * 4 + 2] = (p[0] * 255.0).round() as u8;
+        bgra[i * 4 + 3] = (p[3] * 255.0).round() as u8;
+    }
     Picture {
         width,
         height,
         bgra,
-        opaque,
-        text,
-        tip: ((TIP.0 * scale).round() as i32, (TIP.1 * scale).round() as i32),
+        opaque: c.opaque,
+        pill_text,
+        bubble_text,
+        tip: ((-origin.0) as i32, (-origin.1) as i32),
     }
 }
 
-/// After GDI drew the text: the pill's opaque pixels get their alpha back
+/// Premultiplied RGBA pixels with their place in points from the tip.
+struct Canvas {
+    width: usize,
+    height: usize,
+    scale: f64,
+    /// The top left pixel's corner, in pixels from the tip.
+    origin: (f64, f64),
+    px: Vec<[f64; 4]>,
+    opaque: Vec<bool>,
+}
+
+impl Canvas {
+    /// The pixels whose centres fall in `b` (points from the tip).
+    fn pixels(&self, b: Bounds) -> impl Iterator<Item = (usize, (f64, f64))> + use<> {
+        let (w, h, s, o) = (self.width as i64, self.height as i64, self.scale, self.origin);
+        let x0 = ((b[0] * s - o.0).floor() as i64).clamp(0, w);
+        let x1 = ((b[2] * s - o.0).ceil() as i64).clamp(0, w);
+        let y0 = ((b[1] * s - o.1).floor() as i64).clamp(0, h);
+        let y1 = ((b[3] * s - o.1).ceil() as i64).clamp(0, h);
+        (y0..y1).flat_map(move |y| {
+            (x0..x1).map(move |x| {
+                let p = ((x as f64 + 0.5 + o.0) / s, (y as f64 + 0.5 + o.1) / s);
+                ((y * w + x) as usize, p)
+            })
+        })
+    }
+
+    /// Paint over the pixels in `b`: `f` gives a colour and its alpha.
+    fn paint(&mut self, b: Bounds, f: impl Fn((f64, f64)) -> Option<([f64; 3], f64)>) {
+        for (i, p) in self.pixels(b) {
+            if let Some((colour, alpha)) = f(p) {
+                over(&mut self.px[i], colour, alpha);
+            }
+        }
+    }
+
+    /// A rounded box with a hairline edge; its fully opaque inside is marked
+    /// for the text.
+    fn paint_box(&mut self, b: RoundBox, fill: u32, aa: f64) {
+        let edge = 1.0 / self.scale;
+        for (i, p) in self.pixels([b.x - 1.0, b.y - 1.0, b.x + b.w + 1.0, b.y + b.h + 1.0]) {
+            let d = b.distance(p);
+            over(&mut self.px[i], rgb(0xDADBDD), coverage(d, aa));
+            let inside = coverage(d + edge, aa);
+            over(&mut self.px[i], rgb(fill), inside);
+            if inside >= 1.0 {
+                self.opaque[i] = true;
+            }
+        }
+    }
+
+    /// Keep text off these pixels' alpha fix (the state dot).
+    fn unmark(&mut self, b: Bounds) {
+        for (i, _) in self.pixels(b) {
+            self.opaque[i] = false;
+        }
+    }
+}
+
+fn grow(b: Bounds, by: f64) -> Bounds {
+    [b[0] - by, b[1] - by, b[2] + by, b[3] + by]
+}
+
+/// After GDI drew the text: the boxes' opaque pixels get their alpha back
 /// (GDI writes colour only and leaves alpha 0).
 pub fn restore_alpha(bgra: &mut [u8], opaque: &[bool]) {
     for (i, o) in opaque.iter().enumerate() {
@@ -313,7 +674,8 @@ pub fn restore_alpha(bgra: &mut [u8], opaque: &[bool]) {
     }
 }
 
-/// Signed distance in points from the drop's outline (negative inside).
+/// Signed distance in points from the drop's outline (negative inside), in
+/// the drop's own box.
 pub fn drop_distance(p: (f64, f64)) -> f64 {
     let circle = (p.0 - CENTRE.0).hypot(p.1 - CENTRE.1) - RADIUS;
     // The triangle tip, tangent, tangent: convex, so the largest signed
@@ -330,15 +692,6 @@ pub fn drop_distance(p: (f64, f64)) -> f64 {
         tri = tri.max((p.0 - a.0) * nx + (p.1 - a.1) * ny);
     }
     circle.min(tri)
-}
-
-fn pill_distance(p: (f64, f64), w: f64) -> f64 {
-    let r = PILL_H / 2.0;
-    let (cx, cy) = (PILL_X + w / 2.0, PILL_Y + PILL_H / 2.0);
-    let (hx, hy) = (w / 2.0 - r, PILL_H / 2.0 - r);
-    let qx = ((p.0 - cx).abs() - hx).max(0.0);
-    let qy = ((p.1 - cy).abs() - hy).max(0.0);
-    qx.hypot(qy) - r
 }
 
 fn coverage(d: f64, aa: f64) -> f64 {
@@ -381,6 +734,24 @@ fn over(px: &mut [f64; 4], colour: [f64; 3], alpha: f64) {
 mod tests {
     use super::*;
 
+    fn scene<'a>(look: Look, pose: &'a Pose, pill: i32, bubble: Option<(BubbleKind, i32, i32)>) -> Scene<'a> {
+        Scene {
+            look,
+            pose,
+            tip: (500.0, 400.0),
+            pill_text_width: pill,
+            bubble,
+        }
+    }
+
+    /// The pixel at `p` points from the tip.
+    fn at(pic: &Picture, scale: f64, p: (f64, f64)) -> [u8; 4] {
+        let x = (pic.tip.0 as f64 + p.0 * scale) as usize;
+        let y = (pic.tip.1 as f64 + p.1 * scale) as usize;
+        let i = (y * pic.width + x) * 4;
+        [pic.bgra[i], pic.bgra[i + 1], pic.bgra[i + 2], pic.bgra[i + 3]]
+    }
+
     #[test]
     fn labels_map_to_looks_and_words() {
         assert_eq!(Look::of("Working"), Look::Working);
@@ -410,12 +781,26 @@ mod tests {
         assert_eq!(f.point_at(10.0), (100.0, 500.0));
         assert_eq!(f.point_at(99.0), (700.0, 500.0));
         assert!(!f.done(10.1) && f.done(10.0 + f.duration));
-        // Short flights take at least 0.55 s, long ones at most 1.2 s.
         assert_eq!(Flight::plan((0.0, 0.0), (1.0, 0.0), 0.0, 1.0).duration, 0.55);
         assert_eq!(Flight::plan((0.0, 0.0), (5000.0, 0.0), 0.0, 1.0).duration, 1.2);
-        // The same flight in points at 150 %.
         let big = Flight::plan((150.0, 750.0), (1050.0, 750.0), 10.0, 1.5);
         assert!((big.duration - f.duration).abs() < 1e-9);
+    }
+
+    #[test]
+    fn in_flight_the_drop_leans_grows_and_trails_then_rests() {
+        let f = Flight::plan((100.0, 500.0), (700.0, 500.0), 0.0, 1.0);
+        assert_eq!(f.pose(0.0).trail.len(), 0, "no trail at the start");
+        let mid = f.pose(f.duration / 2.0);
+        assert!(mid.tilt.abs() > 1.0 && mid.tilt.abs() <= 40.0);
+        assert!((mid.size - 1.12).abs() < 0.01);
+        assert_eq!(mid.trail.len(), TRAIL_SAMPLES);
+        assert!(mid.trail[0].diameter > mid.trail[TRAIL_SAMPLES - 1].diameter);
+        assert!(mid.trail[0].alpha > mid.trail[TRAIL_SAMPLES - 1].alpha);
+        // The newest dot is behind the drop: to its left, flying right.
+        assert!(mid.trail[0].at.0 < f.point_at(f.duration / 2.0).0);
+        let end = f.pose(f.duration + 0.1);
+        assert!(end.trail.is_empty() && end.tilt.abs() < 1e-9 && (end.size - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -429,10 +814,9 @@ mod tests {
             m.step(t, 1.0 / 60.0, rest);
         }
         assert_eq!(m.tip, (500.0, 300.0));
-        // Holds on the spot.
+        assert!(m.pose(t).at_rest());
         m.step(t + 1.0, 1.0 / 60.0, rest);
-        assert_eq!(m.tip, (500.0, 300.0));
-        // Then springs back to rest and settles.
+        assert_eq!(m.tip, (500.0, 300.0), "holds on the spot");
         let mut now = t + HOLD_S + 0.01;
         for _ in 0..400 {
             now += 1.0 / 60.0;
@@ -441,7 +825,6 @@ mod tests {
             }
         }
         assert_eq!(m.tip, (50.0, 50.0));
-        // No rest spot (Freefall is working): it stays put.
         m.fly_to((10.0, 10.0), now, 1.0);
         let mut later = now;
         while m.flying() {
@@ -453,42 +836,136 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_has_the_drop_the_pill_and_room_for_the_text() {
-        let p = picture(Look::Working, 60, 1.5);
+    fn at_rest_the_picture_has_the_drop_the_pill_and_the_bubble() {
+        let rest = Pose::rest();
+        let p = picture(&scene(Look::Working, &rest, 60, None), 1.5);
         assert_eq!(p.bgra.len(), p.width * p.height * 4);
-        assert_eq!(p.tip, (5, 5));
-        // The drop's centre is opaque orange.
-        let at = |x: f64, y: f64| {
-            let i = (((y * 1.5) as usize) * p.width + (x * 1.5) as usize) * 4;
-            [p.bgra[i], p.bgra[i + 1], p.bgra[i + 2], p.bgra[i + 3]]
-        };
-        let c = at(16.0, 16.0);
-        assert_eq!(c[3], 255);
-        assert!(c[2] > 200 && c[0] < 100, "orange: red high, blue low");
-        // Far corner of the box: nothing.
-        assert_eq!(at(0.2, 27.5)[3], 0);
-        // The text sits inside the pill, and the pill's middle is opaque.
-        let [l, t, r, b] = p.text.unwrap();
-        assert!(l > (PILL_X * 1.5) as i32 && r <= p.width as i32 && t >= 0 && b <= p.height as i32);
-        assert!(r - l >= 60);
-        let mid = ((t + b) / 2) as usize * p.width + (l as usize + 10);
-        assert!(p.opaque[mid]);
-        // No word, no pill: a smaller picture with no text.
-        let idle = picture(Look::Idle, 0, 1.0);
-        assert!(idle.text.is_none() && idle.width < p.width);
+        let centre = at(&p, 1.5, (13.0, 13.0));
+        assert_eq!(centre[3], 255);
+        assert!(centre[2] > 200 && centre[0] < 100, "orange: red high, blue low");
+        assert_eq!(at(&p, 1.5, (-3.0, 24.0))[3], 0, "beside the drop's point: nothing");
+        let [l, t, r, b] = p.pill_text.unwrap();
+        assert!(l > p.tip.0 && r <= p.width as i32 && t >= 0 && b <= p.height as i32 && r - l >= 60);
+        assert!(p.opaque[((t + b) / 2) as usize * p.width + l as usize + 10]);
+        assert!(p.bubble_text.is_none());
+        // With a bubble: it sits below the pill and the picture grows.
+        let with = picture(&scene(Look::Working, &rest, 60, Some((BubbleKind::Said, 200, 40))), 1.5);
+        let [bl, bt, br, bb] = with.bubble_text.unwrap();
+        assert!(bt > with.pill_text.unwrap()[3] && br - bl == 200 && bb - bt == 40);
+        assert!(with.height > p.height && bb <= with.height as i32);
+        assert!(with.opaque[((bt + bb) / 2) as usize * with.width + (bl + 5) as usize]);
+        // No word: no pill.
+        let idle = picture(&scene(Look::Idle, &rest, 0, None), 1.0);
+        assert!(idle.pill_text.is_none() && idle.width < p.width);
         assert!(idle.opaque.iter().all(|o| !o));
     }
 
     #[test]
-    fn gdi_text_gets_its_alpha_back_only_inside_the_pill() {
-        let p = picture(Look::Listening, 50, 1.0);
+    fn in_flight_the_picture_leans_trails_and_drops_the_boxes() {
+        let f = Flight::plan((100.0, 400.0), (900.0, 400.0), 0.0, 1.0);
+        let t = f.duration / 2.0;
+        let pose = f.pose(t);
+        let tip = f.point_at(t);
+        let s = Scene {
+            look: Look::Working,
+            pose: &pose,
+            tip,
+            pill_text_width: 60,
+            bubble: Some((BubbleKind::Said, 100, 20)),
+        };
+        let p = picture(&s, 1.0);
+        assert!(
+            p.pill_text.is_none() && p.bubble_text.is_none(),
+            "no pill or bubble in flight"
+        );
+        // The tip is on the drop's outline whatever the lean.
+        assert!(at(&p, 1.0, (1.5, 1.5))[3] > 0 || at(&p, 1.0, (0.5, 0.5))[3] > 0);
+        // The newest trail dot is painted, behind the drop.
+        let dot = pose.trail[0];
+        let rel = (dot.at.0 - tip.0, dot.at.1 - tip.1);
+        assert!(at(&p, 1.0, rel)[3] > 0, "a trail dot at {rel:?}");
+    }
+
+    #[test]
+    fn gdi_text_gets_its_alpha_back_only_in_the_boxes() {
+        let rest = Pose::rest();
+        let p = picture(
+            &scene(Look::Listening, &rest, 50, Some((BubbleKind::Heard, 80, 18))),
+            1.0,
+        );
         let mut px = p.bgra.clone();
         for i in 0..p.opaque.len() {
-            px[i * 4 + 3] = 0; // as GDI leaves it where it drew
+            px[i * 4 + 3] = 0;
         }
         restore_alpha(&mut px, &p.opaque);
         for (i, o) in p.opaque.iter().enumerate() {
             assert_eq!(px[i * 4 + 3] == 255, *o);
+        }
+    }
+
+    #[test]
+    fn bubbles_say_enough_then_go() {
+        assert!(Bubble::new("   ", BubbleKind::Said, 0.0).is_none());
+        let b = Bubble::new("  Opening   your  notes ", BubbleKind::Said, 10.0).unwrap();
+        assert_eq!(b.text, "Opening your notes");
+        assert!(!b.expired(13.0) && b.expired(15.0));
+        let long = Bubble::new(&"word ".repeat(100), BubbleKind::Heard, 0.0).unwrap();
+        assert_eq!(long.text.chars().count(), BUBBLE_MAX_CHARS);
+        assert!(long.text.ends_with('…'));
+        assert!(!long.expired(5.9) && long.expired(6.1));
+    }
+}
+
+#[cfg(test)]
+mod look_at {
+    use super::*;
+
+    /// Writes the pictures as raw BGRA with their sizes, to look at by eye:
+    /// `cargo test -p freefall-windows --lib look_at -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_pictures() {
+        let dir = std::env::var("FREEFALL_POINTER_DUMP").unwrap_or_else(|_| "pointer-pictures".into());
+        std::fs::create_dir_all(&dir).unwrap();
+        let rest = Pose::rest();
+        let f = Flight::plan((100.0, 600.0), (900.0, 300.0), 0.0, 1.5);
+        let t = f.duration * 0.45;
+        let flying = f.pose(t);
+        let shots = [
+            (
+                "rest",
+                Scene {
+                    look: Look::Working,
+                    pose: &rest,
+                    tip: (0.0, 0.0),
+                    pill_text_width: 80,
+                    bubble: Some((BubbleKind::Said, 300, 40)),
+                },
+            ),
+            (
+                "waiting",
+                Scene {
+                    look: Look::Waiting,
+                    pose: &rest,
+                    tip: (0.0, 0.0),
+                    pill_text_width: 150,
+                    bubble: None,
+                },
+            ),
+            (
+                "flying",
+                Scene {
+                    look: Look::Working,
+                    pose: &flying,
+                    tip: f.point_at(t),
+                    pill_text_width: 80,
+                    bubble: None,
+                },
+            ),
+        ];
+        for (name, scene) in shots {
+            let p = picture(&scene, 1.5);
+            std::fs::write(format!("{dir}/{name}-{}x{}.bgra", p.width, p.height), &p.bgra).unwrap();
         }
     }
 }

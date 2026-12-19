@@ -103,7 +103,14 @@ pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum PointerEvent {
     Label(String),
-    Target { x: f64, y: f64 },
+    Target {
+        x: f64,
+        y: f64,
+    },
+    /// What Freefall says: a `say` line, or Live's finished spoken answer.
+    Said(String),
+    /// What Live heard the user say (a finished transcript).
+    Heard(String),
 }
 
 /// Receives [`PointerEvent`]s. It must return at once (send them on).
@@ -533,7 +540,17 @@ impl<T: Transport> Client<T> {
                 self.labels.push(l.label.clone());
                 self.show(PointerEvent::Label(l.label.clone()));
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.show(PointerEvent::Said(s.text.clone()));
+            }
+            BrainEvent::LiveTranscript(t) if t.is_final == Some(true) => {
+                let text = t.text.clone();
+                self.show(match t.role {
+                    brain::Speaker::Agent => PointerEvent::Said(text),
+                    brain::Speaker::User => PointerEvent::Heard(text),
+                });
+            }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());

@@ -14,15 +14,16 @@ use freefall_client_core::session::PointerEvent;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateCompatibleDC, CreateDIBSection, CreateFontW,
-    DIB_RGB_COLORS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_SEMIBOLD,
-    GdiFlush, GetDC, GetTextExtentPoint32W, HBITMAP, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    DeleteDC, DeleteObject, DrawTextW, FW_MEDIUM, FW_SEMIBOLD, GdiFlush, GetDC, GetTextExtentPoint32W, HBITMAP, HDC,
+    HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-use crate::pointer::{self, Look, Motion};
+use crate::pointer::{self, Bubble, BubbleKind, Look, Motion, Pose, Scene};
 
 const TIMER: usize = 1;
 /// About 60 frames a second while the pointer is shown.
@@ -36,11 +37,16 @@ struct Pointer {
     hwnd: HWND,
     motion: Motion,
     look: Look,
+    bubble: Option<Bubble>,
+    /// The tray's "Show Freefall's pointer" box.
+    enabled: bool,
     shown: bool,
     start: Instant,
     last: f64,
-    /// The picture now in the window, and what it was drawn for.
+    /// The picture now in the window.
     drawn: Option<Drawn>,
+    /// Something the picture shows changed: draw it again.
+    dirty: bool,
     /// Where the window's tip was put last (pixels), so a still pointer
     /// costs no redraw.
     placed: Option<(i32, i32)>,
@@ -48,6 +54,7 @@ struct Pointer {
 
 struct Drawn {
     scale: f64,
+    at_rest: bool,
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
@@ -105,10 +112,13 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
                 hwnd,
                 motion: Motion::new((0.0, 0.0)),
                 look: Look::Idle,
+                bubble: None,
+                enabled: true,
                 shown: false,
                 start: Instant::now(),
                 last: 0.0,
                 drawn: None,
+                dirty: true,
                 placed: None,
             })
         });
@@ -119,13 +129,14 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
 /// A task or Live started: the pointer appears beside the user's cursor.
 pub fn show() {
     with(|p| {
-        if p.shown {
+        if p.shown || !p.enabled {
             return;
         }
         let cursor = cursor();
         let scale = scale_at(cursor);
         p.motion = Motion::new(pointer::rest_for(cursor, scale));
         p.look = Look::Idle;
+        p.bubble = None;
         p.shown = true;
         p.placed = None;
         p.last = p.now();
@@ -159,24 +170,43 @@ pub fn hide() {
     });
 }
 
+/// The tray's "Show Freefall's pointer" box: off hides it at once, on shows
+/// it from the next task (or now, while one runs: `running`).
+pub fn set_enabled(on: bool, running: bool) {
+    with(|p| p.enabled = on);
+    if !on {
+        hide();
+    } else if running {
+        show();
+    }
+}
+
 /// What the session reported (from the worker, through the tray).
 pub fn event(e: PointerEvent) {
     with(|p| {
         if !p.shown {
             return;
         }
+        let now = p.now();
         match e {
             PointerEvent::Label(label) => {
                 let look = Look::of(&label);
                 if look != p.look {
                     p.look = look;
-                    p.render();
+                    p.dirty = true;
                 }
             }
             PointerEvent::Target { x, y } => {
-                let now = p.now();
                 let scale = scale_at((x, y));
                 p.motion.fly_to((x, y), now, scale);
+            }
+            PointerEvent::Said(text) => {
+                p.bubble = Bubble::new(&text, BubbleKind::Said, now);
+                p.dirty = true;
+            }
+            PointerEvent::Heard(text) => {
+                p.bubble = Bubble::new(&text, BubbleKind::Heard, now);
+                p.dirty = true;
             }
         }
     });
@@ -205,23 +235,32 @@ impl Pointer {
         let cursor = cursor();
         let rest = self.look.follows().then(|| pointer::rest_for(cursor, scale_at(cursor)));
         self.motion.step(now, dt, rest);
-        // The scale follows the monitor the tip is on.
+        if self.bubble.as_ref().is_some_and(|b| b.expired(now)) {
+            self.bubble = None;
+            self.dirty = true;
+        }
+        let at_rest = self.motion.pose(now).at_rest();
+        // The scale follows the monitor the tip is on; in flight the drop
+        // leans and trails, so every frame is drawn.
         let scale = scale_at(self.motion.tip);
-        if self.drawn.as_ref().is_none_or(|d| (d.scale - scale).abs() > 0.01) {
+        let stale = self
+            .drawn
+            .as_ref()
+            .is_none_or(|d| (d.scale - scale).abs() > 0.01 || !d.at_rest || !at_rest);
+        if self.dirty || stale {
             self.render();
         } else {
             self.place();
         }
     }
 
-    /// Draw the picture for the look and the tip's monitor, then place it.
+    /// Draw the picture for what the pointer shows now, then place it.
     fn render(&mut self) {
+        let now = self.now();
         let scale = scale_at(self.motion.tip);
-        self.drawn = None;
-        match draw(self.look, scale) {
-            Ok(d) => self.drawn = Some(d),
-            Err(_) => return,
-        }
+        let pose = self.motion.pose(now);
+        self.dirty = false;
+        self.drawn = draw(self.look, self.bubble.as_ref(), &pose, self.motion.tip, scale).ok();
         self.placed = None;
         self.place();
     }
@@ -261,8 +300,12 @@ impl Pointer {
     }
 }
 
-/// The picture for `look` at `scale` in a DIB the layered window shows.
-fn draw(look: Look, scale: f64) -> Result<Drawn, String> {
+/// The macOS palette's ink, as a COLORREF (0x00BBGGRR).
+const INK: windows::Win32::Foundation::COLORREF = windows::Win32::Foundation::COLORREF(0x001C1715);
+
+/// The picture in a DIB the layered window shows: GDI measures and draws
+/// the text, `pointer::picture` everything else.
+fn draw(look: Look, bubble: Option<&Bubble>, pose: &Pose, tip: (f64, f64), scale: f64) -> Result<Drawn, String> {
     // SAFETY: GDI objects created, used and released here or in Drawn::drop.
     unsafe {
         let screen = GetDC(None);
@@ -271,14 +314,40 @@ fn draw(look: Look, scale: f64) -> Result<Drawn, String> {
         if dc.is_invalid() {
             return Err("CreateCompatibleDC failed".into());
         }
-        let font = font(scale);
-        let old_font = SelectObject(dc, font.into());
+        let at_rest = pose.at_rest();
+        let label_font = font(scale, 12.0, FW_SEMIBOLD.0 as i32);
+        let bubble_font = font(scale, 13.5, FW_MEDIUM.0 as i32);
+        let old_font = SelectObject(dc, label_font.into());
         let word: Vec<u16> = look.word().encode_utf16().collect();
         let mut extent = SIZE::default();
-        if !word.is_empty() {
+        if at_rest && !word.is_empty() {
             let _ = GetTextExtentPoint32W(dc, &word, &mut extent);
         }
-        let pic = pointer::picture(look, extent.cx, scale);
+        let said: Vec<u16> = bubble.map(|b| b.text.encode_utf16().collect()).unwrap_or_default();
+        let wrap = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
+        let mut bubble_size = None;
+        if at_rest && let Some(b) = bubble {
+            SelectObject(dc, bubble_font.into());
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: (pointer::BUBBLE_TEXT_MAX_W * scale).round() as i32,
+                bottom: 0,
+            };
+            let mut text = said.clone();
+            DrawTextW(dc, &mut text, &mut r, wrap | DT_CALCRECT);
+            bubble_size = Some((b.kind, r.right - r.left, r.bottom - r.top));
+        }
+        let pic = pointer::picture(
+            &Scene {
+                look,
+                pose,
+                tip,
+                pill_text_width: extent.cx,
+                bubble: bubble_size,
+            },
+            scale,
+        );
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -291,12 +360,16 @@ fn draw(look: Look, scale: f64) -> Result<Drawn, String> {
             },
             ..Default::default()
         };
+        let release_fonts = |dc: HDC| {
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(label_font.into());
+            let _ = DeleteObject(bubble_font.into());
+        };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
         let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
             Ok(b) if !bits.is_null() => b,
             _ => {
-                SelectObject(dc, old_font);
-                let _ = DeleteObject(font.into());
+                release_fonts(dc);
                 let _ = DeleteDC(dc);
                 return Err("CreateDIBSection failed".into());
             }
@@ -304,30 +377,37 @@ fn draw(look: Look, scale: f64) -> Result<Drawn, String> {
         let old = SelectObject(dc, bitmap.into());
         let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, pic.bgra.len());
         pixels.copy_from_slice(&pic.bgra);
-        if let Some([l, t, r, b]) = pic.text {
-            let mut rect = RECT {
-                left: l,
-                top: t,
-                right: r,
-                bottom: b,
-            };
-            SetBkMode(dc, TRANSPARENT);
-            // The macOS palette's ink.
-            SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x001C1715));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, INK);
+        let rect = |[l, t, r, b]: [i32; 4]| RECT {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        };
+        if let Some(r) = pic.pill_text {
+            SelectObject(dc, label_font.into());
             let mut text = word.clone();
             DrawTextW(
                 dc,
                 &mut text,
-                &mut rect,
+                &mut rect(r),
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
+        }
+        if let Some(r) = pic.bubble_text {
+            SelectObject(dc, bubble_font.into());
+            let mut text = said.clone();
+            DrawTextW(dc, &mut text, &mut rect(r), wrap);
+        }
+        if pic.pill_text.is_some() || pic.bubble_text.is_some() {
             let _ = GdiFlush();
             pointer::restore_alpha(pixels, &pic.opaque);
         }
-        SelectObject(dc, old_font);
-        let _ = DeleteObject(font.into());
+        release_fonts(dc);
         Ok(Drawn {
             scale,
+            at_rest,
             dc,
             bitmap,
             old,
@@ -340,15 +420,15 @@ fn draw(look: Look, scale: f64) -> Result<Drawn, String> {
     }
 }
 
-fn font(scale: f64) -> HFONT {
+fn font(scale: f64, points: f64, weight: i32) -> HFONT {
     // SAFETY: a plain font request; the caller deletes it.
     unsafe {
         CreateFontW(
-            -((12.0 * scale).round() as i32),
+            -((points * scale).round() as i32),
             0,
             0,
             0,
-            FW_SEMIBOLD.0 as i32,
+            weight,
             0,
             0,
             0,
@@ -434,8 +514,15 @@ mod tests {
             assert!(rect.left <= inside.x && inside.x < rect.right && rect.top <= inside.y && inside.y < rect.bottom);
             // Inside the drop's body too, not only its tip.
             for (dx, dy) in [(0, 0), (12, 12), (20, 18)] {
-                let at = POINT { x: 400 + dx, y: 300 + dy };
-                assert_ne!(WindowFromPoint(at), hwnd, "a click at {dx},{dy} from the tip would hit the pointer");
+                let at = POINT {
+                    x: 400 + dx,
+                    y: 300 + dy,
+                };
+                assert_ne!(
+                    WindowFromPoint(at),
+                    hwnd,
+                    "a click at {dx},{dy} from the tip would hit the pointer"
+                );
             }
             let mut affinity = 0u32;
             GetWindowDisplayAffinity(hwnd, &mut affinity).unwrap();
