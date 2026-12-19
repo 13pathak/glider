@@ -560,7 +560,8 @@ def test_each_live_tool_call_logs_where_its_time_went():
     assert logged, "a live_tool event per tool call"
     first = logged[0]
     assert first["name"] == "act" and first["ok"]
-    assert first["lines"][0] == 'click @"search field"'
+    assert first["verbs"][0] == "click"  # never the element name or typed text
+    assert "search field" not in json.dumps(logged)
     assert first["ms"] >= 0
     # Voice came first, so the wait from the last voiced audio is known.
     assert first["after_voice_ms"] is not None and first["after_voice_ms"] >= 0
@@ -1434,3 +1435,21 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_act_timings_are_logged_by_verb_without_typed_text():
+    from freefall.clock import ActionTiming
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    s = Session(Config(decider="fake"))
+    seen = []
+    s.telemetry = Mock(event=lambda kind, **f: seen.append((kind, f)))
+    t = ActionTiming(1, 1, 'type "my secret words"', 0.0, 0.1, 0.1, 0.1, 0.1, dispatched_t=0.5)
+    t.extra.update(verdict="allow", risk_ms=12.0, check_ms=20, refocus_ms=3, error='type "my secret words" failed')
+    s._log_live_act(0.0, 0.0, [t])
+    assert [k for k, _ in seen] == ["live_act", "timing"]
+    timing = seen[1][1]
+    assert timing["command"] == "type"
+    assert timing["extra"] == {"verdict": "allow", "risk_ms": 12.0, "check_ms": 20, "refocus_ms": 3}
+    assert "secret" not in json.dumps(seen)

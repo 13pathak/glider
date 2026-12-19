@@ -1451,6 +1451,26 @@ class Session:
         await self.publish_tasks()
         await self.label("Listening")
 
+    # The parts of a direct command's timing that say where its time went;
+    # never the typed text or a client error (like _log_instant).
+    LIVE_TIMING_KEYS = ("verdict", "risk", "risk_ms", "risk_backend", "check_ms", "refocus_ms")
+
+    def _log_live_act(self, t0, t1, timings):
+        """Where a Live act's time went: the wait for a frame newer than the
+        last focus move, the commands, and each command's safety check and
+        client round trip, logged by verb only."""
+        try:
+            self.telemetry.event(
+                "live_act", fresh_ms=round((t1 - t0) * 1000), run_ms=round((self.clock.now() - t1) * 1000)
+            )
+            for timing in timings:
+                verb = timing.command.split(maxsplit=1)[0] if timing.command else ""
+                extra = {k: timing.extra[k] for k in self.LIVE_TIMING_KEYS if k in timing.extra}
+                safe = replace(timing, command=verb, extra=extra, headers_t=None, line_start_t=None)
+                self.telemetry.event("timing", **safe.to_dict())
+        except OSError:
+            log("Could not record Live act timings")
+
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
         try:
@@ -1642,17 +1662,13 @@ class Session:
             t0 = self.clock.now()
             await self.fresh()
             t1 = self.clock.now()
+            b = None
             try:
-                return await self.brain().raw(lines)
+                b = self.brain()
+                return await b.raw(lines)
             finally:
                 if self.telemetry is not None:
-                    # Where a Live act's time went: waiting for a frame newer
-                    # than the last focus move, then the commands themselves.
-                    self.telemetry.event(
-                        "live_act",
-                        fresh_ms=round((t1 - t0) * 1000),
-                        run_ms=round((self.clock.now() - t1) * 1000),
-                    )
+                    self._log_live_act(t0, t1, b.timings if b else ())
                 await self.label("Listening")
 
     async def insert_answer(self, text):

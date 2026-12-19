@@ -612,10 +612,13 @@ class LiveAgent:
             "after_voice_ms": round((t0 - voice_t) * 1000) if voice_t > -1e8 else None,
             "after_vad_end_ms": round((t0 - ends[-1]) * 1000) if ends else None,
             "ok": bool(result.get("ok", True)),
-            **({"error": str(result.get("error"))[:200]} if result.get("error") else {}),
         }
         if ev.name == "act":
-            fields["lines"] = [str(line)[:120] for line in (ev.args.get("lines") or [])][:8]
+            # Verbs only: typed text and element names stay out of the run log.
+            lines = ev.args.get("lines") or []
+            if isinstance(lines, str):
+                lines = lines.splitlines()
+            fields["verbs"] = [str(line).split(maxsplit=1)[0][:16] for line in lines if str(line).strip()][:8]
         try:
             tel.event("live_tool", **fields)
         except Exception as exc:  # a log write never breaks a Live action
