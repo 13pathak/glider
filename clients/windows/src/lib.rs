@@ -20,6 +20,7 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod audio_file;
 pub mod background;
 pub mod brain;
 pub mod frame;
@@ -142,6 +143,20 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
     // A client without UI: confirmations are denied. What is shared is
     // printed once the user said yes in the terminal.
     let consent = Gate::terminal(a.yes).sharing(disclosure(a));
+    if let Some(path) = a.live_audio.as_deref() {
+        // A test of Live with no one speaking: the file is the microphone.
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let mut mic = audio_file::FileMic::new(audio_file::pcm_of_wav(&bytes)?);
+        return win::run_live(
+            a,
+            Default::default(),
+            None,
+            Some(consent),
+            owner_token,
+            move || mic.read(),
+            output,
+        );
+    }
     win::run(a, Default::default(), None, Some(consent), owner_token, output)
 }
 

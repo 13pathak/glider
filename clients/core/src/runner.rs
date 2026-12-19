@@ -43,6 +43,9 @@ pub struct Args {
     pub live: bool,
     /// `safety_check` in session.create (SAFETY_CHECKS). None: careful.
     pub safety_check: Option<String>,
+    /// `--live-audio FILE`: a WAV file plays as the microphone in a Live
+    /// run (a client that has a file microphone; Windows does), for tests.
+    pub live_audio: Option<String>,
 }
 
 /// How the brain's safety check may run (session.create `safety_check`):
@@ -64,6 +67,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         drive_consent: false,
         live: false,
         safety_check: None,
+        live_audio: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -77,6 +81,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--live" => a.live = true,
+            "--live-audio" => a.live_audio = Some(value()?),
             "--safety-check" => {
                 let v = value()?;
                 if !SAFETY_CHECKS.contains(&v.as_str()) {
@@ -108,13 +113,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
+    if a.live_audio.is_some() && !a.live {
+        return Err("--live-audio plays a file to Live: add --live".into());
+    }
     if a.live && a.text.is_some() {
         return Err("--live takes no --text: say it to Live in the app".into());
     }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--live] [--safety-check careful|quick_typing|fast_model|offline]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--live [--live-audio FILE.wav]] [--safety-check careful|quick_typing|fast_model|offline]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -1001,6 +1009,14 @@ mod tests {
         }
         assert!(args(&["--safety-check", "none"]).is_err());
         assert!(args(&["--safety-check"]).is_err());
+    }
+
+    #[test]
+    fn live_audio_needs_live() {
+        let args = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(args(&["--live-audio", "a.wav"]).is_err());
+        let a = args(&["--live", "--live-audio", "a.wav"]).unwrap();
+        assert_eq!(a.live_audio.as_deref(), Some("a.wav"));
     }
 
     #[test]
