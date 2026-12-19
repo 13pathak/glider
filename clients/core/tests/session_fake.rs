@@ -187,6 +187,40 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 }
 
 #[test]
+fn the_pointer_hears_labels_and_where_each_action_lands() {
+    use freefall_client_core::session::PointerEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = seen.clone();
+    c.set_pointer(Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.say("computer.label.updated", json!({"label": "Working"}));
+    c.pump(T).unwrap();
+    command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "drag 10 10 300 200", "frame_seq": 1, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            PointerEvent::Label("Working".into()),
+            PointerEvent::Target { x: 640.5, y: 360.5 },
+            // Typing has no point; a drag ends where it drops.
+            PointerEvent::Target { x: 300.5, y: 200.5 },
+        ]
+    );
+}
+
+#[test]
 fn confirmations_are_denied_and_queries_never_read_other_apps() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);

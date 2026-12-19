@@ -26,6 +26,7 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod pointer;
 pub mod tray;
 pub mod uia;
 pub mod winlist;
@@ -153,11 +154,12 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
             None,
             Some(consent),
             owner_token,
+            None,
             move || mic.read(),
             output,
         );
     }
-    win::run(a, Default::default(), None, Some(consent), owner_token, output)
+    win::run(a, Default::default(), None, Some(consent), owner_token, None, output)
 }
 
 #[cfg(not(windows))]
@@ -168,6 +170,7 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
         consent: Some(Gate::terminal(a.yes)),
         owner_token,
         confirm: None,
+        pointer: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

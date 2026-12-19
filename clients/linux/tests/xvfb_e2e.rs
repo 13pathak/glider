@@ -235,6 +235,7 @@ fn xvfb_end_to_end() {
             target: real.target.unwrap_or(FAKE_TARGET),
             user_events: freefall_linux::user_monitor(monitor),
             confirm: None,
+            pointer: None,
             // Xvfb: a virtual screen, nothing of this computer.
             consent: None,
             owner_token: None,

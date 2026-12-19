@@ -368,9 +368,23 @@ Checked live on the user's desktop:
    Private app gets the offline check), fast model (OpenAI's decision model,
    needs OPENAI_API_KEY, which this PC does not have) or offline (the gate
    only; other questions keep the configured decider). Only the owner app
-   gets anything but careful. Not yet tried live, and the installed MSI does
-   not have it.
-8. Smaller items:
+   gets anything but careful. The user tried it live on 19 Dec: Freefall's
+   part of a typed request went from 0.9 s (careful) to 0.06 s (quick
+   typing); the unexplained 2 s did not come back. `--live-audio FILE.wav`
+   (PCM16 mono 24 kHz) plays a recording as the microphone for a scripted
+   Live test; Windows' own voice (System.Speech) can make one. The MSI
+   rebuilt on 19 Dec has all of this and is installed (the build needs
+   `-HostPython` set to the uv Python 3.13, and running it from Git Bash
+   through `powershell.exe -File` so cargo's warnings are not errors).
+8. On-screen pointer (19 Dec): the macOS companion's Drop, ported. The
+   session reports labels and each action's screen spot
+   (`session::PointerEvent`); `win::pointer` shows a small layered window
+   (click-through, never activates, left out of capture; fails closed when
+   capture exclusion is refused) that flies to each spot on the macOS arc
+   and rests beside the user's cursor otherwise. Shown while a task or Live
+   runs. Not yet in the MSI, not yet tried by the user. Still to port: the
+   tilt and trail, bubbles, drawing, a setting to turn it off.
+9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.
    - Full-screen clicks with Gemini Flash Lite often came back

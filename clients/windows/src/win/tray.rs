@@ -20,7 +20,7 @@ use freefall_client_core::protocol::ConfirmRequest;
 use freefall_client_core::protocol::DEFAULT_BRAIN_URL;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, MicRead};
-use freefall_client_core::session::Confirmer;
+use freefall_client_core::session::{Confirmer, PointerEvent, PointerSink};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -97,6 +97,8 @@ enum Worker {
         reply: Sender<bool>,
     },
     Finished(Result<(), String>),
+    /// For the on-screen pointer: a status label or where an action lands.
+    Pointer(PointerEvent),
 }
 
 /// The confirmation on screen: who waits for the answer, and when.
@@ -216,6 +218,9 @@ fn run_inner() -> Result<(), String> {
         // Freefall's own window never goes to the brain in a frame.
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
         build_controls(window, instance.into())?;
+        if let Err(e) = super::pointer::create(instance.into()) {
+            log_line(&format!("Freefall's on-screen pointer is off: {e}"));
+        }
 
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         add_icon(window)?;
@@ -528,6 +533,11 @@ fn set_running(ui: &Ui, running: bool) {
         let _ = EnableWindow(ui.go, !running);
         let _ = EnableWindow(ui.stop, running);
     }
+    if running {
+        super::pointer::show();
+    } else {
+        super::pointer::hide();
+    }
 }
 
 fn stop_task() {
@@ -606,10 +616,19 @@ fn go() {
             let args = runner::Args { brain: url, ..args };
             let ask = confirmer(tx.clone(), window);
             let not_told = Cell::new(false);
-            let result = super::run(&args, stop.clone(), Some(ask), Some(consent_gate()), token, |line| {
-                not_told.set(not_told.get() || tray::brain_not_told(&line));
-                post(&tx, Worker::Line(line))
-            });
+            let pointer = pointer_sink(tx.clone(), window);
+            let result = super::run(
+                &args,
+                stop.clone(),
+                Some(ask),
+                Some(consent_gate()),
+                token,
+                Some(pointer),
+                |line| {
+                    not_told.set(not_told.get() || tray::brain_not_told(&line));
+                    post(&tx, Worker::Line(line))
+                },
+            );
             after_run(result, fresh, not_told.get(), |line| {
                 post(&tx, Worker::Line(line.into()))
             })
@@ -696,6 +715,18 @@ fn consent_gate() -> Gate {
 
 /// The session's confirmer: show the prompt in the window and wait for the
 /// click. No answer in time (or the window gone) is a no.
+/// The session's pointer events, sent to the UI thread like log lines.
+fn pointer_sink(tx: Sender<Worker>, window: isize) -> PointerSink {
+    Box::new(move |e: PointerEvent| {
+        if tx.send(Worker::Pointer(e)).is_ok() {
+            // SAFETY: posting to a window handle; a stale one just fails.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), WM_WORKER, WPARAM(0), LPARAM(0));
+            }
+        }
+    })
+}
+
 fn confirmer(tx: Sender<Worker>, window: isize) -> Confirmer {
     Box::new(move |r: &ConfirmRequest| {
         let seconds = tray::confirm_seconds(r.countdown_s);
@@ -1063,6 +1094,7 @@ fn live_clicked() {
                 Some(ask),
                 Some(consent_gate()),
                 token,
+                Some(pointer_sink(tx.clone(), window)),
                 mic,
                 |line| {
                     not_told.set(not_told.get() || tray::brain_not_told(&line));
@@ -1202,6 +1234,7 @@ fn talk() {
                 Some(ask),
                 Some(consent_gate()),
                 token,
+                Some(pointer_sink(tx.clone(), window)),
                 mic,
                 |line| {
                     not_told.set(not_told.get() || tray::brain_not_told(&line));
@@ -1319,6 +1352,7 @@ fn drain_worker() {
                 seconds,
                 reply,
             } => ask_user(summary, seconds, reply),
+            Worker::Pointer(e) => super::pointer::event(e),
             Worker::Released => {
                 if DRIVING.get() {
                     if let Some(ui) = UI.get() {

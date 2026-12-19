@@ -7,6 +7,7 @@ pub mod input;
 pub mod jpeg;
 pub mod mic;
 pub mod monitor;
+pub mod pointer;
 pub mod probe;
 pub mod tray;
 
@@ -18,7 +19,7 @@ use freefall_client_core::consent::Gate;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
-use freefall_client_core::session::Confirmer;
+use freefall_client_core::session::{Confirmer, PointerSink};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -72,39 +73,44 @@ pub fn run(
     confirm: Option<Confirmer>,
     consent: Option<Gate>,
     owner_token: Option<String>,
+    pointer: Option<PointerSink>,
     output: impl FnMut(String),
 ) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token, pointer)?;
     runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
 }
 
 /// [`run`] for Live mode with the microphone (`a.live`): `mic` streams until
 /// Live is switched off (see `runner::run_live_with_output`).
+#[allow(clippy::too_many_arguments)]
 pub fn run_live(
     a: &Args,
     stop: Arc<AtomicBool>,
     confirm: Option<Confirmer>,
     consent: Option<Gate>,
     owner_token: Option<String>,
+    pointer: Option<PointerSink>,
     mic: impl FnMut() -> runner::MicRead,
     output: impl FnMut(String),
 ) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token, pointer)?;
     runner::run_live_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
 }
 
 /// [`run`] for push to talk: `mic` streams the microphone until the talk
 /// keys are let go (see `runner::run_voice_with_output`).
+#[allow(clippy::too_many_arguments)]
 pub fn run_voice(
     a: &Args,
     stop: Arc<AtomicBool>,
     confirm: Option<Confirmer>,
     consent: Option<Gate>,
     owner_token: Option<String>,
+    pointer: Option<PointerSink>,
     mic: impl FnMut() -> runner::MicRead,
     output: impl FnMut(String),
 ) -> Result<(), String> {
-    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token, pointer)?;
     runner::run_voice_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
 }
 
@@ -114,6 +120,7 @@ fn setup(
     confirm: Option<Confirmer>,
     consent: Option<Gate>,
     owner_token: Option<String>,
+    pointer: Option<PointerSink>,
 ) -> Result<(Backends, RunHooks), String> {
     init()?;
     let target = a.private.as_deref().map(find_target).transpose()?;
@@ -133,6 +140,7 @@ fn setup(
         consent,
         owner_token,
         confirm,
+        pointer,
     };
     Ok((backends, hooks))
 }

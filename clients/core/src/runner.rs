@@ -20,7 +20,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, Confirmer, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, Confirmer, PointerSink, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +242,8 @@ pub struct RunHooks {
     /// Asks the user about confirmations (the tray's Allow / No). None: a
     /// client without UI, which denies them.
     pub confirm: Option<Confirmer>,
+    /// The app's on-screen pointer (the Windows tray). None: no pointer.
+    pub pointer: Option<PointerSink>,
 }
 
 impl RunHooks {
@@ -254,6 +256,7 @@ impl RunHooks {
             consent: None,
             owner_token: None,
             confirm: None,
+            pointer: None,
         }
     }
 }
@@ -378,6 +381,9 @@ fn run_request(
     c.set_user_monitor(hooks.user_events);
     if let Some(ask) = hooks.confirm.take() {
         c.set_confirmer(ask);
+    }
+    if let Some(pointer) = hooks.pointer.take() {
+        c.set_pointer(pointer);
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));

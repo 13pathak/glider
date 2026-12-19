@@ -97,6 +97,18 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// as the brain does); running out of time is a no, as on macOS.
 pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
+/// What an on-screen pointer shows (the Windows tray's): the brain's status
+/// label, and where each action lands, in global points. Sent as it
+/// happens: the action never waits for the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PointerEvent {
+    Label(String),
+    Target { x: f64, y: f64 },
+}
+
+/// Receives [`PointerEvent`]s. It must return at once (send them on).
+pub type PointerSink = Box<dyn FnMut(PointerEvent)>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -163,6 +175,8 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     /// Asks the user about confirmations; without one, `cfg.confirm` answers.
     confirmer: Option<Confirmer>,
+    /// The on-screen pointer, if the app shows one.
+    pointer: Option<PointerSink>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -197,6 +211,7 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             confirmer: None,
+            pointer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -516,6 +531,7 @@ impl<T: Transport> Client<T> {
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
+                self.show(PointerEvent::Label(l.label.clone()));
             }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
@@ -672,6 +688,13 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        // Where the pointer goes: the last point of the line (a drag's drop).
+        if let Some((x, y)) = events.iter().rev().find_map(|e| match e {
+            plan::PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+            _ => None,
+        }) {
+            self.show(PointerEvent::Target { x, y });
+        }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -732,6 +755,16 @@ impl<T: Transport> Client<T> {
     }
 
     /// Ask the user about confirmations instead of answering from the policy.
+    pub fn set_pointer(&mut self, pointer: PointerSink) {
+        self.pointer = Some(pointer);
+    }
+
+    fn show(&mut self, e: PointerEvent) {
+        if let Some(p) = self.pointer.as_mut() {
+            p(e);
+        }
+    }
+
     pub fn set_confirmer(&mut self, confirmer: Confirmer) {
         self.confirmer = Some(confirmer);
     }
@@ -835,6 +868,9 @@ impl<T: Transport> Client<T> {
                 "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
                     .into(),
             );
+        }
+        if let Ok((x, y)) = m.to_global(current.x + current.w / 2, current.y + current.h / 2) {
+            self.show(PointerEvent::Target { x, y });
         }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
