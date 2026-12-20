@@ -379,6 +379,36 @@ pub const UIPI_REFUSED: &str = "blocked_by_windows: that window belongs to an ap
     Freefall (as administrator), and Windows silently drops Freefall's input to it. Run that app normally, \
     or leave it out of the task";
 
+/// The app a path names, as its file shows it ("Skydive" for
+/// `C:\\...\\Skydive.exe`). None for an empty name.
+pub fn exe_name(image_path: &str) -> Option<String> {
+    let file = image_path.rsplit(['\\', '/']).next()?;
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file);
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+/// [`UIPI_REFUSED`] naming the app in the way when it is known: the one
+/// covering the click point, or the one in front for typing. The name tells
+/// the user what to move or quit (an assistant's overlay that runs as
+/// administrator, not the app being worked in).
+pub fn uipi_refused(app: Option<&str>, typing: bool) -> String {
+    match (app, typing) {
+        (Some(app), false) => format!(
+            "blocked_by_windows: {app} is covering that spot and runs as administrator, so Windows drops \
+             Freefall's click there. Move or quit {app}, or do that step another way (a key, or a spot {app} \
+             does not cover)"
+        ),
+        (Some(app), true) => format!(
+            "blocked_by_windows: {app} is in front and runs as administrator, so Windows drops Freefall's \
+             typing to it. Click into the app to use first, or run {app} normally"
+        ),
+        (None, _) => UIPI_REFUSED.to_string(),
+    }
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -654,6 +684,28 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_names_the_app_in_the_way() {
+        assert_eq!(
+            exe_name(r"C:\Program Files\Skydive\Skydive.exe").as_deref(),
+            Some("Skydive")
+        );
+        assert_eq!(exe_name("C:/x/APP.EXE").as_deref(), Some("APP"));
+        assert_eq!(exe_name(r"C:\dir\"), None);
+        let click = uipi_refused(Some("Skydive"), false);
+        assert!(
+            click.starts_with("blocked_by_windows: Skydive is covering that spot"),
+            "{click}"
+        );
+        assert!(click.contains("Move or quit Skydive"));
+        let typing = uipi_refused(Some("Notepad"), true);
+        assert!(
+            typing.starts_with("blocked_by_windows: Notepad is in front"),
+            "{typing}"
+        );
+        assert_eq!(uipi_refused(None, false), UIPI_REFUSED);
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {

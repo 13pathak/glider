@@ -304,14 +304,20 @@ impl WinInput {
             // Windows would drop input to an app above us (one run as
             // administrator) while SendInput reports it sent: refuse the
             // step before anything goes out, never acknowledge it as done.
+            let in_the_way = std::cell::Cell::new(None);
             let open_to_us = |x: f64, y: f64| {
                 // SAFETY: a plain query.
-                !shielded(unsafe {
+                let h = unsafe {
                     WindowFromPoint(POINT {
                         x: x.floor() as i32,
                         y: y.floor() as i32,
                     })
-                })
+                };
+                let shut = shielded(h);
+                if shut {
+                    in_the_way.set(Some(h));
+                }
+                !shut
             };
             keys::require_on_target(
                 events,
@@ -319,7 +325,18 @@ impl WinInput {
                 &open_to_us,
                 !shielded(front),
             )
-            .map_err(|_| keys::UIPI_REFUSED.to_string())?;
+            .map_err(|_| {
+                // Name the app in the way: the one over the click point, else
+                // the one in front (typing).
+                let (h, typing) = match in_the_way.get() {
+                    Some(h) => (h, false),
+                    None => (front, true),
+                };
+                let app = probe::window_pid(h)
+                    .and_then(probe::image_path)
+                    .and_then(|p| keys::exe_name(&p));
+                keys::uipi_refused(app.as_deref(), typing)
+            })?;
         }
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
