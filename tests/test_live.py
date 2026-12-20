@@ -1456,3 +1456,70 @@ def test_live_act_timings_are_logged_by_verb_without_typed_text():
     assert timing["command"] == "type"
     assert timing["extra"] == {"verdict": "allow", "risk_ms": 12.0, "check_ms": 20, "refocus_ms": 3}
     assert "secret" not in json.dumps(seen)
+
+
+def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
+    """Live sent "new tab" three times and typed one address fifteen times:
+    the same act right after it worked is answered, not run."""
+    from freefall.live.agent import REPEAT_S, LiveAgent
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent: LiveAgent = s.live
+        ran: list = []
+        ok = {"v": True}
+
+        async def act(lines=()):
+            ran.append(list(lines))
+            return {"ok": True, "done": list(lines)} if ok["v"] else {"ok": False, "error": "could not find it"}
+
+        agent.tool_act = act  # type: ignore[method-assign]
+        replies: list = []
+
+        async def reply(cid, name, result):
+            replies.append(result)
+
+        agent.backend.send_tool_result = reply  # type: ignore[method-assign]
+
+        async def call(cid, lines):
+            await agent._tool(LiveEvent("tool_call", call_id=cid, name="act", args={"lines": lines}))
+
+        tab = ["press ctrl+t"]
+        await call("c1", tab)
+        await call("c2", tab)
+        await call("c3", ["Press  CTRL+T "])  # same act, other spacing and case
+        assert len(ran) == 1
+        assert replies[1]["ok"] and replies[1]["repeat"]
+        # Another act runs, and so does scrolling sent again.
+        await call("c4", ["scroll down", "wait 1200", "scroll down"])
+        await call("c5", ["scroll down", "wait 1200", "scroll down"])
+        assert len(ran) == 3
+        # The user speaks: the same act may be wanted again.
+        await call("c6", tab)
+        await call("c7", tab)
+        assert len(ran) == 4
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("activity", active=False))
+        await call("c8", tab)
+        assert len(ran) == 5
+        # After a failure the retry runs.
+        ok["v"] = False
+        await call("c9", ['click @"Like"'])
+        await call("c10", ['click @"Like"'])
+        assert len(ran) == 7
+        # Long after, it runs again.
+        ok["v"] = True
+        await call("c11", tab)
+        agent._last_act = (agent._last_act[0], agent._last_act[1] - REPEAT_S - 1, True)
+        await call("c12", tab)
+        assert len(ran) == 9
+        await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_act_lines_compare_by_words_and_case():
+    from freefall.live.agent import act_key
+
+    assert act_key({"lines": 'type "secret"\n press enter'}) == ('type "secret"', "press enter")

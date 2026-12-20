@@ -45,7 +45,7 @@ Tools:
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
-  To keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
+  "Scroll a little" or "to the next post" is one scroll. Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -56,6 +56,8 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 Close a pop-up, menu or compose box with press escape (or its close button); never press ctrl+w or ctrl+f4 unless the user asks to close a tab: they close the whole tab.
+
+An act that returns ok is done, even if the screen takes a moment to show it: never send the same act again unless the user asks.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -72,6 +74,21 @@ FIND_WAIT_S = 1.5
 STILL_S = 0.8
 # The lookups a tool call made (tier and ms only), for its live_tool log.
 _FINDS: contextvars.ContextVar[list | None] = contextvars.ContextVar("live_finds", default=None)
+
+
+REPEAT_S = 6.0
+REPEAT_SKIPPED = (
+    "Not run again: this exact act just worked. The screen may take a moment to show it; wait for the user."
+)
+
+
+def act_key(args: dict) -> tuple[str, ...]:
+    """An act's lines, normalised, to spot the same act sent twice. Kept in
+    memory only: typed text never goes to the run log."""
+    lines = args.get("lines") or []
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    return tuple(" ".join(str(line).split()).lower() for line in lines if str(line).strip())
 
 
 def fail_kind(error: object) -> str:
@@ -349,6 +366,9 @@ class LiveAgent:
         # server delivers again, after a reconnect, gets its answer again
         # and never runs a second time.
         self._answered: dict[str, dict] = {}
+        # The last act's lines, when it ended and whether it worked: the same
+        # act again before the user speaks is not run (see _repeat).
+        self._last_act: tuple[tuple[str, ...], float, bool] | None = None
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -544,6 +564,8 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final:
+                self._last_act = None  # the user spoke: the same act may be wanted again
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
@@ -559,6 +581,8 @@ class LiveAgent:
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            if not ev.active:
+                self._last_act = None  # the user spoke: the same act may be wanted again
             if ev.active:
                 self.user_text = ""
                 if self.duplex:
@@ -625,8 +649,12 @@ class LiveAgent:
             "draw": self.tool_draw,
         }.get(ev.name)
         _FINDS.set([])
+        key = act_key(ev.args) if ev.name == "act" else None
         try:
-            result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
+            if key and self._repeat(key, t0):
+                result = {"ok": True, "done": [], "repeat": True, "note": REPEAT_SKIPPED}
+            else:
+                result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
             if ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
@@ -642,6 +670,8 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
+        if key:
+            self._last_act = (key, done, bool(result.get("ok", True)))
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
@@ -650,6 +680,17 @@ class LiveAgent:
         )
         self._log_tool(ev, t0, done, result, voice_t)
         await self._reply(ev, result)
+
+    def _repeat(self, key: tuple[str, ...], now: float) -> bool:
+        """Whether this act repeats the last one, which worked, with no word
+        from the user since and within REPEAT_S of it: Live sometimes sends a
+        step again before the screen shows it done (three new tabs, the same
+        address typed fifteen times). A retry after a failure still runs, and
+        so does scrolling, which Live is told to resend while browsing."""
+        last = self._last_act
+        if last is None or last[0] != key or not last[2] or now - last[1] > REPEAT_S:
+            return False
+        return not all(line.split(maxsplit=1)[0] in ("scroll", "wait") for line in key)
 
     def _log_tool(self, ev: LiveEvent, t0: float, done: float, result: dict, voice_t: float) -> None:
         """One `live_tool` run-log event per tool call, so a slow Live action
@@ -671,6 +712,8 @@ class LiveAgent:
         }
         if not fields["ok"]:
             fields["fail"] = fail_kind(result.get("error"))
+        if result.get("repeat"):
+            fields["repeat"] = True  # not run: the same act again (see _repeat)
         finds = _FINDS.get()
         if finds:
             # Each lookup's tier (ax, ax+choice, grounder:..., miss) and ms.
