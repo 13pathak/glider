@@ -272,8 +272,16 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     query_table(roots, binding, frame, &[])
 }
 
+/// Whether `a` starts with `b`, ASCII case ignored.
+fn starts_with_ci(a: &str, b: &str) -> bool {
+    a.len() >= b.len() && a.as_bytes()[..b.len()].eq_ignore_ascii_case(b.as_bytes())
+}
+
 /// Count distinct name hints without copying field values or dialog text.
-/// Mirror the Live resolver's ASCII word boundaries and simple plural rule.
+/// Mirror the Live resolver's ASCII word boundaries, simple plural rule and
+/// word matching (`score_candidate`): a hint hits a word it equals, or, for
+/// a name word longer than two letters, one either starts with the other
+/// ("chat" keeps "ChatGPT", "pre" keeps "Pre-Board").
 fn name_hits(n: &AxNode, terms: &[String]) -> u8 {
     if !n.enabled || n.rect[2] <= 0 || n.rect[3] <= 0 {
         return 0;
@@ -290,7 +298,9 @@ fn name_hits(n: &AxNode, terms: &[String]) -> u8 {
                 len > 3 && bytes[len - 1].eq_ignore_ascii_case(&b's') && !bytes[len - 2].eq_ignore_ascii_case(&b's');
             let stem = if plural { &word[..len - 1] } else { word };
             for (i, term) in terms.iter().take(8).enumerate() {
-                if term.len() <= 64 && stem.eq_ignore_ascii_case(term) {
+                let hit = stem.eq_ignore_ascii_case(term)
+                    || (stem.len() > 2 && (starts_with_ci(stem, term) || starts_with_ci(term, stem)));
+                if term.len() <= 64 && hit {
                     hits |= 1 << i;
                 }
             }
@@ -366,6 +376,25 @@ pub(crate) fn query_table(
         if !terms.is_empty() {
             for row in &mut found {
                 row.hits = name_hits(row.node, terms);
+            }
+            // What sits inside a best match (a link or chip in a text box,
+            // a button on a tile) stays with it: the brain clicks around it.
+            let best = found.iter().map(|r| r.hits).max().unwrap_or(0);
+            if best > 0 {
+                let rects: Vec<[i64; 4]> = found
+                    .iter()
+                    .filter(|r| r.hits == best)
+                    .take(32)
+                    .map(|r| r.node.rect)
+                    .collect();
+                let within = |c: [i64; 4], p: [i64; 4]| {
+                    c[0] >= p[0] && c[1] >= p[1] && c[0] + c[2] <= p[0] + p[2] && c[1] + c[3] <= p[1] + p[3]
+                };
+                for row in &mut found {
+                    if row.hits < best && rects.iter().any(|&p| within(row.node.rect, p)) {
+                        row.hits = best;
+                    }
+                }
             }
         }
         // Partition in linear time. The traversal index breaks ties exactly as
@@ -560,6 +589,37 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn name_hints_match_word_starts_like_the_resolver() {
+        let terms = vec!["chat".to_string(), "pre".to_string()];
+        let composer = node("field", "Work with ChatGPT", APP, [0, 0, 100, 20]);
+        assert_eq!(name_hits(&composer, &terms), 1);
+        let folder = node("cell", "10th Pre-Board", APP, [0, 0, 100, 20]);
+        assert_eq!(name_hits(&folder, &terms), 1);
+        // A short name word ("on") never matches by its start.
+        let on = node("button", "On", APP, [0, 0, 10, 10]);
+        assert_eq!(name_hits(&on, &["only".to_string()]), 0);
+        assert_eq!(name_hits(&on, &["on".to_string()]), 1);
+    }
+
+    #[test]
+    fn a_crowded_table_keeps_the_match_and_what_sits_inside_it() {
+        // 200 rows above the message box: without hints it is cut off.
+        let mut roots: Vec<AxNode> = (0..200)
+            .map(|i| node("button", "Archive", APP, [0, i, 10, 1]))
+            .collect();
+        roots.push(node("field", "Work with ChatGPT", APP, [400, 900, 500, 60]));
+        roots.push(node("link", "github.com/x/y", APP, [420, 910, 200, 30])); // inside the box
+        roots.push(node("link", "elsewhere", APP, [10, 950, 50, 20]));
+        let (table, truncated) = query_table(&roots, APP, [1000, 1000], &["chat".to_string()]);
+        assert!(truncated);
+        let names: Vec<_> = table.iter().filter_map(|e| e.title.clone()).collect();
+        assert!(names.contains(&"Work with ChatGPT".to_string()), "{names:?}");
+        assert!(names.contains(&"github.com/x/y".to_string()), "the link inside stays");
+        assert!(!names.contains(&"elsewhere".to_string()));
+        assert_eq!(table.len(), MAX_ELEMENTS);
     }
 
     #[test]
