@@ -718,12 +718,23 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
-                    }
+                // The bound target's elements. A full-screen session has no
+                // bound app: the app in front is read, as the macOS client
+                // does (it is on the shared screen already), never Freefall's
+                // own windows. Nothing else is read.
+                let front = || self.b.input.frontmost().filter(|t| t.pid != std::process::id());
+                let (target, bound) = match self.binding() {
+                    Some(t) => (Some(t), true),
+                    None => (front(), false),
+                };
+                let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
+                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        // The front app may be one UIA cannot read (elevated,
+                        // closing): an empty table, not the end of the run.
+                        Err(_) if !bound => (Vec::new(), Some(m.frame)),
+                        Err(e) => return Err(e),
+                    },
                     _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {

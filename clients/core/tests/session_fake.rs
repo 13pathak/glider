@@ -350,6 +350,35 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
 }
 
 #[test]
+fn full_screen_queries_read_the_app_in_front_and_never_freefall_itself() {
+    // Live shares the whole screen and has no bound app: a lookup reads the
+    // app in front (what is on the shared screen), as the macOS client does.
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    h.tree.borrow_mut().push(button("Post", [600, 300, 80, 30], true));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+
+    *h.front.borrow_mut() = Some(APP);
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    let res = brain.expect("ax.result");
+    assert_eq!(res["app"], json!(null));
+    assert_eq!(res["elements"].as_array().unwrap().len(), 1, "{res}");
+    assert_eq!(*h.ax_reads.borrow(), vec![APP]);
+
+    // Freefall's own window in front: nothing is read.
+    *h.front.borrow_mut() = Some(TargetBinding {
+        pid: std::process::id(),
+        start_time: 1,
+    });
+    brain.say("ax.query", json!({"query_id": "q2"}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("ax.result")["elements"], json!([]));
+    assert_eq!(h.ax_reads.borrow().len(), 1);
+}
+
+#[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([

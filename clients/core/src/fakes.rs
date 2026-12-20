@@ -108,6 +108,8 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// The app instance in front (`Input::frontmost`).
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl Input for FakeInput {
@@ -141,6 +143,9 @@ impl Input for FakeInput {
     }
     fn held(&self) -> Vec<String> {
         self.held.borrow().names()
+    }
+    fn frontmost(&self) -> Option<TargetBinding> {
+        *self.front.borrow()
     }
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         let ups = self.held.borrow().release_events();
@@ -184,6 +189,7 @@ pub struct FakeHandles {
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -212,6 +218,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         held: input.held.clone(),
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
+        front: input.front.clone(),
         alive: probe.alive.clone(),
     };
     (
