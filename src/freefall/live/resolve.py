@@ -196,8 +196,19 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         return None
     if ordinal is None:
         # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        # wins (it is on top; the one behind may be covered), then the
+        # smallest (a box around many items carries all their names, as
+        # Google Drive's file grid does, and its centre is some other item),
+        # then the higher.
+        s, c = max(
+            scored,
+            key=lambda sc: (
+                sc[0],
+                bool(sc[1].get("layer")),
+                -max(sc[1].get("w", 0), 0) * max(sc[1].get("h", 0), 0),
+                -sc[1].get("y", 0),
+            ),
+        )
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count

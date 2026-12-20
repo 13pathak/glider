@@ -64,3 +64,26 @@ def test_the_choice_question_gets_the_closest_controls_not_the_first():
     assert f is not None and f.via == "ax+choice" and (f.x, f.y) == (850, 230)
     assert len(seen["options"]) == 41  # 40 controls and "none of these"
     assert any("'Post text'" in o for o in seen["options"])
+
+
+def test_a_box_around_many_items_never_wins_over_the_item_itself():
+    # Google Drive's file grid on Windows: a cell around the whole grid is
+    # named after every item in it, so it matches as well as the folder does;
+    # its centre is some other item (a file), clicked again and again.
+    drive = [
+        dict(role="button", title="10th Pre-Board", x=689, y=202, w=267, h=46),  # breadcrumb, another place
+        dict(
+            role="cell",
+            title="4 things 10th Pre-Board Folder More info Notes Folder More info "
+            "10th Pre-Board Date Sheet.pdf PDF More info Results.xlsx Sheet More info",
+            x=346,
+            y=379,
+            w=1479,
+            h=382,
+        ),
+        dict(role="cell", title="10th Pre-Board Folder More info", x=346, y=390, w=280, h=280),
+        dict(role="cell", title="Notes Folder More info", x=640, y=390, w=280, h=280),
+        dict(role="cell", title="10th Pre-Board Date Sheet.pdf PDF More info", x=934, y=390, w=280, h=280),
+    ]
+    c, _ = match_ax("10th pre-board folder", drive)
+    assert c["title"].startswith("10th Pre-Board Folder"), c["title"]
