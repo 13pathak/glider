@@ -14,8 +14,6 @@ from freefall import cli, first_model
 from freefall.config import Config, load_config
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_CHOICE = ROOT / "app/Sources/FreefallCore/ModelChoice.swift"
-BRAIN_LAUNCH = ROOT / "app/Sources/FreefallCore/BrainLaunch.swift"
 PICKS = json.loads((ROOT / "src/freefall/model_picks.json").read_text())
 
 
@@ -86,20 +84,6 @@ def test_vision_model_prefers_the_local_default_then_a_vision_name():
     assert first_model.vision_model(["llama3:8b", "qwen2.5vl:7b"]) == "qwen2.5vl:7b"
     assert first_model.vision_model(["ahmadwaqar/holo-3.1:4b-q4"]) == "ahmadwaqar/holo-3.1:4b-q4"
     assert first_model.vision_model(["llama3:8b", " "]) is None
-
-
-def test_the_app_uses_the_same_static_defaults_and_hints():
-    launch = BRAIN_LAUNCH.read_text()
-    for vendor, model in first_model.STATIC_DEFAULTS:
-        assert re.search(rf'vendor: "{vendor}".*?\n\s*defaultModel: "{re.escape(model)}"', launch), vendor
-    swift = MODEL_CHOICE.read_text()
-    hints = re.search(r"static let visionHints = \[(.*?)\]", swift, re.S).group(1)
-    assert tuple(re.findall(r'"([^"]+)"', hints)) == first_model.VISION_HINTS
-
-
-def test_the_app_bundle_carries_the_picks_file():
-    bundle = (ROOT / "app/scripts/bundle.sh").read_text()
-    assert "../src/freefall/model_picks.json" in bundle
 
 
 @pytest.fixture

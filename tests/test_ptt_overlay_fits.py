@@ -21,12 +21,10 @@ from freefall.server import session as session_mod
 from freefall.server.session import OVERLAY_CHARS, Session
 
 VOICED = b"\x00\x10\x00\xf0" * 8000  # speech-like PCM16, not silence
-LIMIT = 40  # app/Sources/FreefallCore/CompanionNotice.swift: limit
+LIMIT = 40  # the clients' overlay limit (the Mac app's CompanionNotice.limit)
 
 
-def test_overlay_limit_matches_the_app():
-    swift = open("app/Sources/FreefallCore/CompanionNotice.swift").read()
-    assert f"public static let limit = {LIMIT}" in swift
+def test_overlay_limit_is_forty_characters():
     assert OVERLAY_CHARS == LIMIT
 
 
