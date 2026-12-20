@@ -41,7 +41,9 @@ def test_the_package_keeps_its_identity():
     # The same upgrade code, so a new MSI upgrades the v0.2.0 one in place.
     assert pkg.get("UpgradeCode") == "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
     assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Glider"
-    assert pkg.find(f"{W}MajorUpgrade") is not None
+    upgrade = pkg.find(f"{W}MajorUpgrade")
+    assert upgrade is not None
+    assert upgrade.get("AllowSameVersionUpgrades") == "yes"  # Glider replaces Freefall of the same version
 
 
 def test_a_start_menu_entry_runs_the_launcher():

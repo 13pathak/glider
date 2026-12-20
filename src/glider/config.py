@@ -71,8 +71,11 @@ GLIDER_ENVS = {
 # path that is a device or a runaway file cannot be pulled into memory.
 MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("glider.toml")
+# The user's config. Loading it first moves ~/.config/freefall here (the name
+# before Glider) or, if that move fails, reads the old one: see legacy.py.
+USER_CONFIG = Path.home() / ".config" / "glider" / "config.toml"
 CONFIG_PATHS = [
-    legacy.config_home() / "config.toml",
+    USER_CONFIG,
     CWD_CONFIG,
 ]
 # A config file in the working directory can ride along with a cloned repo.
@@ -289,7 +292,8 @@ class Config:
     # storage
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
-    data_dir: str = str(legacy.data_home())
+    # ~/.glider, after moving ~/.freefall there (legacy.py); not at import.
+    data_dir: str = field(default_factory=lambda: str(legacy.data_home()))
     # Per-app notes (data_dir/app-notes.json, `glider notes`): sent to the
     # model only for the app they are written for. False: never sent. A
     # client can turn them off per session (session.create `app_notes: false`).
@@ -549,6 +553,8 @@ def load_config(
     named: set[str] = set()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
+        if path is None and p == USER_CONFIG:
+            p = legacy.config_home(USER_CONFIG.parents[2]) / USER_CONFIG.name
         if not p.is_file():
             if path is None:
                 continue

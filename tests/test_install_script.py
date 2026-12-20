@@ -1,5 +1,5 @@
-"""The one-line installer (install.sh served by the website).
-# Tests docs/install.sh, the original Freefall project's installer, kept as it was.
+"""The one-line installer (docs/install.sh, served by the website). It is the
+original Freefall project's and keeps its names, so this test does too.
 
 Runs the real script against a fake release folder (file:// URL) with a good
 hash, a bad hash and a missing entry. A bad or missing hash must fail and
