@@ -306,7 +306,7 @@ pub struct Client<T: Transport> {
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    last_table_size: Option<[u32; 2]>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -349,7 +349,7 @@ impl<T: Transport> Client<T> {
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
-            last_table: None,
+            last_table_size: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -399,6 +399,7 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        capabilities.push(CAPABILITIES[2].to_string()); // query hints for crowded windows
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -613,8 +614,9 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+        if self.last_table_size == Some(size)
+            && let Some((table, previous)) = self.tables.back()
+            && previous == &elements
         {
             let table = table.clone();
             return self.send(
@@ -635,7 +637,7 @@ impl<T: Transport> Client<T> {
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
+        self.last_table_size = Some(size);
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -729,7 +731,7 @@ impl<T: Transport> Client<T> {
                 };
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
-                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        Ok(tree) => (privacy::query_table(&tree, target, m.frame, &q.terms).0, Some(m.frame)),
                         // The front app may be one UIA cannot read (elevated,
                         // closing): an empty table, not the end of the run.
                         Err(_) if !bound => (Vec::new(), Some(m.frame)),

@@ -1553,7 +1553,15 @@ class Session:
                 ax = self.ax_query if "ax.query" in self.capabilities else None
                 decider = get_decider(self.decider_name(), cfg)
                 elements = self.elements if self.target_app and not self.local else None
-                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
+                resolver = Resolver(
+                    ax,
+                    grounder,
+                    self.ring.newest,
+                    chooser=decider,
+                    elements=elements,
+                    ring=self.ring,
+                    ax_search=self.ax_query if "ax.search" in self.capabilities else None,
+                )
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                 await agent.start()
                 break
@@ -1596,11 +1604,12 @@ class Session:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
-    async def ax_query(self):
+    async def ax_query(self, terms: list[str] | None = None):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
         key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        hints = {"terms": terms} if terms and "ax.search" in self.capabilities else {}
+        reply = await self.request(key, "ax.query", 2.0, query_id=key, **hints)
         if not reply:
             return None
         wins = reply.get("windows")

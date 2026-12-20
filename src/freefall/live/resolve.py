@@ -321,6 +321,7 @@ class ProviderGrounder:
 
 
 AxQuery = Callable[[], Awaitable[list[dict] | None]]
+AxSearch = Callable[[list[str]], Awaitable[list[dict] | None]]
 AX_POLL_S = 0.25
 
 
@@ -338,8 +339,10 @@ class Resolver:
         *,
         elements: ElementStore | None = None,
         ring: FrameRing | None = None,
+        ax_search: AxSearch | None = None,
     ):
         self.ax_query = ax_query
+        self.ax_search = ax_search
         self.elements = elements
         self.ring = ring  # a changed frame wakes a pending AX retry
         self.grounder = grounder
@@ -437,14 +440,23 @@ class Resolver:
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+        terms: list[str] = []
+        if self.ax_search is not None:
+            # Send only bounded name hints. Keep ordinals and roles in the
+            # resolver, which always makes the final choice on a fresh result.
+            hints = (t for t in words(target) if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS)
+            terms = list(dict.fromkeys(t for t in hints if len(t) <= 64))[:8]
         while self.ax_query is not None:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
             seq = self.ring.seq if self.ring is not None else 0  # a frame during the query wakes the retry
-            cands = await self.ax_query()
+            last = cands
+            cands = await self.ax_search(terms) if terms and self.ax_search is not None else await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
-            m = match_ax(target, cands)
+            # A retry still reads the live tree. Only skip scoring the same
+            # miss twice within this one lookup, never cache a click point.
+            m = match_ax(target, cands) if cands != last else None
             if m:
                 c, s = m
                 self.stats["ax"] += 1

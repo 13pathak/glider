@@ -113,3 +113,51 @@ def test_a_control_over_the_centre_moves_the_click_to_a_free_spot():
     menu = dict(role="button", title="More actions", x=80, y=80, w=40, h=40)
     x, y = click_point(tile, [tile, menu])
     assert not (80 <= x < 120 and 80 <= y < 120) and 0 <= x < 200 and 0 <= y < 200
+
+
+def test_search_hints_preserve_ordinals_and_read_fresh_positions():
+    calls = []
+
+    async def plain():
+        return TABLE
+
+    async def search(terms):
+        calls.append(terms)
+        return [dict(c, x=c["x"] + len(calls)) for c in TABLE]
+
+    r = Resolver(plain, None, lambda: None, ax_search=search)
+    for x in (636, 637):
+        f = asyncio.run(r.find("the second Reply button", wait_s=0))
+        assert f.via == "ax" and (f.x, f.y) == (x, 710)
+    assert asyncio.run(r.find("first button", wait_s=0)).via == "ax"
+    assert calls == [["reply"], ["reply"]]
+
+
+def test_search_terms_only_go_to_clients_that_advertise_support():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from freefall.server.session import Session
+
+    request = AsyncMock(return_value={"elements": TABLE})
+    s = SimpleNamespace(request=request, capabilities={"ax.query"}, frame_guard=None)
+    for supported in (False, True):
+        if supported:
+            s.capabilities.add("ax.search")
+        assert asyncio.run(Session.ax_query(s, ["post"])) == TABLE
+        assert request.await_args.kwargs.get("terms") == (["post"] if supported else None)
+    asyncio.run(Session.ax_query(s))
+    assert "terms" not in request.await_args.kwargs
+
+
+def test_identical_misses_skip_scoring_but_changed_controls_are_checked(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    score = Mock(wraps=match_ax)
+    monkeypatch.setattr("freefall.live.resolve.match_ax", score)
+    query = AsyncMock(side_effect=[TOOLBAR, [dict(c) for c in TOOLBAR], TABLE])
+    r = Resolver(query, None, lambda: None)
+    r._wait_for_retry = AsyncMock()
+    found = asyncio.run(r.find("Post button"))
+    assert found.via == "ax" and (found.x, found.y) == (1080, 295)
+    assert query.await_count == 3 and score.call_count == 2

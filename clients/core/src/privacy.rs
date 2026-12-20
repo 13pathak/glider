@@ -269,11 +269,63 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
-    let mut found: Found = Vec::new();
+    query_table(roots, binding, frame, &[])
+}
+
+/// Count distinct name hints without copying field values or dialog text.
+/// Mirror the Live resolver's ASCII word boundaries and simple plural rule.
+fn name_hits(n: &AxNode, terms: &[String]) -> u8 {
+    if !n.enabled || n.rect[2] <= 0 || n.rect[3] <= 0 {
+        return 0;
+    }
+    let mut hits = 0u8;
+    for field in [&n.title, &n.label, &n.placeholder, &n.id].into_iter().flatten() {
+        for word in field
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+        {
+            let bytes = word.as_bytes();
+            let len = bytes.len();
+            let plural =
+                len > 3 && bytes[len - 1].eq_ignore_ascii_case(&b's') && !bytes[len - 2].eq_ignore_ascii_case(&b's');
+            let stem = if plural { &word[..len - 1] } else { word };
+            for (i, term) in terms.iter().take(8).enumerate() {
+                if term.len() <= 64 && stem.eq_ignore_ascii_case(term) {
+                    hits |= 1 << i;
+                }
+            }
+        }
+    }
+    hits.count_ones() as u8
+}
+
+/// Only ax.query can supply hints. Filter first, then choose which rows fit.
+/// Numbered tables used to validate actions always use the original ordering.
+pub(crate) fn query_table(
+    roots: &[AxNode],
+    binding: TargetBinding,
+    frame: [u32; 2],
+    terms: &[String],
+) -> (Vec<AxElement>, bool) {
+    use std::rc::Rc;
+
+    struct Row<'a> {
+        node: &'a AxNode,
+        dialog: Option<Rc<str>>,
+        group: u8,
+        order: usize,
+        hits: u8,
+    }
+    let mut found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&Rc<str>>,
+        out: &mut Vec<Row<'a>>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
@@ -287,10 +339,20 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n, dialog.map(str::to_string)));
+            out.push(Row {
+                node: n,
+                dialog: dialog.cloned(),
+                group: g,
+                order: out.len(),
+                hits: 0,
+            });
         }
-        let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
-        let inner = own.as_deref().or(dialog);
+        let own = n
+            .dialog
+            .then(|| dialog_text(n, binding))
+            .filter(|t| !t.is_empty())
+            .map(Rc::<str>::from);
+        let inner = own.as_ref().or(dialog);
         for c in &n.children {
             walk(c, binding, frame, inner, out);
         }
@@ -298,13 +360,24 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     for r in roots {
         walk(r, binding, frame, None, &mut found);
     }
-    found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
+    let reading_order = |r: &Row<'_>| (r.group, r.node.rect[1], r.node.rect[0], r.order);
+    if truncated {
+        if !terms.is_empty() {
+            for row in &mut found {
+                row.hits = name_hits(row.node, terms);
+            }
+        }
+        // Partition in linear time. The traversal index breaks ties exactly as
+        // the old stable sort did, including overlapping controls.
+        found.select_nth_unstable_by_key(MAX_ELEMENTS, |r| (std::cmp::Reverse(r.hits), reading_order(r)));
+        found.truncate(MAX_ELEMENTS);
+    }
+    found.sort_unstable_by_key(reading_order);
     let table = found
         .into_iter()
-        .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n, dialog))| AxElement {
+        .map(|(i, Row { node: n, dialog, .. })| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -313,7 +386,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             id: n.id.clone(),
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
-            dialog,
+            dialog: dialog.as_deref().map(str::to_owned),
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],

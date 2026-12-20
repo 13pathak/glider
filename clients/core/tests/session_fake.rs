@@ -69,6 +69,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
     assert_eq!(create["mode"], json!(mode.as_str()));
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("ax.search")));
     (c, brain, handles)
 }
 
@@ -347,6 +348,53 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
         json!({"query_id": "q1", "app": null, "elements": []})
     );
     assert!(h.ax_reads.borrow().is_empty());
+}
+
+#[test]
+fn search_reaches_past_the_cutoff_without_changing_regular_tables_or_reusing_coordinates() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    *h.front.borrow_mut() = Some(APP);
+    let mut nodes = (0..200)
+        .map(|i| button(&format!("Tab {i}"), [5, 5, 20, 10], true))
+        .collect::<Vec<_>>();
+    let mut secret = button("Draft private", [5, 10, 20, 10], true);
+    secret.secure = true;
+    secret.children.push(button("Draft child", [5, 10, 20, 10], true));
+    let mut other = button("Draft foreign", [5, 10, 20, 10], true);
+    other.owner = None;
+    nodes.extend([
+        secret,
+        other,
+        button("Draft outside", [9999, 10, 20, 10], true),
+        button("Saved Drafts", [10, 100, 50, 20], true),
+    ]);
+    *h.tree.borrow_mut() = nodes;
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+
+    for x in [10, 90] {
+        h.tree.borrow_mut().last_mut().unwrap().rect[0] = x;
+        brain.say("ax.query", json!({"query_id": "search", "terms": ["draft"]}));
+        c.pump(T).unwrap();
+        let reply = brain.expect("ax.result");
+        let rows = reply["elements"].as_array().unwrap();
+        assert_eq!(rows.len(), 150);
+        assert_eq!(rows[149]["title"], "Saved Drafts");
+        assert_eq!(rows[149]["x"], x);
+        assert!(
+            rows[..149]
+                .iter()
+                .all(|r| r["title"].as_str().unwrap().starts_with("Tab "))
+        );
+    }
+    brain.say("ax.query", json!({"query_id": "plain"}));
+    c.pump(T).unwrap();
+    let reply = brain.expect("ax.result");
+    for (i, row) in reply["elements"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["title"], format!("Tab {i}"));
+        assert_eq!(row["n"], i + 1);
+    }
 }
 
 #[test]
