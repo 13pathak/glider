@@ -203,3 +203,48 @@ def test_the_live_prompt_says_to_keep_scrolling_and_the_batch_runs():
     batch = ["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"]
     assert len(batch) <= ACT_LINE_LIMIT
     assert parse_line("wait 1200") is not None
+
+
+def test_right_click_wording_resolves_to_a_right_click():
+    from freefall.live.agent import click_words
+
+    assert click_words('right click @"Chat"') == 'rightclick @"Chat"'
+    assert click_words("Right-click @t1") == "rightclick @t1"
+    assert click_words('right @"Chat"') == 'rightclick @"Chat"'
+    assert click_words('left click @"Chat"') == 'click @"Chat"'
+    assert click_words('double click @"Chat"') == 'double @"Chat"'
+    assert click_words("press right") == "press right"
+
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            resolved, err = await s.live._resolve_line('right click @"Search button"')
+            assert err is None, err
+            assert resolved.startswith("rightclick ")
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_raw_coordinates_get_the_nearest_named_controls():
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            resolved, err = await s.live._resolve_line("click 1180 566")  # on the Search button
+            assert resolved is None
+            assert "raw coordinates" in err
+            assert err.index('@"Search"') < err.index('@"Jev result 1"')
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_only_key_names_of_presses_are_logged():
+    from freefall.live.agent import pressed_keys
+
+    lines = ["press ctrl+t", 'type "secret words"', "press #12", "press Ctrl + Shift + T", "key enter"]
+    assert pressed_keys(lines) == ["ctrl+t", "ctrl+shift+t", "enter"]

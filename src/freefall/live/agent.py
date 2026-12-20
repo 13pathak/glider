@@ -40,7 +40,7 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll down    scroll up 2
+    click @"target"    double @"target"    rightclick @"target"    move @"target"    scroll down    scroll up 2
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
@@ -251,6 +251,35 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+# "right click @x", "right-click @x", "right @x", "left click @x", "double
+# click @x": how Live writes clicks when it does not use the verbs.
+CLICK_WORDS = re.compile(r"^\s*(?:(right|left|double)[\s-]*click\b|(right)(?=\s+@))", re.I)
+# A key or shortcut as `press` takes it ("ctrl+t", "enter"): safe to log.
+KEY_NAME = re.compile(r"[a-z0-9]{1,12}(?:\+[a-z0-9]{1,12}){0,3}")
+
+
+def click_words(line: str) -> str:
+    """`right click @"x"` -> `rightclick @"x"`, `left click` -> `click`,
+    `double click` -> `double`."""
+    m = CLICK_WORDS.match(line)
+    if not m:
+        return line
+    word = (m.group(1) or m.group(2)).lower()
+    verb = {"right": "rightclick", "left": "click", "double": "double"}[word]
+    return verb + line[m.end() :]
+
+
+def pressed_keys(lines: list[str]) -> list[str]:
+    """The keys of an act's `press` lines, for the run log: key names only,
+    never typed text (an element press `press #N` is left out)."""
+    out = []
+    for line in lines:
+        parts = str(line).split(maxsplit=1)
+        if len(parts) == 2 and VERB_ALIASES.get(parts[0].lower(), parts[0].lower()) == "press":
+            key = parts[1].strip().lower().replace(" ", "")
+            if KEY_NAME.fullmatch(key):
+                out.append(key)
+    return out[:8]
 
 
 @dataclass
@@ -788,6 +817,9 @@ class LiveAgent:
             if isinstance(lines, str):
                 lines = lines.splitlines()
             fields["verbs"] = [str(line).split(maxsplit=1)[0][:16] for line in lines if str(line).strip()][:8]
+            keys = pressed_keys(lines)
+            if keys:
+                fields["keys"] = keys  # key names only ("ctrl+t"), never typed text
         try:
             tel.event("live_tool", **fields)
         except Exception as exc:  # a log write never breaks a Live action
@@ -844,6 +876,32 @@ class LiveAgent:
             finds.append([f.via if f else "miss", round((time.perf_counter() - t0) * 1000)])
         return f
 
+    async def _nearby(self, x: int, y: int) -> str:
+        """The named controls closest to a point Live gave as coordinates, so
+        its retry names one (`click @"Mark as unread"`) instead of guessing
+        again. Goes to the model only, never to the run log."""
+        query = getattr(self.resolver, "ax_query", None)
+        if query is None:
+            return ""
+        try:
+            cands = await query()
+        except Exception:
+            return ""
+        named = []
+        for c in cands or []:
+            name = next((str(c[k]) for k in ("title", "label", "placeholder") if c.get(k)), "").strip()
+            if not name or len(name) > 60 or c.get("w", 0) <= 0 or c.get("h", 0) <= 0:
+                continue
+            cx, cy = c.get("x", 0) + c.get("w", 0) / 2, c.get("y", 0) + c.get("h", 0) / 2
+            inside = c.get("x", 0) <= x <= c.get("x", 0) + c.get("w", 0) and c.get("y", 0) <= y <= c.get(
+                "y", 0
+            ) + c.get("h", 0)
+            named.append((0 if inside else 1, (cx - x) ** 2 + (cy - y) ** 2, name))
+        names = list(dict.fromkeys(n for *_, n in sorted(named)))[:3]
+        if not names:
+            return ""
+        return " Controls near that point: " + ", ".join(f'@"{n}"' for n in names) + "."
+
     async def _browser_keys(self, batch: tuple[str, ...]) -> tuple[str, ...]:
         """A click on a browser's new-tab button becomes its key: the button is
         small and sits next to extension buttons named anything. Only when the
@@ -885,6 +943,7 @@ class LiveAgent:
         page = self._page_scroll(line)
         if page is not None:
             return page, None
+        line = click_words(line)
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
@@ -927,7 +986,8 @@ class LiveAgent:
                     abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
                 )
                 if not near:
-                    return None, f"{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates"
+                    hint = await self._nearby(x, y)
+                    return None, f"{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates.{hint}"
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
