@@ -103,14 +103,154 @@ pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum PointerEvent {
     Label(String),
+    /// Where an action lands. `click`: a click went out there (a ripple
+    /// when the pointer lands); in dry run nothing does.
     Target {
         x: f64,
         y: f64,
+        click: bool,
     },
+    /// Guide's `point X Y "label"`: fly there and stay a while; no click.
+    Point {
+        x: f64,
+        y: f64,
+        label: Option<String>,
+    },
+    /// A shape to draw (`circle`, `arrow`, `highlight`, the brain's
+    /// `ink.draw`).
+    Shape(Shape),
+    /// `clear`: every shape goes.
+    ClearShapes,
     /// What Freefall says: a `say` line, or Live's finished spoken answer.
     Said(String),
     /// What Live heard the user say (a finished transcript).
     Heard(String),
+}
+
+/// A shape on screen, in global points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// RGB; None: Freefall's orange.
+    pub colour: Option<u32>,
+    /// How long it stays (seconds); None: the usual 6 s.
+    pub life: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeKind {
+    /// A circle or oval inside this box.
+    Ellipse {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    Box {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    Arrow {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+}
+
+/// A frame-pixel point in global points; unlike `Mapping::to_global` it may
+/// lie past the frame's edge (a shape's far side).
+fn global(m: &Mapping, x: f64, y: f64) -> (f64, f64) {
+    let sx = m.region[2] / m.frame[0].max(1) as f64;
+    let sy = m.region[3] / m.frame[1].max(1) as f64;
+    (m.region[0] + x * sx, m.region[1] + y * sy)
+}
+
+/// What a `point` or v1 ink line shows, in global points.
+pub fn mark_event(mark: &lines::Mark, m: &Mapping) -> PointerEvent {
+    use lines::Mark;
+    let rect = |x: f64, y: f64, w: f64, h: f64| {
+        let (x0, y0) = global(m, x, y);
+        let (x1, y1) = global(m, x + w, y + h);
+        (x0, y0, x1 - x0, y1 - y0)
+    };
+    let shape = |kind| {
+        PointerEvent::Shape(Shape {
+            kind,
+            colour: None,
+            life: None,
+        })
+    };
+    match mark {
+        Mark::Point { x, y, label } => {
+            let (x, y) = global(m, *x as f64 + 0.5, *y as f64 + 0.5);
+            PointerEvent::Point {
+                x,
+                y,
+                label: label.clone(),
+            }
+        }
+        Mark::Circle { x, y, r } => {
+            let r = *r as f64;
+            let (x, y, w, h) = rect(*x as f64 + 0.5 - r, *y as f64 + 0.5 - r, 2.0 * r, 2.0 * r);
+            shape(ShapeKind::Ellipse { x, y, w, h })
+        }
+        Mark::Highlight { x, y, w, h } => {
+            let (x, y, w, h) = rect(*x as f64, *y as f64, *w as f64, *h as f64);
+            shape(ShapeKind::Box { x, y, w, h })
+        }
+        Mark::Arrow { x1, y1, x2, y2 } => {
+            let (x1, y1) = global(m, *x1 as f64 + 0.5, *y1 as f64 + 0.5);
+            let (x2, y2) = global(m, *x2 as f64 + 0.5, *y2 as f64 + 0.5);
+            shape(ShapeKind::Arrow { x1, y1, x2, y2 })
+        }
+        Mark::Clear => PointerEvent::ClearShapes,
+    }
+}
+
+/// The brain's `ink.draw` (the flash on an `inspect` line, Live's `find`),
+/// frame pixels in global points; None for shapes this pointer does not
+/// draw.
+pub fn ink_event(ink: &brain::InkDraw, m: &Mapping) -> Option<PointerEvent> {
+    use brain::InkShape;
+    let num = |k: &str| ink.params.get(k).and_then(serde_json::Value::as_f64);
+    let colour = ink
+        .color
+        .as_deref()
+        .and_then(|c| c.strip_prefix('#'))
+        .filter(|c| c.len() == 6)
+        .and_then(|c| u32::from_str_radix(c, 16).ok());
+    let life = ink.ttl_ms.map(|ms| ms as f64 / 1000.0);
+    let kind = match ink.shape {
+        InkShape::Clear => return Some(PointerEvent::ClearShapes),
+        InkShape::Circle | InkShape::Rect => {
+            let (x, y, w, h) = (num("x")?, num("y")?, num("w")?, num("h")?);
+            if w <= 0.0 || h <= 0.0 {
+                return None;
+            }
+            let (x0, y0) = global(m, x, y);
+            let (x1, y1) = global(m, x + w, y + h);
+            let (x, y, w, h) = (x0, y0, x1 - x0, y1 - y0);
+            if ink.shape == InkShape::Circle {
+                ShapeKind::Ellipse { x, y, w, h }
+            } else {
+                ShapeKind::Box { x, y, w, h }
+            }
+        }
+        InkShape::Arrow | InkShape::Line => {
+            let (a, b) = (global(m, num("x1")?, num("y1")?), global(m, num("x2")?, num("y2")?));
+            ShapeKind::Arrow {
+                x1: a.0,
+                y1: a.1,
+                x2: b.0,
+                y2: b.1,
+            }
+        }
+        InkShape::Text => return None,
+    };
+    Some(PointerEvent::Shape(Shape { kind, colour, life }))
 }
 
 /// Receives [`PointerEvent`]s. It must return at once (send them on).
@@ -551,6 +691,11 @@ impl<T: Transport> Client<T> {
                     brain::Speaker::User => PointerEvent::Heard(text),
                 });
             }
+            BrainEvent::InkDraw(ink) => {
+                if let Some(e) = self.frames.back().and_then(|(_, m)| ink_event(ink, m)) {
+                    self.show(e);
+                }
+            }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
@@ -678,6 +823,17 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Show(mark) = &line {
+            // Shown in every mode, Guide included; never posted. Without the
+            // frame it was written on there is nothing to place it by.
+            let seq = c.frame_seq.or(c.seq);
+            if let Some(m) = self.frames.iter().find(|(s, _)| Some(*s) == seq).map(|(_, m)| *m) {
+                self.show(mark_event(mark, &m));
+            } else if *mark == lines::Mark::Clear {
+                self.show(PointerEvent::ClearShapes);
+            }
+            return Ok(json!({ "via": "noop" }));
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -706,18 +862,25 @@ impl<T: Transport> Client<T> {
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
         // Where the pointer goes: the last point of the line (a drag's drop).
-        if let Some((x, y)) = events.iter().rev().find_map(|e| match e {
+        let landing = events.iter().rev().find_map(|e| match e {
             plan::PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
             _ => None,
-        }) {
-            self.show(PointerEvent::Target { x, y });
-        }
+        });
         if self.cfg.mode == Mode::DryRun {
+            if let Some((x, y)) = landing {
+                self.show(PointerEvent::Target { x, y, click: false });
+            }
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
         match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+            Ok(via) => {
+                if let Some((x, y)) = landing {
+                    let click = matches!(line, Line::Click { .. } | Line::Double { .. });
+                    self.show(PointerEvent::Target { x, y, click });
+                }
+                Ok(json!({ "via": via }))
+            }
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -886,9 +1049,7 @@ impl<T: Transport> Client<T> {
                     .into(),
             );
         }
-        if let Ok((x, y)) = m.to_global(current.x + current.w / 2, current.y + current.h / 2) {
-            self.show(PointerEvent::Target { x, y });
-        }
+        let landing = m.to_global(current.x + current.w / 2, current.y + current.h / 2).ok();
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
@@ -896,9 +1057,16 @@ impl<T: Transport> Client<T> {
                 AxAction::Focus => "focus",
                 AxAction::Insert(_) => "insert",
             };
+            if let Some((x, y)) = landing {
+                self.show(PointerEvent::Target { x, y, click: false });
+            }
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
         let via = self.b.ax.act(target, &current, &action)?;
+        if let Some((x, y)) = landing {
+            let click = action == AxAction::Press;
+            self.show(PointerEvent::Target { x, y, click });
+        }
         Ok(json!({ "via": via, "element": read_back }))
     }
 

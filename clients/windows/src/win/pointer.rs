@@ -54,7 +54,8 @@ struct Pointer {
 
 struct Drawn {
     scale: f64,
-    at_rest: bool,
+    /// Drawn at rest with no ripple: nothing changes until something does.
+    still: bool,
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
@@ -107,6 +108,8 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
             let _ = DestroyWindow(hwnd);
             return Err(format!("the pointer could not be hidden from screen capture: {e}"));
         }
+        // Without its class the pointer still works; it only draws no shapes.
+        let _ = super::ink::init(instance);
         POINTER.with(|p| {
             *p.borrow_mut() = Some(Pointer {
                 hwnd,
@@ -160,6 +163,7 @@ pub fn show() {
 
 /// The task ended: the pointer goes away.
 pub fn hide() {
+    super::ink::clear();
     with(|p| {
         p.shown = false;
         // SAFETY: this thread's window.
@@ -196,10 +200,23 @@ pub fn event(e: PointerEvent) {
                     p.dirty = true;
                 }
             }
-            PointerEvent::Target { x, y } => {
+            PointerEvent::Target { x, y, click } => {
                 let scale = scale_at((x, y));
-                p.motion.fly_to((x, y), now, scale);
+                p.motion.fly((x, y), now, scale, pointer::HOLD_S, click);
             }
+            PointerEvent::Point { x, y, label } => {
+                let scale = scale_at((x, y));
+                p.motion.fly((x, y), now, scale, pointer::POINT_HOLD_S, false);
+                if let Some(b) = label.and_then(|l| Bubble::new(&l, BubbleKind::Said, now)) {
+                    p.bubble = Some(b);
+                    p.dirty = true;
+                }
+            }
+            PointerEvent::Shape(shape) => {
+                let scale = scale_at(crate::ink::Ink::new(&shape, now).centre());
+                super::ink::add(&shape, now, scale, p.hwnd);
+            }
+            PointerEvent::ClearShapes => super::ink::clear(),
             PointerEvent::Said(text) => {
                 p.bubble = Bubble::new(&text, BubbleKind::Said, now);
                 p.dirty = true;
@@ -239,14 +256,15 @@ impl Pointer {
             self.bubble = None;
             self.dirty = true;
         }
-        let at_rest = self.motion.pose(now).at_rest();
+        super::ink::tick(now);
+        let still = self.motion.pose(now).at_rest() && self.motion.ripple(now).is_none();
         // The scale follows the monitor the tip is on; in flight the drop
-        // leans and trails, so every frame is drawn.
+        // leans and trails, and a ripple grows, so every frame is drawn.
         let scale = scale_at(self.motion.tip);
         let stale = self
             .drawn
             .as_ref()
-            .is_none_or(|d| (d.scale - scale).abs() > 0.01 || !d.at_rest || !at_rest);
+            .is_none_or(|d| (d.scale - scale).abs() > 0.01 || !d.still || !still);
         if self.dirty || stale {
             self.render();
         } else {
@@ -260,7 +278,8 @@ impl Pointer {
         let scale = scale_at(self.motion.tip);
         let pose = self.motion.pose(now);
         self.dirty = false;
-        self.drawn = draw(self.look, self.bubble.as_ref(), &pose, self.motion.tip, scale).ok();
+        let ripple = self.motion.ripple(now);
+        self.drawn = draw(self.look, self.bubble.as_ref(), &pose, ripple, self.motion.tip, scale).ok();
         self.placed = None;
         self.place();
     }
@@ -305,7 +324,14 @@ const INK: windows::Win32::Foundation::COLORREF = windows::Win32::Foundation::CO
 
 /// The picture in a DIB the layered window shows: GDI measures and draws
 /// the text, `pointer::picture` everything else.
-fn draw(look: Look, bubble: Option<&Bubble>, pose: &Pose, tip: (f64, f64), scale: f64) -> Result<Drawn, String> {
+fn draw(
+    look: Look,
+    bubble: Option<&Bubble>,
+    pose: &Pose,
+    ripple: Option<f64>,
+    tip: (f64, f64),
+    scale: f64,
+) -> Result<Drawn, String> {
     // SAFETY: GDI objects created, used and released here or in Drawn::drop.
     unsafe {
         let screen = GetDC(None);
@@ -345,6 +371,7 @@ fn draw(look: Look, bubble: Option<&Bubble>, pose: &Pose, tip: (f64, f64), scale
                 tip,
                 pill_text_width: extent.cx,
                 bubble: bubble_size,
+                ripple,
             },
             scale,
         );
@@ -407,7 +434,7 @@ fn draw(look: Look, bubble: Option<&Bubble>, pose: &Pose, tip: (f64, f64), scale
         release_fonts(dc);
         Ok(Drawn {
             scale,
-            at_rest,
+            still: at_rest && ripple.is_none(),
             dc,
             bitmap,
             old,
@@ -531,6 +558,8 @@ mod tests {
             for flag in [WS_EX_TRANSPARENT, WS_EX_NOACTIVATE, WS_EX_LAYERED, WS_EX_TOPMOST] {
                 assert!(ex & flag.0 != 0);
             }
+            // Shapes go under the pointer, and go with it.
+            super::super::ink::tests::a_click_on_a_shape_goes_through_and_capture_leaves_it_out(hwnd);
             hide();
             assert!(!IsWindowVisible(hwnd).as_bool());
         }

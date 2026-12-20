@@ -377,7 +377,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
 
         let show_pointer = child(
             w!("BUTTON"),
-            "Show Freefall's pointer while it works",
+            "Show Freefall's pointer and drawings",
             tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32,
             ID_SHOW_POINTER,
             12,

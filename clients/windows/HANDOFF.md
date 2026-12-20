@@ -386,7 +386,17 @@ Checked live on the user's desktop:
    growth and trail in flight (Flight.swift pose and trail), a bubble for
    what Freefall says (say lines, Live's answers) and what Live heard, and
    a "Show Freefall's pointer while it works" box in the tray (on by
-   default, not saved). Still to port: drawing (ink), the click ripple.
+   default, not saved). 20 Dec: a ripple where a click or press went out
+   (not in dry run, not for typing or refused lines); Guide's `point X Y
+   "label"` flies there and holds 6 s with the label in the bubble; `circle`,
+   `arrow`, `highlight` and `clear`, and the brain's `ink.draw` flashes, are
+   drawn as on macOS (glow, dark edge, drawn in over 0.45 s, 6 s, faded),
+   each in its own click-through window screen capture leaves out
+   (src/ink.rs, src/win/ink.rs). Before this, Windows refused those four
+   lines as unknown verbs. The box is now "Show Freefall's pointer and
+   drawings". Still to port: the full drawing grammar (`draw` capability:
+   labels, ids, step, card, pen, marker, erase, answer, draw.event, Esc to
+   clear), and `point #N`.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

@@ -7,7 +7,9 @@
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
-//! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
+//! inspect/say/done/note/task ...   (no input: acknowledged as noop)
+//! point X Y ["label"]  circle X Y R  arrow X1 Y1 X2 Y2  highlight X Y W H
+//! clear               (shown on screen, never posted: acknowledged as noop)
 //! ```
 //!
 //! The brain strips bullets, backticks and `click(...)` brackets, then sends
@@ -15,11 +17,11 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! TODO(draw): the full drawing grammar (box, step, label, card, pen, marker,
+//! erase, answer, ids and options; `x-draw` in protocol/freefall-protocol.v1.json)
+//! is not implemented on Windows and Linux yet. These clients do not send the
+//! `draw` capability, so the brain sends them only `point` and the four v1 ink
+//! lines, parsed here as [`Mark`]s (the Windows pointer draws them).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,11 +88,26 @@ pub enum Line {
     Open {
         target: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// say, done, note, task, inspect, `point #N`: nothing is posted.
     NoInput {
         verb: String,
     },
+    /// Shown on screen, never posted: Guide's `point` and the v1 ink lines.
+    Show(Mark),
 }
+
+/// Something to show, in frame pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mark {
+    Point { x: i64, y: i64, label: Option<String> },
+    Circle { x: i64, y: i64, r: i64 },
+    Arrow { x1: i64, y1: i64, x2: i64, y2: i64 },
+    Highlight { x: i64, y: i64, w: i64, h: i64 },
+    Clear,
+}
+
+/// The most characters a `point` label shows.
+pub const MAX_POINT_LABEL_CHARS: usize = 120;
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -114,7 +131,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Show(_))
     }
 }
 
@@ -151,6 +168,14 @@ fn element_id(rest: &str) -> Result<(u32, &str), String> {
     match n.parse::<u32>() {
         Ok(n) if (1..=100_000).contains(&n) && !tail.starts_with(is_word) => Ok((n, tail.trim())),
         _ => Err("bad element id".into()),
+    }
+}
+
+/// A length: a number above zero.
+fn size(tok: Option<&str>) -> Result<i64, String> {
+    match int(tok)? {
+        n if n > 0 => Ok(n),
+        _ => Err("size must be above 0".into()),
     }
 }
 
@@ -335,6 +360,39 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "point" if !rest.starts_with('#') => {
+            let x = int(toks.next())?;
+            let y = int(toks.next())?;
+            let label = match rest.find(['"', '\'']) {
+                Some(i) => {
+                    let text = unquote(&rest[i..])?;
+                    if text.chars().count() > MAX_POINT_LABEL_CHARS || text.chars().any(char::is_control) {
+                        return Err("point label too long".into());
+                    }
+                    Some(text).filter(|t| !t.trim().is_empty())
+                }
+                None => None,
+            };
+            Line::Show(Mark::Point { x, y, label })
+        }
+        "circle" => Line::Show(Mark::Circle {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            r: size(toks.next())?,
+        }),
+        "arrow" => Line::Show(Mark::Arrow {
+            x1: int(toks.next())?,
+            y1: int(toks.next())?,
+            x2: int(toks.next())?,
+            y2: int(toks.next())?,
+        }),
+        "highlight" => Line::Show(Mark::Highlight {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            w: size(toks.next())?,
+            h: size(toks.next())?,
+        }),
+        "clear" => Line::Show(Mark::Clear),
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
@@ -366,6 +424,55 @@ fn element(verb: &str, right: bool, rest: &str) -> Result<Line, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_and_the_v1_ink_lines_are_shown_never_posted() {
+        let shown = |l: &str| match parse(l).unwrap() {
+            Line::Show(m) => m,
+            other => panic!("{l}: {other:?}"),
+        };
+        assert_eq!(
+            shown("point 10 20 \"Send, here\""),
+            Mark::Point {
+                x: 10,
+                y: 20,
+                label: Some("Send, here".into())
+            }
+        );
+        assert_eq!(
+            shown("point 10, 20"),
+            Mark::Point {
+                x: 10,
+                y: 20,
+                label: None
+            }
+        );
+        assert_eq!(shown("circle 100 200 30"), Mark::Circle { x: 100, y: 200, r: 30 });
+        assert_eq!(
+            shown("arrow 1 2 300 400"),
+            Mark::Arrow {
+                x1: 1,
+                y1: 2,
+                x2: 300,
+                y2: 400
+            }
+        );
+        assert_eq!(
+            shown("highlight 5 6 70 80"),
+            Mark::Highlight {
+                x: 5,
+                y: 6,
+                w: 70,
+                h: 80
+            }
+        );
+        assert_eq!(shown("clear"), Mark::Clear);
+        assert!(!parse("circle 1 2 3").unwrap().posts_input());
+        assert_eq!(parse("point #3").unwrap(), Line::NoInput { verb: "point".into() });
+        assert!(parse("circle 1 2 0").is_err());
+        assert!(parse("highlight 1 2 3").is_err());
+        assert!(parse(&format!("point 1 2 \"{}\"", "a".repeat(121))).is_err());
+    }
 
     #[test]
     fn parses_the_demo_script_and_elements() {

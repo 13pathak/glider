@@ -213,9 +213,89 @@ fn the_pointer_hears_labels_and_where_each_action_lands() {
         *seen.borrow(),
         vec![
             PointerEvent::Label("Working".into()),
-            PointerEvent::Target { x: 640.5, y: 360.5 },
+            // A dry run clicks nothing: no ripple.
+            PointerEvent::Target {
+                x: 640.5,
+                y: 360.5,
+                click: false
+            },
             // Typing has no point; a drag ends where it drops.
-            PointerEvent::Target { x: 300.5, y: 200.5 },
+            PointerEvent::Target {
+                x: 300.5,
+                y: 200.5,
+                click: false
+            },
+        ]
+    );
+    // Guide's point and the v1 ink lines are shown, never posted, in any
+    // mode; the brain's ink.draw goes by the newest frame.
+    seen.borrow_mut().clear();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "g1", "line": "point 100 50 \"Here\"", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "g2", "line": "circle 100 100 20", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "g3", "line": "highlight 10 20 30 40", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "g4", "line": "arrow 0 0 99 49", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "g5", "line": "clear", "frame_seq": 1, "mode": "guide"},
+        ]),
+    );
+    assert!(
+        r.iter()
+            .all(|r| r["ok"] == json!(true) && r["observed"]["via"] == json!("noop")),
+        "{r:?}"
+    );
+    brain.say(
+        "ink.draw",
+        json!({"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}),
+    );
+    c.pump(T).unwrap();
+    use freefall_client_core::session::{Shape, ShapeKind};
+    let shape = |kind| {
+        PointerEvent::Shape(Shape {
+            kind,
+            colour: None,
+            life: None,
+        })
+    };
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            PointerEvent::Point {
+                x: 100.5,
+                y: 50.5,
+                label: Some("Here".into())
+            },
+            shape(ShapeKind::Ellipse {
+                x: 80.5,
+                y: 80.5,
+                w: 40.0,
+                h: 40.0
+            }),
+            shape(ShapeKind::Box {
+                x: 10.0,
+                y: 20.0,
+                w: 30.0,
+                h: 40.0
+            }),
+            shape(ShapeKind::Arrow {
+                x1: 0.5,
+                y1: 0.5,
+                x2: 99.5,
+                y2: 49.5
+            }),
+            PointerEvent::ClearShapes,
+            PointerEvent::Shape(Shape {
+                kind: ShapeKind::Box {
+                    x: 10.0,
+                    y: 10.0,
+                    w: 40.0,
+                    h: 20.0
+                },
+                colour: Some(0x4285FF),
+                life: Some(1.2),
+            }),
         ]
     );
     // What Freefall says, and Live's finished transcripts, go to the bubble;
@@ -289,6 +369,13 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     brain.expect("media");
     brain.expect("media.frame.meta");
     assert_eq!(brain.expect("ax.elements")["unchanged"], json!(true));
+    let clicks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = clicks.clone();
+    c.set_pointer(Box::new(move |e| {
+        if let freefall_client_core::session::PointerEvent::Target { click, .. } = e {
+            sink.borrow_mut().push(click);
+        }
+    }));
 
     let el = |n| json!({"table": "t1", "n": n});
     let r = command(
@@ -308,6 +395,9 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(r[3]["error"], json!("stale_target"));
     assert_eq!(r[4]["observed"]["via"], json!("pid-events"));
     assert_eq!(h.acted.borrow().len(), 2);
+    // The pointer ripples where a press or a click went out, not where text
+    // was typed or a line was refused.
+    assert_eq!(*clicks.borrow(), vec![true, false, true]);
     assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
 
     // The element moved: the old table no longer holds.

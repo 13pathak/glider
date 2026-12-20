@@ -23,6 +23,13 @@ pub const REST_OFFSET: (f64, f64) = (24.0, 20.0);
 /// After landing, the drop stays on the spot this long before it goes back
 /// to the user's cursor.
 pub const HOLD_S: f64 = 2.5;
+/// Guide's `point`: the drop stays on the place this long (macOS
+/// guideInkSeconds).
+pub const POINT_HOLD_S: f64 = 6.0;
+/// The click ripple (macOS Overlay.swift): a ring 26 points across that
+/// grows from 0.4 to 1.6 times and fades out over 0.6 s.
+const RIPPLE_S: f64 = 0.6;
+const RIPPLE_D: f64 = 26.0;
 /// The most the drop leans into a flight, in degrees (macOS maxTilt).
 const MAX_TILT: f64 = 40.0;
 const TRAIL_SAMPLES: usize = 12;
@@ -289,6 +296,11 @@ pub struct Motion {
     velocity: (f64, f64),
     flight: Option<Flight>,
     hold_until: f64,
+    /// How long the current flight holds after landing, and whether it lands
+    /// with a click ripple.
+    hold: f64,
+    ripples: bool,
+    ripple_at: Option<f64>,
 }
 
 impl Motion {
@@ -298,14 +310,31 @@ impl Motion {
             velocity: (0.0, 0.0),
             flight: None,
             hold_until: f64::NEG_INFINITY,
+            hold: HOLD_S,
+            ripples: false,
+            ripple_at: None,
         }
     }
 
     /// Fly to where an action lands. A new action mid-flight starts from
     /// where the drop is now.
     pub fn fly_to(&mut self, target: (f64, f64), now: f64, scale: f64) {
+        self.fly(target, now, scale, HOLD_S, false);
+    }
+
+    /// Fly to `target` and stay `hold` seconds; `ripple`: a click went out
+    /// there, shown with a ring when the drop lands.
+    pub fn fly(&mut self, target: (f64, f64), now: f64, scale: f64, hold: f64, ripple: bool) {
         self.flight = Some(Flight::plan(self.tip, target, now, scale));
         self.velocity = (0.0, 0.0);
+        self.hold = hold;
+        self.ripples = ripple;
+    }
+
+    /// The click ripple's progress (0..1) at `now`, while it shows.
+    pub fn ripple(&self, now: f64) -> Option<f64> {
+        let k = (now - self.ripple_at?) / RIPPLE_S;
+        (0.0..1.0).contains(&k).then_some(k)
     }
 
     /// Advance to `now` (`dt` seconds since the last step). `rest`: where the
@@ -317,7 +346,10 @@ impl Motion {
             if f.done(now) {
                 self.tip = f.end;
                 self.flight = None;
-                self.hold_until = now + HOLD_S;
+                self.hold_until = now + self.hold;
+                if self.ripples {
+                    self.ripple_at = Some(now);
+                }
             }
             return true;
         }
@@ -376,6 +408,8 @@ pub struct Scene<'a> {
     /// The bubble's kind and its wrapped text's width and height; shown
     /// only at rest.
     pub bubble: Option<(BubbleKind, i32, i32)>,
+    /// The click ripple's progress, around the tip.
+    pub ripple: Option<f64>,
 }
 
 /// The picture for a layered window: premultiplied BGRA, top-down rows.
@@ -472,6 +506,12 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
     if let Some((_, b)) = bubble {
         bounds = union(bounds, [b.x, b.y, b.x + b.w, b.y + b.h]);
     }
+    let ring = scene
+        .ripple
+        .map(|k| (RIPPLE_D / 2.0 * (0.4 + 1.2 * k), 0.4 + 1.2 * k, 0.7 * (1.0 - k)));
+    if let Some((r, _, _)) = ring {
+        bounds = union(bounds, [-r - 2.0, -r - 2.0, r + 2.0, r + 2.0]);
+    }
     let bounds = [
         bounds[0] - MARGIN,
         bounds[1] - MARGIN,
@@ -509,6 +549,17 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
         c.paint(grow([b.x, b.y, b.x + b.w, b.y + b.h], 3.0), |p| {
             Some(([0.0; 3], 0.6 * shadow(b.distance((p.0, p.1 - 1.0)))))
         });
+    }
+    // The click ripple: a ring around the tip, under the drop.
+    if let Some((r, grow, alpha)) = ring {
+        let half = grow; // a 2 pt stroke, grown with the ring
+        c.paint(
+            [-r - half - 1.0, -r - half - 1.0, r + half + 1.0, r + half + 1.0],
+            |p| {
+                let d = (p.0.hypot(p.1) - r).abs() - half;
+                Some((rgb(0xFF6233), alpha * coverage(d, aa)))
+            },
+        );
     }
     // The trail, oldest first so the newest dots lie on top.
     for (centre, r, alpha) in dots.iter().rev() {
@@ -741,6 +792,7 @@ mod tests {
             tip: (500.0, 400.0),
             pill_text_width: pill,
             bubble,
+            ripple: None,
         }
     }
 
@@ -872,6 +924,7 @@ mod tests {
             tip,
             pill_text_width: 60,
             bubble: Some((BubbleKind::Said, 100, 20)),
+            ripple: None,
         };
         let p = picture(&s, 1.0);
         assert!(
@@ -901,6 +954,37 @@ mod tests {
         for (i, o) in p.opaque.iter().enumerate() {
             assert_eq!(px[i * 4 + 3] == 255, *o);
         }
+    }
+
+    #[test]
+    fn a_click_flight_ripples_when_it_lands_and_a_point_holds_longer() {
+        let mut m = Motion::new((0.0, 0.0));
+        m.fly((300.0, 0.0), 0.0, 1.0, POINT_HOLD_S, false);
+        let mut t = 0.0;
+        while m.flying() {
+            t += 0.02;
+            m.step(t, 0.02, Some((0.0, 0.0)));
+        }
+        assert!(m.ripple(t).is_none(), "a point does not ripple");
+        m.step(t + 5.0, 0.02, Some((0.0, 0.0)));
+        assert_eq!(m.tip, (300.0, 0.0), "a point holds 6 s");
+        m.fly((600.0, 0.0), t + 6.5, 1.0, HOLD_S, true);
+        assert!(m.ripple(t + 6.6).is_none(), "no ripple before landing");
+        let mut t = t + 6.5;
+        while m.flying() {
+            t += 0.02;
+            m.step(t, 0.02, None);
+        }
+        assert_eq!(m.ripple(t), Some(0.0));
+        assert!(m.ripple(t + 0.59).is_some() && m.ripple(t + 0.61).is_none());
+        // The ring is drawn around the tip, under the drop.
+        let rest = Pose::rest();
+        let mut s = scene(Look::Working, &rest, 0, None);
+        s.ripple = Some(0.5);
+        let p = picture(&s, 1.0);
+        let ring_r = 13.0 * (0.4 + 1.2 * 0.5);
+        assert!(at(&p, 1.0, (-ring_r, 0.0))[3] > 0, "the ring left of the tip");
+        assert_eq!(at(&p, 1.0, (-ring_r / 2.0, 0.0))[3], 0, "inside the ring: clear");
     }
 
     #[test]
@@ -940,6 +1024,7 @@ mod look_at {
                     tip: (0.0, 0.0),
                     pill_text_width: 80,
                     bubble: Some((BubbleKind::Said, 300, 40)),
+                    ripple: None,
                 },
             ),
             (
@@ -950,6 +1035,7 @@ mod look_at {
                     tip: (0.0, 0.0),
                     pill_text_width: 150,
                     bubble: None,
+                    ripple: Some(0.3),
                 },
             ),
             (
@@ -960,11 +1046,67 @@ mod look_at {
                     tip: f.point_at(t),
                     pill_text_width: 80,
                     bubble: None,
+                    ripple: None,
                 },
             ),
         ];
         for (name, scene) in shots {
             let p = picture(&scene, 1.5);
+            std::fs::write(format!("{dir}/{name}-{}x{}.bgra", p.width, p.height), &p.bgra).unwrap();
+        }
+        use freefall_client_core::session::{Shape, ShapeKind};
+        let shapes = [
+            (
+                "ink-box",
+                ShapeKind::Box {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 240.0,
+                    h: 90.0,
+                },
+                1.0,
+            ),
+            (
+                "ink-circle",
+                ShapeKind::Ellipse {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 120.0,
+                    h: 120.0,
+                },
+                1.0,
+            ),
+            (
+                "ink-arrow",
+                ShapeKind::Arrow {
+                    x1: 0.0,
+                    y1: 200.0,
+                    x2: 300.0,
+                    y2: 120.0,
+                },
+                1.0,
+            ),
+            (
+                "ink-half",
+                ShapeKind::Ellipse {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 120.0,
+                    h: 120.0,
+                },
+                0.6,
+            ),
+        ];
+        for (name, kind, k) in shapes {
+            let ink = crate::ink::Ink::new(
+                &Shape {
+                    kind,
+                    colour: None,
+                    life: None,
+                },
+                0.0,
+            );
+            let p = crate::ink::picture(&ink, k, 1.5);
             std::fs::write(format!("{dir}/{name}-{}x{}.bgra", p.width, p.height), &p.bgra).unwrap();
         }
     }
