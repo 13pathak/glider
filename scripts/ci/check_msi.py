@@ -13,7 +13,7 @@ clean Windows does not have.
 what the sources say. It fails unless the package has:
   - the launchers, the client, the brain's python.exe and LICENSE.txt, at
     their paths under the install folder;
-  - the Start menu entry "Freefall" running freefall.cmd;
+  - the Start menu entry "Glider" running freefall.cmd;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place.
@@ -207,20 +207,20 @@ def problems(tables: dict[str, Table]) -> list[str]:
             s
             for s in tables["Shortcut"]
             if s.get("Directory_") == "ProgramMenuFolder"
-            and _long(s.get("Name", "")) == "Freefall"
+            and _long(s.get("Name", "")) == "Glider"
             and s.get("Target", "").lower() in targets
         ]
         if not entry:
-            out.append("Shortcut table: no Start menu entry Freefall running freefall.cmd")
+            out.append("Shortcut table: no Start menu entry Glider running freefall.cmd")
         tray = shipped.get("bin\\freefall-tray.exe")
         tray_targets = {"[installfolder]bin\\freefall-tray.exe"} | ({f"[#{tray}]".lower()} if tray else set())
         if not any(
             s.get("Directory_") == "ProgramMenuFolder"
-            and _long(s.get("Name", "")) == "Freefall Tray"
+            and _long(s.get("Name", "")) == "Glider Tray"
             and s.get("Target", "").lower() in tray_targets
             for s in tables["Shortcut"]
         ):
-            out.append("Shortcut table: no Start menu entry Freefall Tray running bin\\freefall-tray.exe")
+            out.append("Shortcut table: no Start menu entry Glider Tray running bin\\freefall-tray.exe")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")
@@ -239,7 +239,7 @@ def problems(tables: dict[str, Table]) -> list[str]:
         c.get("Source") == "WIXUI_EXITDIALOGOPTIONALTEXT" and "[INSTALLFOLDER]" in c.get("Target", "")
         for c in tables.get("CustomAction", [])
     ):
-        out.append("the last page does not say where Freefall went (WIXUI_EXITDIALOGOPTIONALTEXT)")
+        out.append("the last page does not say where Glider went (WIXUI_EXITDIALOGOPTIONALTEXT)")
 
     props = {p["Property"]: p["Value"] for p in tables.get("Property", [])}
     if props.get("UpgradeCode", "").upper() != UPGRADE_CODE:

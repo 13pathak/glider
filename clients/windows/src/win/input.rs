@@ -300,7 +300,7 @@ impl WinInput {
                 })
             };
             keys::require_on_target(events, (cursor.x as f64, cursor.y as f64), &not_ours, !ours(front))
-                .map_err(|_| "off_target_window: that is Freefall's own window".to_string())?;
+                .map_err(|_| "off_target_window: that is Glider's own window".to_string())?;
             // Windows would drop input to an app above us (one run as
             // administrator) while SendInput reports it sent: refuse the
             // step before anything goes out, never acknowledge it as done.

@@ -181,9 +181,9 @@ pub fn run() -> i32 {
     match run_inner() {
         Ok(()) => 0,
         Err(e) => {
-            let text = wide(&format!("Freefall could not start: {e}"));
+            let text = wide(&format!("Glider could not start: {e}"));
             // SAFETY: a modal message box with valid, NUL-terminated strings.
-            unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Freefall"), MB_ICONERROR | MB_OK) };
+            unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Glider"), MB_ICONERROR | MB_OK) };
             1
         }
     }
@@ -218,7 +218,7 @@ fn run_inner() -> Result<(), String> {
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("FreefallTray"),
-            w!("Freefall"),
+            w!("Glider"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -234,7 +234,7 @@ fn run_inner() -> Result<(), String> {
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
         build_controls(window, instance.into())?;
         if let Err(e) = super::pointer::create(instance.into()) {
-            log_line(&format!("Freefall's on-screen pointer is off: {e}"));
+            log_line(&format!("Glider's on-screen pointer is off: {e}"));
         }
         watch_foreground();
 
@@ -251,7 +251,7 @@ fn run_inner() -> Result<(), String> {
                 "Hold {HOTKEY_LABEL} anywhere and speak; let go when you are done. Tap it, or click the tray icon, to type."
             )
         } else {
-            format!("{HOTKEY_LABEL} is taken by another app. Click the Freefall tray icon to ask.")
+            format!("{HOTKEY_LABEL} is taken by another app. Click the Glider tray icon to ask.")
         });
         log_line("Esc twice stops a running task in every mode.");
         show(window);
@@ -339,7 +339,7 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
         let _ = EnableWindow(stop, false);
         let show_pointer = child(
             w!("BUTTON"),
-            "Show Freefall's pointer and drawings",
+            "Show Glider's pointer and drawings",
             tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32,
             ID_SHOW_POINTER,
             12,
@@ -529,7 +529,7 @@ fn app_for(ui: &Ui, mode: Mode) -> Result<String, String> {
             log_line(&format!("Working in {app}."));
             Ok(app)
         }
-        None => Err("Click into the app you want Freefall to use, then ask again.".into()),
+        None => Err("Click into the app you want Glider to use, then ask again.".into()),
     }
 }
 
@@ -559,7 +559,7 @@ fn icon_data(window: HWND) -> NOTIFYICONDATAW {
         hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
         ..Default::default()
     };
-    let tip = wide(&format!("Freefall ({HOTKEY_LABEL} to ask)"));
+    let tip = wide(&format!("Glider ({HOTKEY_LABEL} to ask)"));
     let n = tip.len().min(data.szTip.len()) - 1;
     data.szTip[..n].copy_from_slice(&tip[..n]);
     data
@@ -597,10 +597,10 @@ fn tray_menu(window: HWND) {
     // SAFETY: a popup menu created, tracked and destroyed on this thread.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let ask = wide(&format!("Ask Freefall…\t{HOTKEY_LABEL}"));
+        let ask = wide(&format!("Ask Glider…\t{HOTKEY_LABEL}"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_ASK, PCWSTR(ask.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Freefall"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Glider"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // Without this the menu does not close when the user clicks elsewhere.
@@ -813,7 +813,7 @@ fn drive_picked(ui: &Ui) {
     } == IDYES;
     DRIVE_OK.set(yes);
     if yes {
-        log_line("Drive allowed until Freefall quits.");
+        log_line("Drive allowed until Glider quits.");
     } else {
         // SAFETY: radio buttons this thread owns.
         unsafe {
@@ -837,7 +837,7 @@ fn consent_gate() -> Gate {
         false,
         Box::new(|question: &str| {
             let text = wide(&tray::consent_question(question));
-            let title = wide("Freefall: share your screen?");
+            let title = wide("Glider: share your screen?");
             // SAFETY: a modal box with NUL-terminated text; no owner window
             // (this is not the window's thread).
             let answer = unsafe {
@@ -907,7 +907,7 @@ fn ask_user(summary: String, seconds: u64, reply: Sender<bool>) {
             deadline: now + Duration::from_secs(seconds),
         })
     });
-    log_line(&format!("Freefall asks before: {summary}"));
+    log_line(&format!("Glider asks before: {summary}"));
     update_prompt();
     show_passive(ui.window);
     // SAFETY: controls and a timer of a window this thread owns.
@@ -1043,7 +1043,7 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option
                 say(&note);
             }
             say(&format!(
-                "Starting the Freefall brain ({}). It stops when you quit Freefall.",
+                "Starting the Glider brain ({}). It stops when you quit Glider.",
                 python.display()
             ));
             let token = owner::random_hex()?;

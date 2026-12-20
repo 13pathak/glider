@@ -1,10 +1,4 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-logo-light.png">
-    <img src="assets/freefall-logo-light.png" alt="Freefall" width="320">
-  </picture>
-</h1>
+<h1 align="center">Glider</h1>
 
 <p align="center"><b>Talk to your Windows PC. It sees the screen and does it.</b></p>
 
@@ -13,7 +7,7 @@
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
 </p>
 
-Freefall is a voice and screen assistant for Windows. It sits in the
+Glider is a voice and screen assistant for Windows. It sits in the
 notification area. You say (or type) what you want, such as "open a new tab
 and go to x.com", "like the top post" or "open the 10th Pre-Board folder",
 and it watches the screen, finds the right control and clicks, types and
@@ -24,22 +18,24 @@ let it.
 It works with the model you choose: Google Gemini, OpenAI, Anthropic,
 OpenRouter or a model on your own machine.
 
-> This repository is a standalone Windows-first fork of
+> Glider began as a fork of Freefall,
 > [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)
-> (MIT). The macOS app was removed here; the brain and the Linux client are
-> kept.
+> (MIT), and is now a standalone Windows-first project. The macOS app was
+> removed; the brain and the Linux client are kept. Inside the code, the
+> program files, settings folders and `FREEFALL_*` variables still use the
+> name `freefall`.
 
 ## What you can do with it
 
 - **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, say what you want,
   let go. A quick tap opens the Ask window to type instead.
-- **Live mode.** Click **Live** and just talk: Freefall keeps listening and
+- **Live mode.** Click **Live** and just talk: Glider keeps listening and
   watching the screen and acts while you speak, like a person sitting next to
   you. Say "stop", press **Stop**, or press **Esc twice** to end it.
 - **It works in the app you were using.** No setup per app: it acts in the
   window you were in last (a browser, WhatsApp, Drive, Notepad...). Name one
   app under **Advanced** to keep it inside that app only.
-- **Its own pointer.** A small pointer flies to each place Freefall acts,
+- **Its own pointer.** A small pointer flies to each place Glider acts,
   with a ripple on each click and a bubble for what it says and what it
   heard. It can also circle, point at and highlight things to show you where
   something is. Your own mouse is left alone.
@@ -52,27 +48,27 @@ There is no signed download yet: build the installer from this repository on
 the PC (about 10 minutes), then run it.
 
 1. Install [Rust](https://rustup.rs), Python 3.13 and the .NET SDK (for WiX).
-2. Clone the repository to a short path, for example `C:\ft\freefall`
+2. Clone the repository to a short path, for example `C:\ft\glider`
    (long paths break the Rust linker):
 
    ```powershell
-   git clone -b windows/tray-app https://github.com/13pathak/freefall.git C:\ft\freefall
+   git clone -b windows/tray-app https://github.com/13pathak/glider.git C:\ft\glider
    ```
 
 3. Build the MSI:
 
    ```powershell
-   cd C:\ft\freefall
+   cd C:\ft\glider
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
 4. Run `clients\windows\packaging\out\Freefall-0.3.0-x64.msi`. To update,
-   uninstall the old Freefall first, then install the new MSI.
+   uninstall the old Glider first, then install the new MSI.
 5. Put your model key in a **user** environment variable, for example
    `GEMINI_API_KEY` (Settings > System > About > Advanced system settings >
    Environment Variables). Keys are read from the environment only and never
    written to disk.
-6. Start **Freefall Tray** from the Start menu. It starts its own brain the
+6. Start **Glider Tray** from the Start menu. It starts its own brain the
    first time you ask for something.
 
 The installer bundles everything the brain needs (its own Python), so nothing
@@ -114,7 +110,7 @@ through tools: `act` runs commands, `find` locates a control, `check` asks
 whether something is done, `say` shows a short message, `draw` points things
 out, and `task` hands long jobs to the regular planner.
 
-Freefall keeps Live on a short leash, because realtime models act fast and
+Glider keeps Live on a short leash, because realtime models act fast and
 sometimes too often:
 
 - **No repeated steps.** If Live sends the step that just worked again
@@ -136,13 +132,13 @@ Live turns itself off after 4 hours.
 
 ## Safety
 
-- **Esc twice stops everything**, in every mode; any key Freefall holds is
+- **Esc twice stops everything**, in every mode; any key Glider holds is
   released.
 - **Modes** (under **Advanced**):
   - **Background** (default): acts in the app through window messages; your
     mouse stays yours.
   - **Drive**: moves the real mouse and keyboard. Asked once per run ("Let
-    Freefall drive?"), never saved. Moving the mouse or typing yourself takes
+    Glider drive?"), never saved. Moving the mouse or typing yourself takes
     over.
   - **Guide**: points, circles and explains, never acts.
   - **Dry-run**: shows what it would do and does nothing.
@@ -155,7 +151,7 @@ Live turns itself off after 4 hours.
   | Quick typing | like Careful, but plain typing into a named box of the Private app is checked instantly |
   | Fast model | every risky step, checked by OpenAI's decision model (needs `OPENAI_API_KEY`) |
   | Offline | only the offline rules: instant, weaker |
-  | Never ask | nothing: Freefall posts, sends, deletes and pays on its own. Only disk-wiping and similar commands are still refused |
+  | Never ask | nothing: Glider posts, sends, deletes and pays on its own. Only disk-wiping and similar commands are still refused |
 
 - **Allow / No prompts** show over your apps with a 10 s countdown. No answer
   is a no, Esc is a no, and Allow ignores clicks in its first 0.7 s.
@@ -166,13 +162,13 @@ Live turns itself off after 4 hours.
 - **To your model provider:** the screen (changed frames only), the text of
   the controls of the app in use, and your request. In Live, your voice and
   the screen go to the Live model the whole time Live is on.
-- **Before the first frame** Freefall asks who will receive your screen, and
+- **Before the first frame** Glider asks who will receive your screen, and
   asks again whenever that list changes.
 - **Private mode** (one app named under Advanced) sends only that app's
   windows; the rest of the screen is blacked out.
 - **Nothing else.** There is no telemetry. Run logs stay on the PC and
   record timings, step types, key names and error kinds, never what you typed
-  or the names on screen. The Freefall window and
+  or the names on screen. The Glider window and
   pointer are left out of every screen capture.
 
 ## Models
@@ -224,13 +220,13 @@ cargo test --manifest-path clients/Cargo.toml --workspace --exclude freefall-lin
 [clients/windows/README.md](clients/windows/README.md) describes the Windows
 app in detail and [clients/windows/HANDOFF.md](clients/windows/HANDOFF.md)
 records what has been done and what is next.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the rules that keep Freefall safe to
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rules that keep Glider safe to
 run on people's machines; report security problems privately
 ([SECURITY.md](SECURITY.md)).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Freefall was created by Walid Boulanouar and
-contributors ([walidboulanouar/freefall](https://github.com/walidboulanouar/freefall));
-the Windows tray, pointer, Live work and the changes in this repository are
-by its maintainers here.
+MIT. See [LICENSE](LICENSE). Glider is built on Freefall by Walid Boulanouar
+and contributors ([walidboulanouar/freefall](https://github.com/walidboulanouar/freefall));
+the Windows tray, pointer, Live work and the other changes in this repository
+are by its maintainers here.

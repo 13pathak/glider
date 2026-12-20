@@ -59,7 +59,7 @@ pub fn disclosure_for(a: &Args, last_resort: &str) -> String {
         None => "your full screen (display 1)".into(),
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Glider is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or {last_resort}.",

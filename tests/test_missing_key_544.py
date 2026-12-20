@@ -69,11 +69,11 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
     [
         (
             "windows",
-            "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Freefall again.",
+            "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Glider again.",
         ),
         (
             "linux",
-            "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Freefall from that terminal.",
+            "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Glider from that terminal.",
         ),
         ("macos", "No key for OpenRouter. Add it in Settings > Models, or export OPENROUTER_API_KEY=<your key>."),
     ],

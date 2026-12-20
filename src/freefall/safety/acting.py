@@ -32,7 +32,7 @@ except ImportError:  # macOS and Linux: fcntl.flock above
 
 FILE_NAME = "acting.lock"
 MESSAGE = (
-    "Another Freefall agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
+    "Another Glider agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again."
 )
 
 
@@ -51,7 +51,7 @@ class LockUnavailable(AgentActing):
     def __init__(self, exc: OSError):
         why = exc.strerror or type(exc).__name__
         super().__init__(
-            f"Freefall cannot create its acting lock ({why}), so it will not act. "
+            f"Glider cannot create its acting lock ({why}), so it will not act. "
             "Check that your home folder is writable, then try again."
         )
 

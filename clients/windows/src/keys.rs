@@ -312,7 +312,7 @@ pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
 /// ([`held_vks`]) and are left out.
 pub fn modifier_guard(is_down: &dyn Fn(u16) -> bool, agent_holds: &[u16]) -> Result<(), String> {
     if MODIFIER_VKS.iter().any(|vk| !agent_holds.contains(vk) && is_down(*vk)) {
-        return Err("bad_command: release Shift, Ctrl, Alt and Win before Freefall types".into());
+        return Err("bad_command: release Shift, Ctrl, Alt and Win before Glider types".into());
     }
     Ok(())
 }
@@ -402,7 +402,7 @@ pub fn uipi_refused(app: Option<&str>, typing: bool) -> String {
              does not cover)"
         ),
         (Some(app), true) => format!(
-            "blocked_by_windows: {app} is in front and runs as administrator, so Windows drops Freefall's \
+            "blocked_by_windows: {app} is in front and runs as administrator, so Windows drops Glider's \
              typing to it. Click into the app to use first, or run {app} normally"
         ),
         (None, _) => UIPI_REFUSED.to_string(),
@@ -1446,7 +1446,7 @@ mod tests {
         assert!(!shielded_by_uipi(Some(MEDIUM), Some(MEDIUM)));
         assert!(
             !shielded_by_uipi(Some(HIGH), Some(HIGH)),
-            "Freefall itself run as administrator"
+            "Glider itself run as administrator"
         );
         assert!(
             !shielded_by_uipi(Some(MEDIUM), Some(0x1000)),

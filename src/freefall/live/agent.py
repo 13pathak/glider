@@ -34,15 +34,15 @@ from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver, looks_like_browser
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+LIVE_PROMPT = f"""You are Glider, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
-- act(lines): run Freefall command lines in order, one per item:
+- act(lines): run Glider command lines in order, one per item:
     click @"target"    double @"target"    rightclick @"target"    move @"target"    scroll down    scroll up 2
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
   "Scroll a little" or "to the next post" is one scroll. Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
@@ -191,7 +191,7 @@ HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 TOOLS = [
     ToolSpec(
         "act",
-        'Run Freefall command lines in order (click @"target", type "text", press KEY, scroll down, scroll up 2, wait). Use @"description" or a find ref instead of coordinates.',
+        'Run Glider command lines in order (click @"target", type "text", press KEY, scroll down, scroll up 2, wait). Use @"description" or a find ref instead of coordinates.',
         {
             "type": "object",
             "properties": {
@@ -1136,7 +1136,7 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+        await self.backend.send_text(f"[Glider note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

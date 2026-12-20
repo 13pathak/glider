@@ -91,7 +91,7 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("FreefallPointer"),
-            w!("Freefall pointer"),
+            w!("Glider pointer"),
             WS_POPUP,
             0,
             0,

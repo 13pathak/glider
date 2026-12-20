@@ -93,7 +93,7 @@ pub fn add(shape: &Shape, now: f64, scale: f64, above: HWND) -> bool {
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("FreefallInk"),
-            w!("Freefall drawing"),
+            w!("Glider drawing"),
             WS_POPUP,
             0,
             0,

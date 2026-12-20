@@ -5,10 +5,10 @@
 .DESCRIPTION
   For a throwaway Windows machine (the msi CI job), run as administrator. It
   installs the MSI silently and checks:
-  - Apps and features lists Freefall (an uninstall entry named Freefall, with
+  - Apps and features lists Glider (an uninstall entry named Glider, with
     its version and the uninstall command);
-  - the Start menu entry "Freefall" points at freefall.cmd in the install folder,
-    and "Freefall Tray" at bin\freefall-tray.exe;
+  - the Start menu entry "Glider" points at freefall.cmd in the install folder,
+    and "Glider Tray" at bin\freefall-tray.exe;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
@@ -42,7 +42,7 @@ if (-not $Version) {
 }
 $Logs = Split-Path -Parent $Msi
 $InstallDir = Join-Path $env:ProgramFiles "Freefall"
-$Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall.lnk"
+$Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Glider.lnk"
 $UninstallKeys = @(
   "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
   "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
@@ -50,7 +50,7 @@ $UninstallKeys = @(
 
 function Get-AppsEntry {
   @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue |
-    Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -ceq "Freefall" })
+    Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -ceq "Glider" })
 }
 
 function Invoke-Msiexec([string[]] $Arguments) {
@@ -59,16 +59,16 @@ function Invoke-Msiexec([string[]] $Arguments) {
   if ($p.ExitCode -notin @(0, 3010, 1641)) { throw "msiexec $($Arguments -join ' ') exited with $($p.ExitCode)" }
 }
 
-if (Get-AppsEntry) { throw "Freefall is already installed on this machine; this check needs a clean one" }
+if (Get-AppsEntry) { throw "Glider is already installed on this machine; this check needs a clean one" }
 
 Write-Host "install"
 Invoke-Msiexec @("/i", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'install.log')`"")
 
 $Entry = @(Get-AppsEntry)
-if ($Entry.Count -ne 1) { throw "Apps and features: expected one Freefall entry, found $($Entry.Count)" }
+if ($Entry.Count -ne 1) { throw "Apps and features: expected one Glider entry, found $($Entry.Count)" }
 $Entry = $Entry[0]
 if ($Entry.DisplayVersion -ne $Version) { throw "Apps and features: version $($Entry.DisplayVersion), expected $Version" }
-if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($Entry.Publisher)'" }
+if ($Entry.Publisher -ne "Glider") { throw "Apps and features: publisher '$($Entry.Publisher)'" }
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
@@ -116,13 +116,13 @@ if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Sh
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
 $Want = Join-Path $InstallDir "freefall.cmd"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
-Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
-$TrayShortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall Tray.lnk"
+Write-Host "Start menu: Glider -> $($Link.TargetPath)"
+$TrayShortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Glider Tray.lnk"
 if (-not (Test-Path -LiteralPath $TrayShortcut)) { throw "no Start menu entry at $TrayShortcut" }
 $TrayLink = (New-Object -ComObject WScript.Shell).CreateShortcut($TrayShortcut)
 $WantTray = Join-Path $InstallDir "bin\freefall-tray.exe"
 if ($TrayLink.TargetPath -ne $WantTray) { throw "the tray's Start menu entry points at '$($TrayLink.TargetPath)', expected '$WantTray'" }
-Write-Host "Start menu: Freefall Tray -> $($TrayLink.TargetPath)"
+Write-Host "Start menu: Glider Tray -> $($TrayLink.TargetPath)"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
@@ -130,7 +130,7 @@ if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
-if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
+if (Get-AppsEntry) { throw "Apps and features still lists Glider after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $TrayShortcut) { throw "the tray's Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }

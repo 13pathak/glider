@@ -56,7 +56,7 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     (
         "Smooth (asks only before posting, sending, deleting or paying)",
         "smooth",
-        "Safety check: smooth. Freefall asks you only before something that cannot be taken back: \
+        "Safety check: smooth. Glider asks you only before something that cannot be taken back: \
          posting, sending, deleting, paying and the like.",
     ),
     (
@@ -85,7 +85,7 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     (
         "Never ask (risky: posts, sends, deletes and pays on its own)",
         "never_ask",
-        "Safety check: NEVER ASK. Freefall will not ask you before anything, not even posting, sending, \
+        "Safety check: NEVER ASK. Glider will not ask you before anything, not even posting, sending, \
          deleting or paying, and nothing checks its steps. Only commands that wipe a disk or similar are \
          still refused. Pick Smooth again to be asked before what cannot be undone.",
     ),
@@ -130,8 +130,8 @@ pub fn safety_check(index: usize) -> Option<String> {
 }
 
 /// The consent dialog shown the first time Drive is picked in a run.
-pub const DRIVE_CONSENT_TITLE: &str = "Let Freefall drive?";
-pub const DRIVE_CONSENT_TEXT: &str = "In Drive mode Freefall moves your real mouse and types with your keyboard, \
+pub const DRIVE_CONSENT_TITLE: &str = "Let Glider drive?";
+pub const DRIVE_CONSENT_TEXT: &str = "In Drive mode Glider moves your real mouse and types with your keyboard, \
     in whatever app it plans to use (in the Private app only, if you name one).\n\n\
     Moving the mouse or typing yourself takes over; Esc twice stops everything. \
     Risky steps still ask you first.\n\n\
@@ -222,7 +222,7 @@ pub fn live_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Resu
     })
 }
 
-pub const LIVE_CONSENT_TITLE: &str = "Freefall: turn on Live?";
+pub const LIVE_CONSENT_TITLE: &str = "Glider: turn on Live?";
 /// Asked each time Live is turned on: what Live sends, and for how long.
 pub const LIVE_CONSENT_TEXT: &str = "Live keeps listening: your voice and the screen (only the Private app, \
     if you name one) go to the brain's Live model, Google's Gemini Live, the whole time it is on, \
@@ -311,7 +311,7 @@ pub fn consent_question(question: &str) -> String {
         Some(i) => &question[..i],
         None => question.trim_end(),
     };
-    format!("{body}\n\nAccept? Freefall asks again only if the recipients change.")
+    format!("{body}\n\nAccept? Glider asks again only if the recipients change.")
 }
 
 /// What Stop feeds the session: Esc twice from the user (tag 0,
@@ -337,7 +337,7 @@ pub fn brain_python(bundled: Option<PathBuf>, from_env: Option<OsString>) -> Opt
 pub const PYTHON_ENV: &str = "FREEFALL_PYTHON";
 
 /// Logged when the tray uses a brain it did not start.
-pub const UNVERIFIED_BRAIN: &str = "Using the Freefall brain already running at this address. \
+pub const UNVERIFIED_BRAIN: &str = "Using the Glider brain already running at this address. \
     The tray did not start it, so it cannot prove it is yours: Drive is refused unless that brain's \
     config allows it (drive_allowed), and a brain another Freefall started (one left from an earlier \
     tray, say) refuses this tray altogether. Stop that brain and ask again to let the tray start its own.";
@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn the_consent_question_drops_the_terminal_instructions() {
         let q = consent_question(
-            "Freefall sends your screen ... to gemini. No screen is sent before you accept. \
+            "Glider sends your screen ... to gemini. No screen is sent before you accept. \
              Press Enter to accept, or type n and Enter to stop: ",
         );
-        assert!(q.starts_with("Freefall sends your screen ... to gemini. No screen is sent before you accept."));
+        assert!(q.starts_with("Glider sends your screen ... to gemini. No screen is sent before you accept."));
         assert!(!q.contains("Press Enter") && q.contains("Accept?"));
     }
 

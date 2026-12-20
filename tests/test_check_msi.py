@@ -60,13 +60,13 @@ def good() -> dict:
             {
                 "Shortcut": "FreefallStart",
                 "Directory_": "ProgramMenuFolder",
-                "Name": "Freefall",
+                "Name": "Glider",
                 "Target": "[INSTALLFOLDER]freefall.cmd",
             },
             {
                 "Shortcut": "FreefallTrayStart",
                 "Directory_": "ProgramMenuFolder",
-                "Name": "uvwx|Freefall Tray",
+                "Name": "uvwx|Glider Tray",
                 "Target": "[INSTALLFOLDER]bin\\freefall-tray.exe",
             },
         ],
@@ -78,7 +78,7 @@ def good() -> dict:
                 "Action": "SetWIXUI_EXITDIALOGOPTIONALTEXT",
                 "Type": "51",
                 "Source": "WIXUI_EXITDIALOGOPTIONALTEXT",
-                "Target": "Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall.",
+                "Target": "Glider is installed in [INSTALLFOLDER]. Start it from the Start menu: Glider Tray.",
             }
         ],
         "Property": [{"Property": "UpgradeCode", "Value": "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"}],
@@ -126,8 +126,11 @@ def test_the_v020_package_fails_on_every_missing_piece():
         (lambda t: t["Shortcut"][0].update(Target="[INSTALLFOLDER]freefall-brain.cmd"), "no Start menu entry"),
         (lambda t: t["Shortcut"][0].update(Directory_="DesktopFolder"), "no Start menu entry"),
         (lambda t: t["File"].pop(6), "no bin\\freefall-tray.exe"),
-        (lambda t: t["Shortcut"].pop(1), "no Start menu entry Freefall Tray"),
-        (lambda t: t["Shortcut"][1].update(Target="[INSTALLFOLDER]freefall-tray.exe"), "no Start menu entry Freefall Tray"),
+        (lambda t: t["Shortcut"].pop(1), "no Start menu entry Glider Tray"),
+        (
+            lambda t: t["Shortcut"][1].update(Target="[INSTALLFOLDER]freefall-tray.exe"),
+            "no Start menu entry Glider Tray",
+        ),
         (lambda t: t["Environment"][0].update(Value="[INSTALLFOLDER]"), "PATH"),
         (lambda t: t["InstallUISequence"].pop(), "ExitDialog"),
         (lambda t: t["CustomAction"].clear(), "WIXUI_EXITDIALOGOPTIONALTEXT"),

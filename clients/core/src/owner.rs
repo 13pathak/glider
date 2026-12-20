@@ -131,7 +131,7 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
         let addr = SocketAddr::new(asked.ip(), port);
         if probe(addr) == Listener::Nothing {
             let moved = format!(
-                "Port {} is used by another program (not a Freefall brain), so Freefall's brain listens on {port} this time.",
+                "Port {} is used by another program (not a Glider brain), so Glider's brain listens on {port} this time.",
                 asked.port()
             );
             return Ok(Place::Start {
@@ -147,7 +147,7 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
         format!("ss -ltnp | grep :{p}")
     };
     Err(format!(
-        "Port {p} is used by another program (not a Freefall brain), and so are ports {} to {last}. \
+        "Port {p} is used by another program (not a Glider brain), and so are ports {} to {last}. \
          Close the program using port {p} (see which one with: {which}), then start Freefall again.",
         p.saturating_add(1)
     ))

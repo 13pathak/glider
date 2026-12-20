@@ -575,7 +575,7 @@ impl LiveLines {
             BrainEvent::LiveTranscript(t) => {
                 self.take(out);
                 if t.is_final == Some(true) && !t.text.trim().is_empty() {
-                    out(format!("Freefall: {}", t.text.trim()));
+                    out(format!("Glider: {}", t.text.trim()));
                 }
             }
             BrainEvent::LiveActivity(a) if a.who == Speaker::Agent && a.active => self.take(out),
@@ -951,7 +951,7 @@ mod tests {
         let lines = lines.borrow();
         let shown: Vec<&str> = lines.iter().map(String::as_str).collect();
         assert!(shown.contains(&"you: type hello"), "{shown:?}");
-        assert!(shown.contains(&"Freefall: Typing hello"), "{shown:?}");
+        assert!(shown.contains(&"Glider: Typing hello"), "{shown:?}");
         assert!(!shown.iter().any(|l| l.contains("type hel\n") || *l == "you: type hel"));
         assert_eq!(shown.last(), Some(&LIVE_OFF));
         assert!(
@@ -1329,12 +1329,12 @@ mod tests {
             (
                 "freefall-windows/0.2",
                 "missing_key",
-                "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Freefall again.",
+                "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Glider again.",
             ),
             (
                 "freefall-linux/0.2",
                 "missing_key",
-                "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Freefall from that terminal.",
+                "No key for OpenRouter. Run export OPENROUTER_API_KEY=<your key>, then start Glider from that terminal.",
             ),
             (
                 "freefall-linux/0.2",
