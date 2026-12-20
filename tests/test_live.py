@@ -11,18 +11,18 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
-from freefall.config import Config
-from freefall.elements import ElementStore
-from freefall.live import Resolver, make_backend, match_ax
-from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
-from freefall.live.base import LiveEvent, Usage, resample_pcm16
-from freefall.live.fake import FakeLiveBackend
-from freefall.live.gemini import GeminiLiveBackend, usage_from
-from freefall.live.openai import OpenAIRealtimeBackend
-from freefall.live.openai import usage_from as oa_usage
-from freefall.live.qwen import QwenOmniBackend
-from freefall.server.session import Session
-from freefall.types import Frame
+from glider.config import Config
+from glider.elements import ElementStore
+from glider.live import Resolver, make_backend, match_ax
+from glider.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
+from glider.live.base import LiveEvent, Usage, resample_pcm16
+from glider.live.fake import FakeLiveBackend
+from glider.live.gemini import GeminiLiveBackend, usage_from
+from glider.live.openai import OpenAIRealtimeBackend
+from glider.live.openai import usage_from as oa_usage
+from glider.live.qwen import QwenOmniBackend
+from glider.server.session import Session
+from glider.types import Frame
 
 FIXTURE = [
     dict(role="AXStaticText", value="Fixture", x=907, y=526, w=54, h=20),
@@ -95,7 +95,7 @@ class StubGeminiSession:
 
     async def recv_message(self):
         if not self.msgs:
-            from freefall.providers.base import ProviderError
+            from glider.providers.base import ProviderError
 
             raise ProviderError("closed")
         return self.msgs.pop(0)
@@ -157,7 +157,7 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
     # must not be handed to the proxy (the httpx clients and dexter skip it too).
     from python_socks.async_.asyncio import Proxy
 
-    from freefall.providers.openai_realtime import OpenAIRealtime
+    from glider.providers.openai_realtime import OpenAIRealtime
 
     monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
     monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
@@ -182,7 +182,7 @@ def test_loopback_base_url_never_goes_through_the_proxy(site, base_url, monkeypa
 
 def test_openai_session_update_has_tools_and_vad():
     b = OpenAIRealtimeBackend(api_key="k")
-    from freefall.live import TOOLS
+    from glider.live import TOOLS
 
     s = b.session_update("sys", TOOLS)["session"]
     assert {t["name"] for t in s["tools"]} == {"act", "find", "check", "say", "task", "draw"}
@@ -226,7 +226,7 @@ def test_qwen_dispatches_on_arguments_done():
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
 def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
-    from freefall.live.agent import LiveAgent
+    from glider.live.agent import LiveAgent
 
     # F = full screen, C = crop. Two small changes, a new screen, then a small change.
     screen = Image.new("RGB", (320, 160))
@@ -277,7 +277,7 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     cm = AsyncMock()
     first, second = AsyncMock(), AsyncMock()
     cm.__aenter__.side_effect = [first, second]
-    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+    monkeypatch.setattr("glider.live.openai.connect", Mock(return_value=cm))
 
     async def run():
         backend = OpenAIRealtimeBackend(api_key="k")
@@ -319,7 +319,7 @@ def local_session():
 @pytest.mark.parametrize("in_flight", [False, True])
 def test_live_wakes_on_a_matching_table_but_uses_fresh_coordinates(monkeypatch, in_flight):
     # Make polling too late to pass, without relying on sub-250 ms scheduling.
-    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+    monkeypatch.setattr("glider.live.resolve.AX_POLL_S", 30)
 
     async def run():
         s, _ = local_session()
@@ -409,9 +409,9 @@ def test_provider_disconnect_releases_live_session_for_restart():
 @pytest.mark.parametrize("text", ["draft notes", "scroll down"])
 @pytest.mark.parametrize("disconnect", [False, True])
 def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
-    from freefall.providers.fake import FakeProvider
+    from glider.providers.fake import FakeProvider
 
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script="wait 100\n"))
+    monkeypatch.setattr("glider.server.session.get_provider", lambda *_: FakeProvider(script="wait 100\n"))
 
     async def run():
         s, _ = local_session()
@@ -449,7 +449,7 @@ def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
 
 
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
-    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+    monkeypatch.setattr("glider.live.resolve.AX_POLL_S", 30)
 
     async def run():
         store = ElementStore()
@@ -721,7 +721,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     # turn's tool call runs only its own line. The act path scores every
     # command with SafetyGate.assess (check is not on that path), so the spy
     # sits on assess and the tool call runs the real Session.live_act.
-    from freefall.safety.gate import SafetyGate
+    from glider.safety.gate import SafetyGate
 
     assessed: list[str] = []
     real_assess = SafetyGate.assess
@@ -796,7 +796,7 @@ def test_scripted_models_need_dry_run_or_a_declared_target_app():
 
 
 def test_grounder_follows_the_provider_coordinate_space():
-    from freefall.live.resolve import ProviderGrounder
+    from glider.live.resolve import ProviderGrounder
 
     class Stub:
         def __init__(self, space, reply):
@@ -851,7 +851,7 @@ def test_act_failed_reads_only_the_trailing_outcome_not_a_quoted_name():
 def test_act_failed_counts_backslashes_before_a_quote():
     # quote() writes a name ending in a backslash as two backslashes and the
     # closing quote: that quote is not escaped, so the name stays one string.
-    from freefall.commands import quote
+    from glider.commands import quote
 
     for name in ["Send (ok) \\", "Send (ok)\\\\", "\\", '(ok) \\"']:
         line = f"press #3 (denied: risky element button {quote(name)} (not confirmed))"
@@ -997,8 +997,8 @@ def test_live_batch_holds_the_turn_between_lines():
 def live_confirm_session(monkeypatch):
     """A Background session bound to FixtureApp whose gate asks about every
     line, with a fake client that records what it is sent."""
-    from freefall.safety.gate import SafetyGate, Verdict
-    from freefall.server import dispatch
+    from glider.safety.gate import SafetyGate, Verdict
+    from glider.server import dispatch
 
     async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
         return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
@@ -1163,7 +1163,7 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
 def test_stop_does_not_wait_long_for_a_stalled_live_tool_reply(monkeypatch):
     """A cancelled Live tool lets go of the turn, then sends "stopped by the
     user"; a stalled provider socket must not hold stop for that send."""
-    from freefall.server import session as session_mod
+    from glider.server import session as session_mod
 
     monkeypatch.setattr(session_mod, "LIVE_TOOL_STOP_WAIT_S", 0.2)
 
@@ -1320,7 +1320,7 @@ def test_gemini_backend_resamples_audio_to_16khz():
 
 
 def test_live_agent_cancels_inflight_tool_on_tool_cancel():
-    from freefall.live.agent import LiveAgent
+    from glider.live.agent import LiveAgent
 
     started = asyncio.Event()
     cancelled = asyncio.Event()
@@ -1431,9 +1431,9 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
 
 
 def test_live_act_timings_are_logged_by_verb_without_typed_text():
-    from freefall.clock import ActionTiming
-    from freefall.config import Config
-    from freefall.server.session import Session
+    from glider.clock import ActionTiming
+    from glider.config import Config
+    from glider.server.session import Session
 
     s = Session(Config(decider="fake"))
     seen = []
@@ -1451,7 +1451,7 @@ def test_live_act_timings_are_logged_by_verb_without_typed_text():
 def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
     """Live sent "new tab" three times and typed one address fifteen times:
     the same act right after it worked is answered, not run."""
-    from freefall.live.agent import REPEAT_S, LiveAgent
+    from glider.live.agent import REPEAT_S, LiveAgent
 
     async def run():
         s, _ = local_session()
@@ -1515,7 +1515,7 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
 
 
 def test_act_lines_compare_by_words_and_case():
-    from freefall.live.agent import act_key
+    from glider.live.agent import act_key
 
     assert act_key({"lines": 'type "secret"\n press enter'}) == ('type "secret"', "press enter")
 
@@ -1554,7 +1554,7 @@ def test_overlapping_identical_acts_share_one_execution_and_log_only_metadata():
 
 
 def test_repeat_window_and_loop_limit_preserve_distinct_payloads():
-    from freefall.live.agent import REPEAT_LIMIT, REPEAT_S
+    from glider.live.agent import REPEAT_LIMIT, REPEAT_S
 
     async def run():
         s, _ = local_session()
@@ -1660,7 +1660,7 @@ BROWSER_CONTROLS = [
     "target", ["plus button in the tab bar", "New tab button", "+", "the new tab icon", "plus button"]
 )
 def test_a_browser_new_tab_click_becomes_its_key(target):
-    from freefall.live.agent import MOD_KEY
+    from glider.live.agent import MOD_KEY
 
     async def run():
         s, _ = local_session()
@@ -1686,7 +1686,7 @@ def test_a_browser_new_tab_click_becomes_its_key(target):
 
 
 def test_an_exact_name_beats_a_smaller_control_with_more_words():
-    from freefall.live.resolve import match_ax
+    from glider.live.resolve import match_ax
 
     cands = [
         dict(role="button", title="New tab", x=300, y=10, w=32, h=32),

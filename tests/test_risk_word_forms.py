@@ -14,13 +14,13 @@ import re
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide import base as q
-from freefall.decide.fake import FakeDecider
-from freefall.decide import local
-from freefall.decide.local import LocalDecider, risky
-from freefall.elements import parse_table
-from freefall.safety.gate import SafetyGate
+from glider.commands import parse_line
+from glider.decide import base as q
+from glider.decide.fake import FakeDecider
+from glider.decide import local
+from glider.decide.local import LocalDecider, risky
+from glider.elements import parse_table
+from glider.safety.gate import SafetyGate
 
 from test_elements import payload
 from brain_host import as_brain_host
@@ -147,7 +147,7 @@ def test_word_forms_trigger_the_name_floor(name):
 
 
 # Longer words that only start like a risk word, and labels that name a
-# folder or a state rather than an action. A false match here makes Freefall
+# folder or a state rather than an action. A false match here makes Glider
 # ask for ordinary clicks.
 @pytest.mark.parametrize(
     "text",

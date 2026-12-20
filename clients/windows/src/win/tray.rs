@@ -5,7 +5,7 @@
 //! message. The decisions are in [`crate::tray`], tested on any OS.
 //!
 //! The Ask window is excluded from capture (WDA_EXCLUDEFROMCAPTURE), so the
-//! brain never sees Freefall's own window in a frame.
+//! brain never sees Glider's own window in a frame.
 
 use std::cell::{Cell, RefCell};
 use std::os::windows::process::CommandExt;
@@ -14,13 +14,13 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::consent::{self, Gate};
-use freefall_client_core::owner::{self, Place};
-use freefall_client_core::protocol::ConfirmRequest;
-use freefall_client_core::protocol::DEFAULT_BRAIN_URL;
-use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, MicRead};
-use freefall_client_core::session::{Confirmer, PointerEvent, PointerSink};
+use glider_client_core::consent::{self, Gate};
+use glider_client_core::owner::{self, Place};
+use glider_client_core::protocol::ConfirmRequest;
+use glider_client_core::protocol::DEFAULT_BRAIN_URL;
+use glider_client_core::protocol::Mode;
+use glider_client_core::runner::{self, MicRead};
+use glider_client_core::session::{Confirmer, PointerEvent, PointerSink};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -154,7 +154,7 @@ struct Ui {
 
 thread_local! {
     /// The app the user was in last (its executable's name), for Background
-    /// with no app named: Freefall works there. Never Freefall's own window
+    /// with no app named: Glider works there. Never Glider's own window
     /// or the taskbar, desktop or Start.
     static LAST_APP: RefCell<Option<String>> = const { RefCell::new(None) };
     static UI: Cell<Option<Ui>> = const { Cell::new(None) };
@@ -176,6 +176,10 @@ thread_local! {
     static USER_STOPPED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Shown when the tray from before the rename to Glider is still running.
+pub const OLD_TRAY_RUNNING: &str = "Freefall, the old name of Glider, is still running. \
+    Quit it (right-click its icon near the clock, then Quit Freefall) and start Glider again.";
+
 /// The tray app's entry point; returns the process exit code.
 pub fn run() -> i32 {
     match run_inner() {
@@ -194,9 +198,14 @@ fn run_inner() -> Result<(), String> {
     // One tray per user session: a second launch opens the first one's window.
     // SAFETY: looks up a top-level window by its class and posts it a message.
     unsafe {
-        if let Ok(running) = FindWindowW(w!("FreefallTray"), None) {
+        if let Ok(running) = FindWindowW(w!("GliderTray"), None) {
             let _ = PostMessageW(Some(running), WM_SHOW_ASK, WPARAM(0), LPARAM(0));
             return Ok(());
+        }
+        // The tray from before the rename (window class "FreefallTray") would
+        // hold the same talk shortcut and drive the same apps.
+        if FindWindowW(w!("FreefallTray"), None).is_ok() {
+            return Err(OLD_TRAY_RUNNING.into());
         }
     }
     // SAFETY: plain Win32 window setup on this (the UI) thread; every string
@@ -209,7 +218,7 @@ fn run_inner() -> Result<(), String> {
             hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
-            lpszClassName: w!("FreefallTray"),
+            lpszClassName: w!("GliderTray"),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -217,7 +226,7 @@ fn run_inner() -> Result<(), String> {
         }
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            w!("FreefallTray"),
+            w!("GliderTray"),
             w!("Glider"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
@@ -230,7 +239,7 @@ fn run_inner() -> Result<(), String> {
             None,
         )
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
-        // Freefall's own window never goes to the brain in a frame.
+        // Glider's own window never goes to the brain in a frame.
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
         build_controls(window, instance.into())?;
         if let Err(e) = super::pointer::create(instance.into()) {
@@ -469,7 +478,7 @@ fn size_window(window: HWND, advanced: bool) {
     }
 }
 
-/// Note the app in front, unless it is Freefall's own or the shell's.
+/// Note the app in front, unless it is Glider's own or the shell's.
 fn note_foreground(h: HWND) {
     if h.0.is_null() || super::input::ours(h) {
         return;
@@ -517,7 +526,7 @@ fn watch_foreground() {
 }
 
 /// The app box's text, or in Background with the box empty, the app the
-/// user was in (logged, so they see where Freefall works). Err: Background
+/// user was in (logged, so they see where Glider works). Err: Background
 /// with no app known yet.
 fn app_for(ui: &Ui, mode: Mode) -> Result<String, String> {
     let typed = text_of(ui.private);
@@ -826,9 +835,9 @@ fn drive_picked(ui: &Ui) {
     }
 }
 
-/// The consent before the first frame (as `freefall-windows` asks in its
+/// The consent before the first frame (as `glider-windows` asks in its
 /// terminal): a Yes / No box naming who receives the screen. A yes is kept
-/// per set of recipients in `~/.freefall/client-consent.json`, so it is asked
+/// per set of recipients in `~/.glider/client-consent.json`, so it is asked
 /// again only when they change. Runs on the worker thread, before anything
 /// is captured.
 fn consent_gate() -> Gate {
@@ -1007,12 +1016,12 @@ fn allow_clicked() {
     }
 }
 
-/// The brain for the next task, as `freefall-windows` gets it
+/// The brain for the next task, as `glider-windows` gets it
 /// (`brain::ensure`), but kept for the tray's whole run: the one this tray
 /// started while it still runs; else, when nothing listens at the brain
 /// address, a new one with a fresh owner token, so the brain proves itself
 /// and grants the tray what only its owner gets (Drive) with no config file.
-/// A Freefall brain someone else runs is used as it is, unverified.
+/// A Glider brain someone else runs is used as it is, unverified.
 /// Returns where to connect, the token to prove (None: unverified), and
 /// whether this call started the brain.
 fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option<String>, bool), String> {
@@ -1032,7 +1041,7 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option
         say(tray::NO_BRAIN_PYTHON);
         return Ok(unverified());
     };
-    let asked = freefall_client_core::transport::loopback_addr(DEFAULT_BRAIN_URL)?;
+    let asked = glider_client_core::transport::loopback_addr(DEFAULT_BRAIN_URL)?;
     match owner::place(asked, &|a| owner::listener(a, Duration::from_secs(1)))? {
         Place::Use(_) => {
             say(tray::UNVERIFIED_BRAIN);
@@ -1614,7 +1623,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_CLOSE => {
-                // Closing the window keeps Freefall in the tray.
+                // Closing the window keeps Glider in the tray.
                 let _ = ShowWindow(window, SW_HIDE);
                 LRESULT(0)
             }

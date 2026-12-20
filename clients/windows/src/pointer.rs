@@ -1,7 +1,7 @@
-//! Freefall's own on-screen pointer, the Windows port of the macOS
-//! companion ("the Drop", app/Sources/FreefallClient/UI): an orange drop
-//! whose tip is where Freefall acts, with a small label for the brain's
-//! state and a bubble for what Freefall says (or, in Live, what it heard).
+//! Glider's own on-screen pointer, the Windows port of the macOS
+//! companion ("the Drop", app/Sources/GliderClient/UI): an orange drop
+//! whose tip is where Glider acts, with a small label for the brain's
+//! state and a bubble for what Glider says (or, in Live, what it heard).
 //! It flies to each action's spot on an arc that bows up the screen, leaning
 //! into the flight with a fading trail. It is independent of the user's own
 //! mouse: it appears beside it when a task starts, then stays where it last
@@ -103,7 +103,7 @@ impl Look {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BubbleKind {
-    /// What Freefall says (a `say` line, Live's spoken answer).
+    /// What Glider says (a `say` line, Live's spoken answer).
     Said,
     /// What Live heard the user say.
     Heard,
@@ -999,11 +999,11 @@ mod look_at {
     use super::*;
 
     /// Writes the pictures as raw BGRA with their sizes, to look at by eye:
-    /// `cargo test -p freefall-windows --lib look_at -- --ignored`.
+    /// `cargo test -p glider-windows --lib look_at -- --ignored`.
     #[test]
     #[ignore]
     fn write_pictures() {
-        let dir = std::env::var("FREEFALL_POINTER_DUMP").unwrap_or_else(|_| "pointer-pictures".into());
+        let dir = std::env::var("GLIDER_POINTER_DUMP").unwrap_or_else(|_| "pointer-pictures".into());
         std::fs::create_dir_all(&dir).unwrap();
         let rest = Pose::rest();
         let f = Flight::plan((100.0, 600.0), (900.0, 300.0), 0.0, 1.5);
@@ -1048,7 +1048,7 @@ mod look_at {
             let p = picture(&scene, 1.5);
             std::fs::write(format!("{dir}/{name}-{}x{}.bgra", p.width, p.height), &p.bgra).unwrap();
         }
-        use freefall_client_core::session::{Shape, ShapeKind};
+        use glider_client_core::session::{Shape, ShapeKind};
         let shapes = [
             (
                 "ink-box",

@@ -1,4 +1,4 @@
-//! Freefall's on-screen pointer window (`crate::pointer` draws and moves
+//! Glider's on-screen pointer window (`crate::pointer` draws and moves
 //! it). A small layered window, topmost, that never activates and lets every
 //! click through (WS_EX_TRANSPARENT: WindowFromPoint, which the input
 //! backends use to find what a click lands on, skips it). Screen capture
@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use freefall_client_core::session::PointerEvent;
+use glider_client_core::session::PointerEvent;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateCompatibleDC, CreateDIBSection, CreateFontW,
@@ -38,7 +38,7 @@ struct Pointer {
     motion: Motion,
     look: Look,
     bubble: Option<Bubble>,
-    /// The tray's "Show Freefall's pointer" box.
+    /// The tray's "Show Glider's pointer" box.
     enabled: bool,
     shown: bool,
     start: Instant,
@@ -82,7 +82,7 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            lpszClassName: w!("FreefallPointer"),
+            lpszClassName: w!("GliderPointer"),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -90,7 +90,7 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
         }
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("FreefallPointer"),
+            w!("GliderPointer"),
             w!("Glider pointer"),
             WS_POPUP,
             0,
@@ -130,7 +130,7 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
 }
 
 /// A task or Live started: the pointer appears beside the user's cursor,
-/// and from then on moves only where Freefall acts.
+/// and from then on moves only where Glider acts.
 pub fn show() {
     with(|p| {
         if p.shown || !p.enabled {
@@ -175,7 +175,7 @@ pub fn hide() {
     });
 }
 
-/// The tray's "Show Freefall's pointer" box: off hides it at once, on shows
+/// The tray's "Show Glider's pointer" box: off hides it at once, on shows
 /// it from the next task (or now, while one runs: `running`).
 pub fn set_enabled(on: bool, running: bool) {
     with(|p| p.enabled = on);

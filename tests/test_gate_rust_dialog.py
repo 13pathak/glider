@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from freefall.commands import Command, element_dialog, parse_line
-from freefall.elements import parse_table
-from freefall.safety.gate import SafetyGate
-from freefall.tasks.routines import Step
+from glider.commands import Command, element_dialog, parse_line
+from glider.elements import parse_table
+from glider.safety.gate import SafetyGate
+from glider.tasks.routines import Step
 
 from test_gate_bypasses import run
 

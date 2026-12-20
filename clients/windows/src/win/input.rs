@@ -8,10 +8,10 @@
 
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::plan::{Held, PlannedEvent};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use glider_client_core::backend::Input;
+use glider_client_core::plan::{Held, PlannedEvent};
+use glider_client_core::privacy::TargetBinding;
+use glider_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -46,7 +46,7 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 
 /// The window is the bound instance's (same pid, same start time).
 /// A window of this process (the tray's Ask window): Drive never clicks or
-/// types into Freefall itself. The planner cannot see it (it is excluded
+/// types into Glider itself. The planner cannot see it (it is excluded
 /// from capture), so a click planned "under" it would land on its buttons.
 pub(super) fn ours(h: HWND) -> bool {
     // SAFETY: a plain read.
@@ -405,12 +405,12 @@ impl Input for WinInput {
         "win32"
     }
 
-    fn pointer(&self) -> Option<freefall_client_core::protocol::Point> {
+    fn pointer(&self) -> Option<glider_client_core::protocol::Point> {
         let mut p = POINT::default();
         // SAFETY: writes the cursor position into `p`.
         unsafe { GetCursorPos(&mut p) }.ok()?;
         // Per-monitor DPI aware: physical pixels, which are this client's points.
-        Some(freefall_client_core::protocol::Point {
+        Some(glider_client_core::protocol::Point {
             x: p.x as f64,
             y: p.y as f64,
         })
@@ -478,7 +478,7 @@ impl WinInput {
 #[cfg(test)]
 mod browser_probe {
     use super::*;
-    use freefall_client_core::lines::Button;
+    use glider_client_core::lines::Button;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowTextW};
 
     fn title(h: HWND) -> String {
@@ -488,17 +488,17 @@ mod browser_probe {
         String::from_utf16_lossy(&buf[..n as usize])
     }
 
-    /// A browser window whose title starts with FreefallBG (the test page in
+    /// A browser window whose title starts with GliderBG (the test page in
     /// C:\ft\tmp\bgtest): a click and typing posted the Background way,
     /// then the page's title says what arrived. Run by hand:
-    /// `cargo test -p freefall-windows --lib browser_probe -- --ignored --nocapture`.
+    /// `cargo test -p glider-windows --lib browser_probe -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn background_input_reaches_a_chromium_page() {
         let found = probe::windows()
             .into_iter()
             .map(|(h, _)| probe::hwnd(h))
-            .find(|h| title(*h).starts_with("FreefallBG"))
+            .find(|h| title(*h).starts_with("GliderBG"))
             .expect("open the test page first");
         let pid = probe::pid_of(found);
         let target = TargetBinding {

@@ -3,8 +3,8 @@
 
 import asyncio
 
-from freefall.decide.base import Answer
-from freefall.live.resolve import Resolver, click_point, match_ax
+from glider.decide.base import Answer
+from glider.live.resolve import Resolver, click_point, match_ax
 
 # The kind of table Brave on x.com gives on Windows: browser tabs and
 # toolbar first, then the page.
@@ -137,7 +137,7 @@ def test_search_terms_only_go_to_clients_that_advertise_support():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from freefall.server.session import Session
+    from glider.server.session import Session
 
     request = AsyncMock(return_value={"elements": TABLE})
     s = SimpleNamespace(request=request, capabilities={"ax.query"}, frame_guard=None)
@@ -154,7 +154,7 @@ def test_identical_misses_skip_scoring_but_changed_controls_are_checked(monkeypa
     from unittest.mock import AsyncMock, Mock
 
     score = Mock(wraps=match_ax)
-    monkeypatch.setattr("freefall.live.resolve.match_ax", score)
+    monkeypatch.setattr("glider.live.resolve.match_ax", score)
     query = AsyncMock(side_effect=[TOOLBAR, [dict(c) for c in TOOLBAR], TABLE])
     r = Resolver(query, None, lambda: None)
     r._wait_for_retry = AsyncMock()
@@ -189,6 +189,6 @@ def test_asking_for_the_browser_itself_still_finds_its_controls():
 
 
 def test_the_live_prompt_keeps_tabs_open():
-    from freefall.live.agent import LIVE_PROMPT
+    from glider.live.agent import LIVE_PROMPT
 
     assert "never press ctrl+w" in LIVE_PROMPT

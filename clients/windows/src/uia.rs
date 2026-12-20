@@ -3,10 +3,10 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
-use freefall_client_core::protocol::brain::AxFocus;
+use glider_client_core::backend::AxAction;
+use glider_client_core::privacy::{AxNode, TargetBinding};
+use glider_client_core::protocol::AxElement;
+use glider_client_core::protocol::brain::AxFocus;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -351,7 +351,7 @@ mod tests {
     }
 
     use super::*;
-    use freefall_client_core::privacy::element_table;
+    use glider_client_core::privacy::element_table;
 
     #[test]
     fn a_document_is_not_a_text_field() {

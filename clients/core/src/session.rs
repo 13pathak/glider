@@ -23,7 +23,7 @@ use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.2".
+    /// `client` in session.create, e.g. "glider-windows/0.2".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,
@@ -61,16 +61,16 @@ impl ClientConfig {
 pub const BRAIN_NOT_TOLD: &str = "stopped, but the brain was not told: ";
 
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
-     this launch started, so nothing was sent. Another program may hold the port; close Freefall and start it again";
+     this launch started, so nothing was sent. Another program may hold the port; close Glider and start it again";
 
 /// The brain's close reason when it serves only the app that started it
 /// (in the brain's server/__init__.py).
 const OWNER_ONLY_REASON: &str = "serves only the app that started it";
 
-/// Said instead of a bare close when another Freefall's brain holds the port.
-pub const ANOTHER_FREEFALL: &str = "another Glider is running, and its brain serves only the Glider that started it, \
-     so this run sent nothing. Close that Freefall first (on Windows, the \"Glider brain\" window on the taskbar), \
-     then start Freefall again";
+/// Said instead of a bare close when another Glider's brain holds the port.
+pub const ANOTHER_GLIDER: &str = "another Glider is running, and its brain serves only the Glider that started it, \
+     so this run sent nothing. Close that Glider first (on Windows, the \"Glider brain\" window on the taskbar), \
+     then start Glider again";
 
 fn closed(reason: Option<String>) -> String {
     match reason {
@@ -79,11 +79,11 @@ fn closed(reason: Option<String>) -> String {
     }
 }
 
-/// A session refused because another Freefall started the brain gets the
+/// A session refused because another Glider started the brain gets the
 /// plain words; any other error stays as it is.
-fn another_freefall(error: String) -> String {
+fn another_glider(error: String) -> String {
     if error.contains(OWNER_ONLY_REASON) {
-        ANOTHER_FREEFALL.into()
+        ANOTHER_GLIDER.into()
     } else {
         error
     }
@@ -121,7 +121,7 @@ pub enum PointerEvent {
     Shape(Shape),
     /// `clear`: every shape goes.
     ClearShapes,
-    /// What Freefall says: a `say` line, or Live's finished spoken answer.
+    /// What Glider says: a `say` line, or Live's finished spoken answer.
     Said(String),
     /// What Live heard the user say (a finished transcript).
     Heard(String),
@@ -131,7 +131,7 @@ pub enum PointerEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     pub kind: ShapeKind,
-    /// RGB; None: Freefall's orange.
+    /// RGB; None: Glider's orange.
     pub colour: Option<u32>,
     /// How long it stays (seconds); None: the usual 6 s.
     pub life: Option<f64>,
@@ -437,7 +437,7 @@ impl<T: Transport> Client<T> {
         let deadline = Instant::now() + timeout;
         let Some(expected) = expected else {
             while Instant::now() < deadline {
-                let event = self.pump(deadline - Instant::now()).map_err(another_freefall)?;
+                let event = self.pump(deadline - Instant::now()).map_err(another_glider)?;
                 if let Some(BrainEvent::SessionCreated(c)) = event {
                     return Ok(c);
                 }
@@ -455,7 +455,7 @@ impl<T: Transport> Client<T> {
                 Ok(Some(Incoming::Text(t))) => t,
                 Ok(Some(Incoming::Closed)) => {
                     let why = closed(self.t.close_reason());
-                    return Err(another_freefall(format!("{NOT_OURS} ({why})")));
+                    return Err(another_glider(format!("{NOT_OURS} ({why})")));
                 }
                 Err(e) => return Err(format!("{NOT_OURS} ({e})")),
             };
@@ -722,7 +722,7 @@ impl<T: Transport> Client<T> {
             BrainEvent::AxQuery(q) => {
                 // The bound target's elements. A full-screen session has no
                 // bound app: the app in front is read, as the macOS client
-                // does (it is on the shared screen already), never Freefall's
+                // does (it is on the shared screen already), never Glider's
                 // own windows. Nothing else is read.
                 let front = || self.b.input.frontmost().filter(|t| t.pid != std::process::id());
                 let (target, bound) = match self.binding() {

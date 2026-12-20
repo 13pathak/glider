@@ -8,10 +8,10 @@ import asyncio
 
 import pytest
 
-from freefall.brain import BrainConfig
-from freefall.brain.loop import Brain
-from freefall.brain.prompt import build_context, system_prompt
-from freefall.commands import (
+from glider.brain import BrainConfig
+from glider.brain.loop import Brain
+from glider.brain.prompt import build_context, system_prompt
+from glider.commands import (
     GUIDE_VERBS,
     MUTATING,
     NORM1000,
@@ -21,15 +21,15 @@ from freefall.commands import (
     parse_all,
     parse_line,
 )
-from freefall.clock import SessionClock
-from freefall.act.executor import ExecResult
-from freefall.act.events import HeldState
-from freefall.capture.ring import FrameRing
-from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate
-from freefall.safety.killswitch import KillSwitch
-from freefall.server.dispatch import WireSink
-from freefall.types import Frame
+from glider.clock import SessionClock
+from glider.act.executor import ExecResult
+from glider.act.events import HeldState
+from glider.capture.ring import FrameRing
+from glider.providers.fake import FakeProvider
+from glider.safety.gate import SafetyGate
+from glider.safety.killswitch import KillSwitch
+from glider.server.dispatch import WireSink
+from glider.types import Frame
 
 from test_elements import FIELD, RESULT, SEARCH, SEND, W, H, client, payload, table
 from test_server import frame, send, until
@@ -284,7 +284,7 @@ def test_where_do_i_search_points_at_the_search_field(monkeypatch):
             'say "Then press the Search button."\npoint #2\n',
         ]
     )
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("glider.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client(mode="guide", decider="fake") as (ws, s):
@@ -381,8 +381,8 @@ def test_guide_needs_the_client_to_offer_it():
 
 
 def test_scripted_planner_may_guide():
-    from freefall.server.session import Session
-    from freefall.config import Config
+    from glider.server.session import Session
+    from glider.config import Config
 
     s = Session(Config(provider="fake", decider="local"), ws=None)
     assert s.scripted_ok("guide") and s.scripted_ok("dry-run") and not s.scripted_ok("drive")

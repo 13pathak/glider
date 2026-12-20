@@ -6,7 +6,7 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
-use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+use glider_client_core::privacy::{TargetBinding, WindowInfo};
 
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
@@ -291,7 +291,7 @@ const MAX_TITLE: usize = 60;
 /// [`find_target`] over the raw window list. When no window matches, the
 /// error lists the visible top-level windows that were considered (title,
 /// process file name, and why each does not count), so a user can report
-/// what Freefall saw (public #1240, #863). `title` reads a window's title
+/// what Glider saw (public #1240, #863). `title` reads a window's title
 /// (GetWindowTextW); it is only called on that failure path.
 pub fn find_target_in(
     raws: &[RawWindow],
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
-        assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
+        assert!(exe_matches(r"C:\x\glider-fixture.exe", "glider-fixture.exe"));
         assert!(!exe_matches(r"C:\x\notepad++.exe", "notepad"));
         assert!(!exe_matches(r"C:\x\a.exe", ""));
         let a = TargetBinding { pid: 1, start_time: 5 };

@@ -1,13 +1,13 @@
-# Freefall for Windows
+# Glider for Windows
 
 The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
+backends. One binary, `glider-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
 ```
-freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+glider-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
-freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
+glider-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
 Dry-run is the default. Full screen is the default capture scope; `--private
@@ -31,11 +31,11 @@ Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
 (a connection check); 1 when the brain stopped the task, `--seconds` ran out
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
-`--text`. The Linux client (`freefall-linux`) shares this runner.
+`--text`. The Linux client (`glider-linux`) shares this runner.
 
 ## Tray app (preview)
 
-`freefall-tray` puts Freefall in the notification area.
+`glider-tray` puts Glider in the notification area.
 
 **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, say what you want, and
 let go. While the keys are down the default microphone records (WASAPI
@@ -53,46 +53,46 @@ icon, opens the Ask window: type a request, pick Dry-run, Background or
 Guide, optionally name one app for Private mode (its executable name, e.g.
 `notepad`), and press Enter. Spoken requests use the same mode and app.
 
-Each request runs one session with the same backends as `freefall-windows`,
+Each request runs one session with the same backends as `glider-windows`,
 and its lines go to the window's log. Esc twice or the Stop button stops a
-task. Closing the window keeps Freefall in the tray; right-click the icon to
+task. Closing the window keeps Glider in the tray; right-click the icon to
 quit. A second launch opens the first one's window.
 
 The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
 it never appears in a frame sent to the brain. The MSI does not ship
-`freefall-tray` yet.
+`glider-tray` yet.
 
 **Its own brain.** When nothing listens at the brain address, the tray
-starts a brain itself, the way `freefall-windows` does (`src/brain.rs`): with
+starts a brain itself, the way `glider-windows` does (`src/brain.rs`): with
 the MSI's bundled Python (`brain\python\python.exe` one folder above `bin\`),
-or, for a source build, the Python named in `FREEFALL_PYTHON` (a venv with
+or, for a source build, the Python named in `GLIDER_PYTHON` (a venv with
 the brain installed). It gets a fresh owner token, runs without a window, and
 lives until you quit the tray, so the speech model loads once; if it dies,
 the next request starts a new one, and the log shows its output. Its planner,
 safety check and speech model come from your brain config
-(`~/.config/freefall/config.toml` or `FREEFALL_*` variables), since it
+(`~/.config/glider/config.toml` or `GLIDER_*` variables), since it
 starts with `--only-named-hosted`. Such a brain serves only this tray. A
-brain someone else runs at the address (`freefall serve`) is used as it is,
+brain someone else runs at the address (`glider serve`) is used as it is,
 unverified.
 
 **Consent.** Before the first screen frame of a run, the tray asks in a
 Yes / No box who receives your screen (the brain, and any model service it
-names), as `freefall-windows` asks in its terminal. A yes is kept in
-`~/.freefall/client-consent.json` and asked again only when the recipients
+names), as `glider-windows` asks in its terminal. A yes is kept in
+`~/.glider/client-consent.json` and asked again only when the recipients
 change. With the brain it started, the log says "brain verified"; with
 another one, "brain not verified".
 
 **Drive (preview).** The fourth mode moves your real mouse and types with
-your keyboard. The first time you pick it in a run, Freefall asks "Let
-Freefall drive?"; No puts the mode back to Dry-run, and the answer is never
+your keyboard. The first time you pick it in a run, Glider asks "Let
+Glider drive?"; No puts the mode back to Dry-run, and the answer is never
 saved. While a Drive task runs, the Ask window hides (open it from the tray
 icon); moving the mouse or typing yourself takes over, and Esc twice stops
-everything and lets go of any key Freefall holds. Drive never clicks or types
-into Freefall's own window, and with a Private app it stays inside that app.
+everything and lets go of any key Glider holds. Drive never clicks or types
+into Glider's own window, and with a Private app it stays inside that app.
 The brain must allow it too. The brain the tray started does, because the
 tray proves it is its owner; no config file is needed. A brain someone else
 runs grants Drive only with `drive_allowed = true` in its config, which lets
-any local client that asks get Drive, so use that only while you want Drive. `freefall-windows` (the command line) still refuses Drive.
+any local client that asks get Drive, so use that only while you want Drive. `glider-windows` (the command line) still refuses Drive.
 
 **Confirmations.** When the safety gate asks before a step (sending,
 deleting, paying, a password, or typing a space when it cannot tell what has
@@ -100,14 +100,14 @@ focus), the Ask window shows it over other apps, without taking focus:
 "Allow this step? ..." with Allow and No and a countdown. No answer in 10 s
 is a no, as on macOS. Allow ignores clicks in its first 0.7 s and has no
 keyboard shortcut, so a stray click or typed-ahead key never approves a step;
-Stop answers no, and so does Esc (Esc twice also stops the task). `freefall-windows` (no UI) still denies every confirmation.
+Stop answers no, and so does Esc (Esc twice also stops the task). `glider-windows` (no UI) still denies every confirmation.
 The brain asks only for steps that act: Dry-run never asks. Drive mode is not offered until the consent
 flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
 side in `src/win/tray.rs` and `src/win/mic.rs`; the voice session is
 `runner::run_voice_with_output` in the core, tested against the real brain.
 
 ```powershell
-cargo run --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-tray
+cargo run --manifest-path clients/Cargo.toml -p glider-windows --bin glider-tray
 ```
 
 If every build script fails on Windows with `LNK1104: cannot open file
@@ -139,13 +139,13 @@ the agent) applies while commands run or the agent holds a key or button,
 and not in background or guide mode, as in the macOS app: the rest of the
 batch never runs and held keys are let go.
 
-Esc twice may not reach Freefall while a window running as administrator
+Esc twice may not reach Glider while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
-terminal running `freefall-windows`. The client says so before the first frame.
+terminal running `glider-windows`. The client says so before the first frame.
 
 Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
+`glider-windows` refuses `--mode drive` today (TODO in
 `clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
 any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
 a real desktop yet.
@@ -171,7 +171,7 @@ make test-clients      # plus the real brain: tests/brain_platform.rs checks ctr
 ```
 
 `tests/e2e_windows.rs` runs on a real Windows desktop only (the
-`windows-latest` CI job sets `FREEFALL_WINDOWS_E2E=1`): it starts the brain
+`windows-latest` CI job sets `GLIDER_WINDOWS_E2E=1`): it starts the brain
 with a scripted fake model and the fixture app (`src/bin/fixture.rs`: a Name
 field, a Password field holding a known secret, a button), binds to the
 fixture in Private mode, types into the field and presses the button through
@@ -192,20 +192,20 @@ particular apps, Windows versions and display configurations.
 
 ## Packaging
 
-`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
+`packaging/build-msi.ps1` builds `Glider-<version>-x64.msi` (WiX 5, pinned):
 the release client in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
-`bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
-folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
-and `freefall-windows` both work by name in a new terminal (public #1105).
+script), the brain and its dependencies next to it, `glider-brain.cmd`
+to start it on loopback, and `glider.cmd`, the Start menu entry. Only
+`bin\` goes on PATH, so `bin\glider-brain.cmd` runs the brain launcher one
+folder up: `glider-brain.cmd` (arguments pass through, e.g. `--port 8799`)
+and `glider-windows` both work by name in a new terminal (public #1105).
 
-- **Started by hand.** `freefall-windows` run from a terminal, without
+- **Started by hand.** `glider-windows` run from a terminal, without
   `--fake`, starts the bundled brain itself when nothing listens at `--brain`
   (public #1213: it used to stop at "connection refused"). It finds the brain
   one folder above its own `bin\` (`brain\python\python.exe`), runs it the
-  way `freefall-brain.cmd` does on the `--brain` port, waits up to a minute
+  way `glider-brain.cmd` does on the `--brain` port, waits up to a minute
   for it to listen, prints its notes (a missing model key, for one), and
   stops it when the run ends; the brain also exits when the client's pipe to
   it closes. If the brain exits before it listens, never listens, or dies
@@ -215,63 +215,63 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   the brain".
 
 - **The brain proves it is ours.** A brain the client or the Start menu entry
-  starts gets a fresh 32-byte owner token in `FREEFALL_OWNER_TOKEN` (the
+  starts gets a fresh 32-byte owner token in `GLIDER_OWNER_TOKEN` (the
   entry makes it with the bundled Python). Every client run sends a fresh
-  nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce) in
-  `session.create` and needs HMAC-SHA256(token, "freefall owner brain\n" +
+  nonce and HMAC-SHA256(token, "glider owner app\n" + nonce) in
+  `session.create` and needs HMAC-SHA256(token, "glider owner brain\n" +
   nonce) back in `session.created`: the Mac app's handshake. Until then the
   client acts on nothing the brain sends (no command, element table or
   confirmation reply), and without it the run stops with "brain not
   verified" before any frame. The token never crosses the socket. If another
-  program (not a Freefall brain) holds the asked port, the client starts its
+  program (not a Glider brain) holds the asked port, the client starts its
   brain on the next free one, up to 10 ports on. A brain started by hand
-  (`freefall-brain.cmd`, no token) is used as it is, and the run prints
+  (`glider-brain.cmd`, no token) is used as it is, and the run prints
   "brain not verified: this launch did not start the brain".
 
 - **A second launch.** A brain started with a token serves only the
-  Freefall that started it. A second Start menu launch, or
-  `freefall-windows` in a terminal, while that brain runs is refused by
-  it: the client says "another Freefall is running ... Close that Freefall
-  first (on Windows, the "Freefall brain" window on the taskbar)" and exits
-  3, and the Start menu entry prints "Freefall is already running" at once
+  Glider that started it. A second Start menu launch, or
+  `glider-windows` in a terminal, while that brain runs is refused by
+  it: the client says "another Glider is running ... Close that Glider
+  first (on Windows, the "Glider brain" window on the taskbar)" and exits
+  3, and the Start menu entry prints "Glider is already running" at once
   instead of waiting a minute for a second brain that cannot get the port.
-  If the first launch's brain window was closed, `freefall-windows` starts
+  If the first launch's brain window was closed, `glider-windows` starts
   its own brain with a fresh token.
 
 - **Keys and hosted services.** The brain the client or the Start menu entry
   starts keeps the keys set in the shell (that is where the planner's key
   lives on Windows), but runs with `serve --only-named-hosted`: the safety
   check and speech-to-text use a hosted model only when you named one
-  (`decider` / `stt` in the brain's config file, `FREEFALL_DECIDER` /
-  `FREEFALL_STT`, or `--decider` / `--stt` to `freefall-brain.cmd`).
+  (`decider` / `stt` in the brain's config file, `GLIDER_DECIDER` /
+  `GLIDER_STT`, or `--decider` / `--stt` to `glider-brain.cmd`).
   Otherwise the safety check is the offline `local` checker and push to talk
   is off, even with `OPENAI_API_KEY` set, and the brain prints a `note:`
   saying so (public #1250). Every run then prints which hosted services the
   brain sends the screen, text or audio to, from its `session.created`, for
   example `hosted services the brain sends screen, text or audio to:
   Anthropic (planner)`. A self-hosted server is named when its
-  `FREEFALL_<VENDOR>_BASE_URL` in this shell is not loopback; an
+  `GLIDER_<VENDOR>_BASE_URL` in this shell is not loopback; an
   OpenAI-compatible server without one is named as "set in the brain's
-  config". `freefall-brain.cmd` run by hand does not add the flag.
+  config". `glider-brain.cmd` run by hand does not add the flag.
 
 - **What a user sees.** The installer shows the license, its progress and a
-  last page that says where Freefall was installed and that it is in the
+  last page that says where Glider was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
+  entry "Glider" (all users) runs `glider.cmd`. It first says that the
   Windows preview plans each task and shows what it would do, and does not
   click or type yet. It starts the brain in its own minimized window through
-  `freefall-brain.cmd`, unless a brain already answers. It waits up to a
-  minute for the connection check to pass (`freefall-windows --fake` with no
+  `glider-brain.cmd`, unless a brain already answers. It waits up to a
+  minute for the connection check to pass (`glider-windows --fake` with no
   task: fake backends, so the check installs no input hooks and captures no
-  screen), then asks for tasks and runs each one with `freefall-windows` in
+  screen), then asks for tasks and runs each one with `glider-windows` in
   dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
+  the build writes them with CRLF line ends. Apps and features lists Glider
   with links to the project and its issues, and removes it.
 - **Package check.** Before installing anything, the `msi` CI job and the
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads
-  the MSI's own database and fails unless it ships `freefall.cmd`, both
-  `freefall-brain.cmd` copies, the client, the brain's `python.exe` and
-  `LICENSE.txt`, the Start menu entry running `freefall.cmd`, the PATH entry,
+  the MSI's own database and fails unless it ships `glider.cmd`, both
+  `glider-brain.cmd` copies, the client, the brain's `python.exe` and
+  `LICENSE.txt`, the Start menu entry running `glider.cmd`, the PATH entry,
   the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
   Start menu entry and no setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.
@@ -284,7 +284,7 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   MSI silently and checks the Apps and features entry (name, version,
   publisher, uninstall command), the Start menu entry and its target, the
   installed files, that the installed brain imports, and, with the PATH a
-  new terminal gets, that `freefall-brain.cmd` and `freefall-windows` are
+  new terminal gets, that `glider-brain.cmd` and `glider-windows` are
   found by name and the brain starts by name. Then it uninstalls
   and checks that the entry, the Start menu entry and the folder are gone.
 
@@ -326,7 +326,7 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   wheels (cffi, cryptography, msgpack, pillow, pydantic-core, pywin32,
   rpds-py, websockets). The build prints them; Smart App Control judges those
   by reputation.
-- **Isolated brain:** `freefall-brain.cmd` runs `python.exe -I -B`, so user
+- **Isolated brain:** `glider-brain.cmd` runs `python.exe -I -B`, so user
   site-packages, `PYTHONPATH` and `PYTHONUSERBASE` cannot load code into it.
 - **No build-machine paths:** the client is built with `--remap-path-prefix`
   for the checkout and the cargo home, pip installs with `--no-compile`,

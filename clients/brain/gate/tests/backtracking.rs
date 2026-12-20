@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use freefall_gate::deny::{deny_text, normalize_for_deny, windows_asks, windows_deny_text};
+use glider_gate::deny::{deny_text, normalize_for_deny, windows_asks, windows_deny_text};
 use serde_json::Value;
 
 /// Below this a timing is mostly noise, so growth is not judged on it.
@@ -136,10 +136,10 @@ fn no_adversarial_repeat_reaches_the_backtrack_limit() {
         for unit in data["units"].as_array().unwrap() {
             let t = whole(prefix.as_str().unwrap(), unit.as_str().unwrap(), cap);
             assert!(
-                freefall_gate::deny::deny_search(&normalize_for_deny(&t)).is_ok(),
+                glider_gate::deny::deny_search(&normalize_for_deny(&t)).is_ok(),
                 "deny {t:?}"
             );
-            assert!(freefall_gate::deny::windows_search(&t).is_ok(), "windows {t:?}");
+            assert!(glider_gate::deny::windows_search(&t).is_ok(), "windows {t:?}");
         }
     }
 }

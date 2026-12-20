@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall.config import Config
-from freefall.server.session import Session
-from freefall.types import Frame
+from glider.config import Config
+from glider.server.session import Session
+from glider.types import Frame
 
 
 def app_fields(mcp):

@@ -1,24 +1,24 @@
 <#
 .SYNOPSIS
-  Install the built Freefall MSI, check what a user sees, then remove it.
+  Install the built Glider MSI, check what a user sees, then remove it.
 
 .DESCRIPTION
   For a throwaway Windows machine (the msi CI job), run as administrator. It
   installs the MSI silently and checks:
   - Apps and features lists Glider (an uninstall entry named Glider, with
     its version and the uninstall command);
-  - the Start menu entry "Glider" points at freefall.cmd in the install folder,
-    and "Glider Tray" at bin\freefall-tray.exe;
+  - the Start menu entry "Glider" points at glider.cmd in the install folder,
+    and "Glider Tray" at bin\glider-tray.exe;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
-  - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
+  - bin\ is on the machine PATH, and glider-brain.cmd and glider-windows.exe
     found by name there are the installed ones;
   - removing it takes away the entry, the Start menu entry, the folder and the
     PATH entry.
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Freefall-0.3.0-x64.msi
+  pwsh clients/windows/packaging/check-msi.ps1 -Msi clients/windows/packaging/out/Glider-0.3.0-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
@@ -37,11 +37,11 @@ if (-not $Me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 if (-not $Version) {
-  if ((Split-Path -Leaf $Msi) -notmatch '^Freefall-(\d+\.\d+\.\d+)-x64\.msi$') { throw "pass -Version: no version in the file name $Msi" }
+  if ((Split-Path -Leaf $Msi) -notmatch '^Glider-(\d+\.\d+\.\d+)-x64\.msi$') { throw "pass -Version: no version in the file name $Msi" }
   $Version = $Matches[1]
 }
 $Logs = Split-Path -Parent $Msi
-$InstallDir = Join-Path $env:ProgramFiles "Freefall"
+$InstallDir = Join-Path $env:ProgramFiles "Glider"
 $Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Glider.lnk"
 $UninstallKeys = @(
   "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
@@ -72,12 +72,12 @@ if ($Entry.Publisher -ne "Glider") { throw "Apps and features: publisher '$($Ent
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "bin\freefall-tray.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("glider.cmd", "glider-brain.cmd", "bin\glider-brain.cmd", "bin\glider-windows.exe", "bin\glider-tray.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
 # What a user types in a new CMD window finds both commands on PATH (public
-# #1105: freefall-brain.cmd was only in the install folder, not on PATH). A new
+# #1105: glider-brain.cmd was only in the install folder, not on PATH). A new
 # terminal reads PATH from the registry; this process still has the old one.
 # The installer adds bin\ to the machine PATH (System="yes"), and the
 # uninstall takes it away again (public #1131).
@@ -93,7 +93,7 @@ Push-Location -LiteralPath $env:TEMP
 $OldPath = $env:Path
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
 try {
-  foreach ($Name in @("freefall-brain.cmd", "freefall-windows.exe")) {
+  foreach ($Name in @("glider-brain.cmd", "glider-windows.exe")) {
     $Found = @(& where.exe $Name 2>$null)
     if ($LASTEXITCODE -ne 0 -or -not $Found) { throw "$Name is not on PATH after install" }
     $Want = Join-Path $BinDir $Name
@@ -101,31 +101,31 @@ try {
     Write-Host "on PATH: $Name -> $($Found[0])"
   }
   # By name, through the bin\ launcher, to the brain: it answers --help.
-  $Help = & cmd.exe /d /c "freefall-brain.cmd --help" | Out-String
-  if ($LASTEXITCODE -ne 0 -or $Help -notmatch "usage") { throw "freefall-brain.cmd --help by name failed: $Help" }
-  Write-Host "freefall-brain.cmd by name: starts the brain"
+  $Help = & cmd.exe /d /c "glider-brain.cmd --help" | Out-String
+  if ($LASTEXITCODE -ne 0 -or $Help -notmatch "usage") { throw "glider-brain.cmd --help by name failed: $Help" }
+  Write-Host "glider-brain.cmd by name: starts the brain"
 } finally {
   $env:Path = $OldPath
   Pop-Location
 }
 # The launchers keep CRLF line ends (cmd can miss a goto label in LF-only files).
-$Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "freefall.cmd"))
-if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only line ends" }
+$Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "glider.cmd"))
+if ($Launcher -match "[^\r]`n") { throw "glider.cmd was installed with LF-only line ends" }
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "freefall.cmd"
+$Want = Join-Path $InstallDir "glider.cmd"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Glider -> $($Link.TargetPath)"
 $TrayShortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Glider Tray.lnk"
 if (-not (Test-Path -LiteralPath $TrayShortcut)) { throw "no Start menu entry at $TrayShortcut" }
 $TrayLink = (New-Object -ComObject WScript.Shell).CreateShortcut($TrayShortcut)
-$WantTray = Join-Path $InstallDir "bin\freefall-tray.exe"
+$WantTray = Join-Path $InstallDir "bin\glider-tray.exe"
 if ($TrayLink.TargetPath -ne $WantTray) { throw "the tray's Start menu entry points at '$($TrayLink.TargetPath)', expected '$WantTray'" }
 Write-Host "Start menu: Glider Tray -> $($TrayLink.TargetPath)"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
-& $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
+& $Python -I -B -c "import glider.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 
 Write-Host "uninstall"

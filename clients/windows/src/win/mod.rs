@@ -15,12 +15,12 @@ pub mod tray;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::consent::Gate;
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
-use freefall_client_core::session::{Confirmer, PointerSink};
+use glider_client_core::backend::Backends;
+use glider_client_core::consent::Gate;
+use glider_client_core::privacy::TargetBinding;
+use glider_client_core::protocol::Mode;
+use glider_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use glider_client_core::session::{Confirmer, PointerSink};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -66,7 +66,7 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 }
 
 /// One run with the real backends and the low-level hooks: what
-/// `freefall-windows` and each typed tray request do. `stop` set from another
+/// `glider-windows` and each typed tray request do. `stop` set from another
 /// thread is Esc twice from the user (the tray's Stop button).
 pub fn run(
     a: &Args,

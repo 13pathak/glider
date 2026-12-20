@@ -7,9 +7,9 @@ from io import BytesIO
 
 from PIL import Image
 
-from freefall.config import Config
-from freefall.server.session import Session
-from freefall.types import Frame
+from glider.config import Config
+from glider.server.session import Session
+from glider.types import Frame
 
 FIXTURE = [
     dict(role="AXTextField", placeholder="Search", id="search-field", x=907, y=558, w=259, h=20),
@@ -158,7 +158,7 @@ def test_page_scrolls_need_no_target_and_move_half_a_screen():
 
 
 def test_a_lookup_on_a_still_screen_does_not_wait_and_a_changing_one_does():
-    from freefall.live import agent as agent_mod
+    from glider.live import agent as agent_mod
 
     async def run():
         s = _session()
@@ -183,7 +183,7 @@ def test_a_lookup_on_a_still_screen_does_not_wait_and_a_changing_one_does():
 
 
 def test_failed_calls_are_logged_by_kind_never_by_text():
-    from freefall.live.agent import BARGED_IN, HEARD_STOP, fail_kind
+    from glider.live.agent import BARGED_IN, HEARD_STOP, fail_kind
 
     assert fail_kind("could not find 'Post button' on screen") == "not_found"
     assert fail_kind("'click 1 2': use @\"description\" or a find ref, not raw coordinates") == "raw_coordinates"
@@ -196,8 +196,8 @@ def test_failed_calls_are_logged_by_kind_never_by_text():
 
 
 def test_the_live_prompt_says_to_keep_scrolling_and_the_batch_runs():
-    from freefall.commands import parse_line
-    from freefall.live.agent import ACT_LINE_LIMIT, LIVE_PROMPT
+    from glider.commands import parse_line
+    from glider.live.agent import ACT_LINE_LIMIT, LIVE_PROMPT
 
     assert "never stop after one scroll" in LIVE_PROMPT
     batch = ["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"]
@@ -206,7 +206,7 @@ def test_the_live_prompt_says_to_keep_scrolling_and_the_batch_runs():
 
 
 def test_right_click_wording_resolves_to_a_right_click():
-    from freefall.live.agent import click_words
+    from glider.live.agent import click_words
 
     assert click_words('right click @"Chat"') == 'rightclick @"Chat"'
     assert click_words("Right-click @t1") == "rightclick @t1"
@@ -244,7 +244,7 @@ def test_raw_coordinates_get_the_nearest_named_controls():
 
 
 def test_only_key_names_of_presses_are_logged():
-    from freefall.live.agent import pressed_keys
+    from glider.live.agent import pressed_keys
 
     lines = ["press ctrl+t", 'type "secret words"', "press #12", "press Ctrl + Shift + T", "key enter"]
     assert pressed_keys(lines) == ["ctrl+t", "ctrl+shift+t", "enter"]

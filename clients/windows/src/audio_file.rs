@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::runner::MicRead;
+use glider_client_core::runner::MicRead;
 
 use crate::tray::{CHUNK_BYTES, MIC_RATE};
 

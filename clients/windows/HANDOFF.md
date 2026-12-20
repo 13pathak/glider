@@ -4,16 +4,32 @@ Where the Windows tray app stands and what comes next, so a fresh session can
 carry on. Read this first, then `clients/windows/README.md` (user-facing
 behaviour) and `git log` on this branch.
 
+## Renamed to Glider (21 Dec 2026)
+
+Freefall is now **Glider**: the product, the repository
+(`13pathak/glider`; GitHub redirects `13pathak/freefall`) and the code
+(Python package `glider`, command `glider`, `glider-tray.exe`,
+`glider-windows.exe`, crates `glider-*`, `~/.glider`, `~/.config/glider`,
+`GLIDER_*` variables, `Glider-<version>-x64.msi`, `Program Files\Glider`).
+Old names keep working where a user may have them: `FREEFALL_*` variables
+are read as `GLIDER_*`, and `~/.freefall` and `~/.config/freefall` are moved
+to the new folders on first start (`src/glider/legacy.py`,
+`clients/core/src/legacy.rs`). The safety gate still refuses `freefall run
+--yes-live` as well as `glider run --yes-live`. The MSI keeps its upgrade
+code, so installing Glider removes Freefall. The sections below were updated
+to the new names; the history ("What is done" and later) keeps the names of
+its time.
+
 ## Where the work lives
 
-- Fork `13pathak/freefall`. The work is on branch **`windows/tray-app`**.
+- Fork `13pathak/glider`. The work is on branch **`windows/tray-app`**.
   - At the user's request the fork's **`main`** was moved up to that branch.
     Both point at the same commit (`a58b2a5` when these notes were written).
   - Commit on `windows/tray-app`, then push it to both:
     `git push origin windows/tray-app` and
     `git push origin windows/tray-app:main`.
 - Upstream is `walidboulanouar/freefall`. Its **0.3.0** release is merged in.
-- On 18 Dec the user detached `13pathak/freefall` from upstream's fork network
+- On 18 Dec the user detached `13pathak/glider` from upstream's fork network
   (GitHub "Leave fork network"; permanent): it is a standalone repository and
   the user keeps their work there. No pull requests go to upstream. Its public
   code can still be fetched from the `upstream` remote.
@@ -26,7 +42,7 @@ behaviour) and `git log` on this branch.
 - If upstream is added as a remote, disable pushing to it:
   `git remote set-url --push upstream DISABLED`.
 - To start a new session, clone the fork:
-  `git clone -b windows/tray-app https://github.com/13pathak/freefall.git`.
+  `git clone -b windows/tray-app https://github.com/13pathak/glider.git`.
   The checkout path may be long, so run `git config core.longpaths true`.
 
 ## Working with the user
@@ -34,20 +50,20 @@ behaviour) and `git log` on this branch.
 - The user often talks over a voice call. Give **short, numbered steps**:
   one action per step, and say plainly what they should see.
 - Answers that belong to the user stay the user's:
-  - the "Let Freefall drive?" dialog
-  - the "Freefall: share your screen?" box
+  - the "Let Glider drive?" dialog
+  - the "Glider: share your screen?" box
   - the Allow / No prompt in real use
 
   Scripts may drive the tray for a test only when the user asks for that
   test to be run by script.
 - Shut down any brain started with Drive allowed when a test ends.
 
-## How Freefall fits together (short)
+## How Glider fits together (short)
 
-- The **brain** (Python, `freefall serve`) plans with a model, checks safety,
+- The **brain** (Python, `glider serve`) plans with a model, checks safety,
   and talks to clients over a loopback WebSocket,
   `ws://127.0.0.1:8765/v1/session`. The protocol is
-  `protocol/freefall-protocol.v1.json`.
+  `protocol/glider-protocol.v1.json`.
 - **Clients** capture the screen, report state, and carry out input. macOS is
   the main one (Swift, `app/`). Windows and Linux share the Rust core in
   `clients/core`, with the wire types in `clients/protocol`.
@@ -73,7 +89,7 @@ behaviour) and `git log` on this branch.
   pins Rust 1.98.1, but the pinned toolchain has not been run here; stable
   1.100.1 was used.
 - Set `CARGO_TARGET_DIR=C:/ft`: the checkout path is too long for MAX_PATH.
-  Binaries land in `C:\ft\debug\`, for example `freefall-tray.exe`.
+  Binaries land in `C:\ft\debug\`, for example `glider-tray.exe`.
 - The brain's venv is `C:\ft\venv`, with the brain and the `local-stt` extra
   installed. The Parakeet speech model is installed.
   - It is an editable install of whichever checkout last installed it.
@@ -83,19 +99,19 @@ behaviour) and `git log` on this branch.
     Otherwise the brain runs old code (or none, once that checkout is gone).
 - Commands (Git Bash). All passed at `a58b2a5`:
   ```
-  export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=C:/ft FREEFALL_PYTHON=C:/ft/venv/Scripts/python.exe
+  export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=C:/ft GLIDER_PYTHON=C:/ft/venv/Scripts/python.exe
   cd clients
   cargo fmt --all
   cargo clippy --locked --workspace --all-targets -- -D warnings
   cargo test --locked --workspace --no-fail-fast
-  cargo build --locked -p freefall-windows --bins
-  cargo check --locked -p freefall-linux --all-targets --target x86_64-unknown-linux-gnu
+  cargo build --locked -p glider-windows --bins
+  cargo check --locked -p glider-linux --all-targets --target x86_64-unknown-linux-gnu
   ```
   - The last command checks the Linux client's shared-core edits. It needs
     `rustup target add x86_64-unknown-linux-gnu`.
-  - The `unused workspace dependency freefall-gate` warning comes from
+  - The `unused workspace dependency glider-gate` warning comes from
     upstream.
-- A running `freefall-tray.exe` locks its exe: quit it (tray icon > Quit, or
+- A running `glider-tray.exe` locks its exe: quit it (tray icon > Quit, or
   kill it by pid) before rebuilding.
 
 ## Running it for real
@@ -105,26 +121,26 @@ behaviour) and `git log` on this branch.
 - Brain (PowerShell), Gemini planning plus local Parakeet speech:
   ```
   $env:GEMINI_API_KEY = [Environment]::GetEnvironmentVariable("GEMINI_API_KEY", "User")
-  C:\ft\venv\Scripts\freefall.exe serve --provider gemini:gemini-3.1-flash-lite --decider structured:gemini:gemini-3.1-flash-lite --stt parakeet:v3 --runs-dir C:/ft/brain-runs
+  C:\ft\venv\Scripts\glider.exe serve --provider gemini:gemini-3.1-flash-lite --decider structured:gemini:gemini-3.1-flash-lite --stt parakeet:v3 --runs-dir C:/ft/brain-runs
   ```
 - **The tray starts its own brain** (since next step 1) when nothing listens
   on 8765, so the command above is only for a brain run by hand.
   - It finds the venv through the user variable
-    `FREEFALL_PYTHON=C:\ft\venv\Scripts\python.exe`.
+    `GLIDER_PYTHON=C:\ft\venv\Scripts\python.exe`.
   - Its planner, checker and speech model come from
-    `~/.config/freefall/config.toml` (the same choices as the flags above,
+    `~/.config/glider/config.toml` (the same choices as the flags above,
     plus `runs_dir` and `log_sessions = true`).
   - It proves the owner token, so the log says "brain verified" and Drive
     needs no config file. It stops when the tray quits.
 - `C:/ft/brain-drive.toml` (`drive_allowed = true`) is only for Drive with a
   brain run by hand. While a brain runs with it, any local client that asks
   gets Drive, so stop that brain when the test ends.
-- Tray: run `C:\ft\debug\freefall-tray.exe`.
+- Tray: run `C:\ft\debug\glider-tray.exe`.
   - Hold Ctrl+Shift+Space and speak. A tap opens the Ask window.
   - Type a request in the Ask window.
   - Put `notepad` in the Private box: Background and Drive tests use it.
 - The user's screen-sharing consent is saved in
-  `%USERPROFILE%\.freefall\client-consent.json`. The recipients are Google
+  `%USERPROFILE%\.glider\client-consent.json`. The recipients are Google
   (planner, safety check). The box asks again only if they change.
 - Diagnosing a run: the brain writes one JSONL per session in
   `C:\ft\brain-runs`. Its `turn_done` lines hold the planner's exact

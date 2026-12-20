@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-import freefall.server as server
-from freefall.config import Config
+import glider.server as server
+from glider.config import Config
 
 from ws_test_server import socket_dir
 

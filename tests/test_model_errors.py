@@ -8,13 +8,13 @@ import json
 import httpx
 import pytest
 
-from freefall.brain import RunResult
-from freefall.config import Config
-from freefall.providers import _http, get_provider
-from freefall.providers.base import Message, ProviderError
-from freefall.redact import error_text
-from freefall.server.session import failure_message
-from freefall.types import Frame
+from glider.brain import RunResult
+from glider.config import Config
+from glider.providers import _http, get_provider
+from glider.providers.base import Message, ProviderError
+from glider.redact import error_text
+from glider.server.session import failure_message
+from glider.types import Frame
 
 import test_brain
 

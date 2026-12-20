@@ -1,9 +1,9 @@
 """Check the built Windows MSI and its client before anyone installs them. Stdlib only.
 
-    python3 scripts/ci/check_msi.py tables <Freefall-x.y.z-x64.msi>
-    python3 scripts/ci/check_msi.py imports <freefall-windows.exe>
+    python3 scripts/ci/check_msi.py tables <Glider-x.y.z-x64.msi>
+    python3 scripts/ci/check_msi.py imports <glider-windows.exe>
 
-The v0.2.0 MSI installed no launcher (no freefall.cmd, no bin\\freefall-brain.cmd),
+The v0.2.0 MSI installed no launcher (no glider.cmd, no bin\\glider-brain.cmd),
 no Start menu entry, and showed no setup pages: a progress bar that closed
 with no last page, so to a new user the install looked like it had stopped
 (public #1440, #1462). Its client also needed the Visual C++ runtime, which a
@@ -13,7 +13,7 @@ clean Windows does not have.
 what the sources say. It fails unless the package has:
   - the launchers, the client, the brain's python.exe and LICENSE.txt, at
     their paths under the install folder;
-  - the Start menu entry "Glider" running freefall.cmd;
+  - the Start menu entry "Glider" running glider.cmd;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place.
@@ -37,11 +37,11 @@ from pathlib import Path
 UPGRADE_CODE = "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"
 # Paths under the install folder, compared without case.
 REQUIRED_FILES = (
-    "freefall.cmd",
-    "freefall-brain.cmd",
-    "bin\\freefall-brain.cmd",
-    "bin\\freefall-windows.exe",
-    "bin\\freefall-tray.exe",
+    "glider.cmd",
+    "glider-brain.cmd",
+    "bin\\glider-brain.cmd",
+    "bin\\glider-windows.exe",
+    "bin\\glider-tray.exe",
     "brain\\python\\python.exe",
     "LICENSE.txt",
 )
@@ -201,8 +201,8 @@ def problems(tables: dict[str, Table]) -> list[str]:
     if "Shortcut" not in tables:
         out.append("no Shortcut table: no Start menu entry")
     else:
-        launcher = shipped.get("freefall.cmd")
-        targets = {"[installfolder]freefall.cmd"} | ({f"[#{launcher}]".lower()} if launcher else set())
+        launcher = shipped.get("glider.cmd")
+        targets = {"[installfolder]glider.cmd"} | ({f"[#{launcher}]".lower()} if launcher else set())
         entry = [
             s
             for s in tables["Shortcut"]
@@ -211,16 +211,16 @@ def problems(tables: dict[str, Table]) -> list[str]:
             and s.get("Target", "").lower() in targets
         ]
         if not entry:
-            out.append("Shortcut table: no Start menu entry Glider running freefall.cmd")
-        tray = shipped.get("bin\\freefall-tray.exe")
-        tray_targets = {"[installfolder]bin\\freefall-tray.exe"} | ({f"[#{tray}]".lower()} if tray else set())
+            out.append("Shortcut table: no Start menu entry Glider running glider.cmd")
+        tray = shipped.get("bin\\glider-tray.exe")
+        tray_targets = {"[installfolder]bin\\glider-tray.exe"} | ({f"[#{tray}]".lower()} if tray else set())
         if not any(
             s.get("Directory_") == "ProgramMenuFolder"
             and _long(s.get("Name", "")) == "Glider Tray"
             and s.get("Target", "").lower() in tray_targets
             for s in tables["Shortcut"]
         ):
-            out.append("Shortcut table: no Start menu entry Glider Tray running bin\\freefall-tray.exe")
+            out.append("Shortcut table: no Start menu entry Glider Tray running bin\\glider-tray.exe")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")

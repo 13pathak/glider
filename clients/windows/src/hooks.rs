@@ -9,7 +9,7 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
-use freefall_client_core::safety::{UserEvent, UserEventKind};
+use glider_client_core::safety::{UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -61,7 +61,7 @@ pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
 /// scroll by the user, not the agent's own tagged input. Releases and plain
 /// pointer moves do not count.
 pub fn counts_as_user_input(e: &UserEvent) -> bool {
-    e.tag != freefall_client_core::safety::EVENT_TAG
+    e.tag != glider_client_core::safety::EVENT_TAG
         && matches!(
             e.kind,
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll
@@ -70,7 +70,7 @@ pub fn counts_as_user_input(e: &UserEvent) -> bool {
 
 /// Esc pressed by the user, not sent by the agent.
 pub fn is_user_escape(e: &UserEvent) -> bool {
-    e.tag != freefall_client_core::safety::EVENT_TAG && e.kind == UserEventKind::KeyDown { escape: true }
+    e.tag != glider_client_core::safety::EVENT_TAG && e.kind == UserEventKind::KeyDown { escape: true }
 }
 
 /// A deliberate mouse movement by the user: 3 moves within 0.25 s, the
@@ -85,7 +85,7 @@ pub struct MoveBurst {
 impl MoveBurst {
     /// True when this event completes a deliberate movement.
     pub fn observe(&mut self, e: &UserEvent) -> bool {
-        if e.tag == freefall_client_core::safety::EVENT_TAG || e.kind != UserEventKind::MouseMove {
+        if e.tag == glider_client_core::safety::EVENT_TAG || e.kind != UserEventKind::MouseMove {
             return false;
         }
         self.moves.retain(|t| e.t - t <= 0.25);
@@ -134,7 +134,7 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
 mod tests {
     use super::*;
     use crate::keys::EXTRA_INFO;
-    use freefall_client_core::safety::{Decision, InputArbiter};
+    use glider_client_core::safety::{Decision, InputArbiter};
 
     #[test]
     fn user_escape_twice_kills_and_agent_input_is_ignored() {

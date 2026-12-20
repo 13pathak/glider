@@ -1,9 +1,9 @@
 //! The tray app's decisions, OS-neutral and tested on any OS.
 //!
-//! `freefall-tray` sits in the notification area. The talk shortcut
+//! `glider-tray` sits in the notification area. The talk shortcut
 //! (Ctrl+Shift+Space) or a click on the icon opens the Ask window: type a
 //! request, pick a mode, press Enter. Each request runs one session with the
-//! same runner and backends as `freefall-windows`, on a worker thread, and
+//! same runner and backends as `glider-windows`, on a worker thread, and
 //! its lines go to the window's log. The Win32 side is `win::tray`.
 //!
 //! Drive mode moves the real mouse and keyboard. The tray offers it only
@@ -13,9 +13,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use freefall_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
-use freefall_client_core::runner::{self, Args};
-use freefall_client_core::safety::{UserEvent, UserEventKind};
+use glider_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
+use glider_client_core::runner::{self, Args};
+use glider_client_core::safety::{UserEvent, UserEventKind};
 
 /// The talk shortcut, as shown in the window and the tray menu.
 /// Ctrl+Space alone switches the input language on many Windows setups.
@@ -135,7 +135,7 @@ pub const DRIVE_CONSENT_TEXT: &str = "In Drive mode Glider moves your real mouse
     in whatever app it plans to use (in the Private app only, if you name one).\n\n\
     Moving the mouse or typing yourself takes over; Esc twice stops everything. \
     Risky steps still ask you first.\n\n\
-    Allow Drive until Freefall quits?";
+    Allow Drive until Glider quits?";
 
 /// The runner's arguments for one request typed in the Ask window. Goes
 /// through the runner's own parser, so the tray can never ask for something
@@ -298,7 +298,7 @@ pub fn confirm_seconds(countdown_s: f64) -> u64 {
     (countdown_s.floor() as i64).clamp(1, CONFIRM_MAX_S as i64) as u64
 }
 
-/// The prompt line: what Freefall wants to do, and when it gives up.
+/// The prompt line: what Glider wants to do, and when it gives up.
 pub fn confirm_label(summary: &str, seconds_left: u64) -> String {
     let what: String = summary.trim().chars().take(160).collect();
     format!("Allow this step? {what}  (no in {seconds_left} s)")
@@ -327,31 +327,31 @@ pub fn stop_events(t: f64) -> Vec<UserEvent> {
 
 /// The Python the tray starts its brain with: the MSI's bundled brain
 /// (`brain::bundled_python`), else, for a source build, the Python named in
-/// `FREEFALL_PYTHON` (a venv with the brain installed). None: the tray
+/// `GLIDER_PYTHON` (a venv with the brain installed). None: the tray
 /// starts no brain and uses one that already listens, unverified.
 pub fn brain_python(bundled: Option<PathBuf>, from_env: Option<OsString>) -> Option<PathBuf> {
     bundled.or_else(|| from_env.filter(|p| !p.is_empty()).map(PathBuf::from))
 }
 
 /// The variable a source build names its brain's Python in.
-pub const PYTHON_ENV: &str = "FREEFALL_PYTHON";
+pub const PYTHON_ENV: &str = "GLIDER_PYTHON";
 
 /// Logged when the tray uses a brain it did not start.
 pub const UNVERIFIED_BRAIN: &str = "Using the Glider brain already running at this address. \
     The tray did not start it, so it cannot prove it is yours: Drive is refused unless that brain's \
-    config allows it (drive_allowed), and a brain another Freefall started (one left from an earlier \
+    config allows it (drive_allowed), and a brain another Glider started (one left from an earlier \
     tray, say) refuses this tray altogether. Stop that brain and ask again to let the tray start its own.";
 
 /// Logged when there is no brain Python to start.
 pub const NO_BRAIN_PYTHON: &str = "No brain to start here: no bundled brain next to the tray, and \
-    FREEFALL_PYTHON is not set. Using whatever brain listens, unverified.";
+    GLIDER_PYTHON is not set. Using whatever brain listens, unverified.";
 
 /// A run error that says the brain stopped answering while still running:
 /// it took nothing for a while, or (unless `fresh`: the brain was started
 /// for this run and may still be loading) a session's handshake timed out.
 /// Other handshake failures mean the brain answered.
 pub fn brain_is_stuck(error: &str, fresh: bool) -> bool {
-    error.starts_with(freefall_client_core::transport::STOPPED_READING)
+    error.starts_with(glider_client_core::transport::STOPPED_READING)
         || (!fresh && error.starts_with("handshake failed") && error.contains("timed out"))
 }
 
@@ -359,8 +359,8 @@ pub fn brain_is_stuck(error: &str, fresh: bool) -> bool {
 /// reading (the session's log, prefixed "log: ").
 pub fn brain_not_told(line: &str) -> bool {
     line.strip_prefix("log: ")
-        .and_then(|l| l.strip_prefix(freefall_client_core::session::BRAIN_NOT_TOLD))
-        .is_some_and(|e| e.starts_with(freefall_client_core::transport::STOPPED_READING))
+        .and_then(|l| l.strip_prefix(glider_client_core::session::BRAIN_NOT_TOLD))
+        .is_some_and(|e| e.starts_with(glider_client_core::transport::STOPPED_READING))
 }
 
 /// Logged after the tray stopped a brain that stopped answering.
@@ -375,7 +375,7 @@ pub fn outcome_line(result: &Result<(), String>, user_stopped: bool) -> String {
         Ok(()) if user_stopped => "Stopped by you.".into(),
         Ok(()) => "Done.".into(),
         Err(e) if e.starts_with("cannot reach the brain") => format!(
-            "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start one with `freefall serve`, \
+            "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start one with `glider serve`, \
              or set {PYTHON_ENV} to a Python with the brain installed so the tray starts its own, then ask again."
         ),
         Err(e) => format!("Stopped: {e}"),
@@ -422,7 +422,7 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::safety::{Decision, InputArbiter};
+    use glider_client_core::safety::{Decision, InputArbiter};
 
     #[test]
     fn a_request_becomes_the_runners_arguments() {
@@ -488,8 +488,8 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_brain_comes_first_then_freefall_python() {
-        let bundled = PathBuf::from(r"C:\Freefall\brain\python\python.exe");
+    fn the_bundled_brain_comes_first_then_glider_python() {
+        let bundled = PathBuf::from(r"C:\Glider\brain\python\python.exe");
         let venv = OsString::from(r"C:\ft\venv\Scripts\python.exe");
         assert_eq!(brain_python(Some(bundled.clone()), Some(venv.clone())), Some(bundled));
         assert_eq!(brain_python(None, Some(venv.clone())), Some(PathBuf::from(venv)));
@@ -601,7 +601,7 @@ mod tests {
         assert!(is_user_stop("stopped: Esc pressed twice") && is_user_stop("heard: stop"));
         assert!(!is_user_stop("heard: stop the music") && !is_user_stop("Stopped: task stopped"));
         assert!(
-            outcome_line(&Err("cannot reach the brain: connection refused".into()), false).contains("freefall serve")
+            outcome_line(&Err("cannot reach the brain: connection refused".into()), false).contains("glider serve")
         );
         assert_eq!(
             outcome_line(&Err("task stopped".into()), false),
@@ -611,8 +611,8 @@ mod tests {
 
     #[test]
     fn a_brain_that_stopped_answering_is_recognised() {
-        use freefall_client_core::session::BRAIN_NOT_TOLD;
-        use freefall_client_core::transport::STOPPED_READING;
+        use glider_client_core::session::BRAIN_NOT_TOLD;
+        use glider_client_core::transport::STOPPED_READING;
         let stopped_reading =
             format!("{STOPPED_READING} (it took nothing for 10.0 s; it may be hung), so this run ends");
         assert!(brain_is_stuck(&stopped_reading, true) && brain_is_stuck(&stopped_reading, false));

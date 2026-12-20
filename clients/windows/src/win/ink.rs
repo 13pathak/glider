@@ -1,4 +1,4 @@
-//! The shapes Freefall draws on screen (`crate::ink` draws them), each in
+//! The shapes Glider draws on screen (`crate::ink` draws them), each in
 //! its own small layered window: topmost, just under the pointer, never
 //! activated, every click let through, and left out of screen capture (a
 //! shape Windows will not hide from capture is never shown). Driven by the
@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use freefall_client_core::session::Shape;
+use glider_client_core::session::Shape;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
@@ -71,7 +71,7 @@ pub fn init(instance: HINSTANCE) -> Result<(), String> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            lpszClassName: w!("FreefallInk"),
+            lpszClassName: w!("GliderInk"),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -92,7 +92,7 @@ pub fn add(shape: &Shape, now: f64, scale: f64, above: HWND) -> bool {
     let hwnd = unsafe {
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("FreefallInk"),
+            w!("GliderInk"),
             w!("Glider drawing"),
             WS_POPUP,
             0,
@@ -259,7 +259,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use freefall_client_core::session::ShapeKind;
+    use glider_client_core::session::ShapeKind;
     use windows::Win32::Foundation::RECT;
 
     /// On a real desktop: a click on a drawn shape goes through it (the

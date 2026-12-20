@@ -9,10 +9,10 @@ import asyncio
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.config import Config
-from freefall.decide.fake import FakeDecider
-from freefall.server.session import FAST_DECIDER, Session
+from glider.commands import parse_line
+from glider.config import Config
+from glider.decide.fake import FakeDecider
+from glider.server.session import FAST_DECIDER, Session
 
 from brain_host import as_brain_host
 from test_server import client
@@ -118,7 +118,7 @@ def windows_brain(monkeypatch):
 
 
 async def assess(line, focus=NOTEPAD, held=(), quick=True):
-    from freefall.safety.gate import SafetyGate
+    from glider.safety.gate import SafetyGate
 
     d = FakeDecider({"risk": 0})
     g = SafetyGate(d, platform="windows")
@@ -190,7 +190,7 @@ def test_a_decider_a_caller_named_is_not_overridden_by_offline():
 
 # ---------------------------------------------------------------- smooth
 async def smooth_verdict(line, targets=(), under="", smooth=True):
-    from freefall.safety.gate import SafetyGate
+    from glider.safety.gate import SafetyGate
 
     d = FakeDecider({"risk": 0})
     g = SafetyGate(d, platform="windows")
@@ -268,7 +268,7 @@ def test_only_the_app_that_started_the_brain_gets_smooth():
 
 
 def test_the_log_names_the_kind_of_rule_that_asked_never_the_target():
-    from freefall.safety.gate import ask_class
+    from glider.safety.gate import ask_class
 
     assert ask_class('target is button "Post" (confirmed by user)') == "risky_name"
     assert ask_class("the focused element is unknown (not confirmed)") == "focus_unknown"
@@ -280,14 +280,18 @@ def test_the_log_names_the_kind_of_rule_that_asked_never_the_target():
 
 # ---------------------------------------------------------------- never ask
 def test_never_ask_asks_nothing_and_scores_nothing():
-    from freefall.safety.gate import SafetyGate
+    from glider.safety.gate import SafetyGate
 
     async def run(line, targets=()):
         d = FakeDecider({"risk": 1})
         g = SafetyGate(d, platform="windows")
         g.never_ask = True
-        v = await g.check(parse_line(line), None, "Task: x") if not targets else await g.finalize(
-            parse_line(line), await g.assess(parse_line(line), None, "Task: x", targets=list(targets))
+        v = (
+            await g.check(parse_line(line), None, "Task: x")
+            if not targets
+            else await g.finalize(
+                parse_line(line), await g.assess(parse_line(line), None, "Task: x", targets=list(targets))
+            )
         )
         return v, risk_calls(d)
 
@@ -303,7 +307,7 @@ def test_never_ask_asks_nothing_and_scores_nothing():
 
 
 def test_never_ask_still_refuses_what_the_rules_deny():
-    from freefall.safety.gate import SafetyGate
+    from glider.safety.gate import SafetyGate
 
     g = SafetyGate(FakeDecider({"risk": 0}), platform="windows")
     g.never_ask = True

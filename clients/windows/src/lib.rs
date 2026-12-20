@@ -1,7 +1,7 @@
-//! Freefall client for Windows.
+//! Glider client for Windows.
 //!
 //! The session, protocol, safety and privacy rules come from
-//! `freefall-client-core`. This crate adds the Windows backends:
+//! `glider-client-core`. This crate adds the Windows backends:
 //!
 //! - capture: Windows.Graphics.Capture. Full screen (the default): one
 //!   monitor item. Private mode (opt-in): one item per top-level window of
@@ -35,12 +35,12 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::consent::Gate;
-use freefall_client_core::fakes;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use glider_client_core::consent::Gate;
+use glider_client_core::fakes;
+use glider_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = concat!(
-    "freefall-windows/",
+    "glider-windows/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
     env!("CARGO_PKG_VERSION_MINOR")
@@ -52,7 +52,7 @@ pub fn disclosure(a: &Args) -> String {
 }
 
 /// [`disclosure`] with the client's own last-resort stop (the terminal for
-/// `freefall-windows`, the Stop button for the tray app).
+/// `glider-windows`, the Stop button for the tray app).
 pub fn disclosure_for(a: &Args, last_resort: &str) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
@@ -61,7 +61,7 @@ pub fn disclosure_for(a: &Args, last_resort: &str) -> String {
     format!(
         "Glider is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
+         Esc twice may not reach Glider while a window running as administrator has focus; \
          click another window first, or {last_resort}.",
         a.brain
     )
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn client_name_reports_the_package_release() {
-        let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
+        let release = CLIENT_NAME.strip_prefix("glider-windows/").unwrap();
         assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
     }
 
@@ -206,7 +206,7 @@ mod tests {
         let refused = "cannot reach the brain: connection refused (os error 10061)".to_string();
         let explained = explain(refused.clone());
         assert!(explained.starts_with(&refused));
-        assert!(explained.contains("freefall-brain.cmd"), "{explained}");
+        assert!(explained.contains("glider-brain.cmd"), "{explained}");
         assert!(explained.contains("--port"), "{explained}");
         let other = "handshake failed: bad response".to_string();
         assert_eq!(explain(other.clone()), other);

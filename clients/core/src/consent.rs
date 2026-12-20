@@ -1,7 +1,7 @@
 //! Consent before the first frame of a real run, as the Mac app's disclosure
 //! screen (`Disclosure.Consent`): the user sees who receives the screen, text
 //! and audio, and says yes before anything is captured. The answer is kept
-//! per set of recipients in `~/.freefall/client-consent.json`: a run whose
+//! per set of recipients in `~/.glider/client-consent.json`: a run whose
 //! recipients were all accepted before goes ahead, a new one (another model,
 //! a hosted safety check) asks again. Everything staying on this computer
 //! still needs the first yes.
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The file the accepted recipients live in, under `~/.freefall`.
+/// The file the accepted recipients live in, under `~/.glider`.
 pub const FILE: &str = "client-consent.json";
 
 /// Shows the question and reads the answer; None when no one can answer.
@@ -56,7 +56,7 @@ impl Gate {
         self
     }
 
-    /// The gate of a real run in a terminal: `~/.freefall/client-consent.json`,
+    /// The gate of a real run in a terminal: `~/.glider/client-consent.json`,
     /// the question on stderr and the answer from stdin.
     pub fn terminal(yes: bool) -> Self {
         Gate::new(default_path(), yes, Box::new(ask_terminal))
@@ -143,7 +143,7 @@ fn output_sharing(sharing: &Option<String>, output: &mut dyn FnMut(String)) {
     }
 }
 
-/// `~/.freefall/client-consent.json`: the user's home, USERPROFILE first on
+/// `~/.glider/client-consent.json`: the user's home, USERPROFILE first on
 /// Windows (a HOME set by Git Bash or MSYS may point elsewhere), HOME first
 /// everywhere else.
 pub fn default_path() -> Option<PathBuf> {
@@ -155,7 +155,7 @@ pub fn default_path() -> Option<PathBuf> {
     let home = order
         .iter()
         .find_map(|name| std::env::var_os(name).filter(|h| !h.is_empty()))?;
-    Some(Path::new(&home).join(".freefall").join(FILE))
+    Some(crate::legacy::data_home(Path::new(&home)).join(FILE))
 }
 
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -196,7 +196,7 @@ mod tests {
     use std::rc::Rc;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("freefall-consent-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("glider-consent-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn enter_accepts_once_per_recipient_set_and_a_new_company_asks_again() {
         let d = dir("sets");
-        let path = d.join(".freefall").join(FILE);
+        let path = d.join(".glider").join(FILE);
         let mut out = Vec::new();
         let (mut g, asked) = gate(&path, false, &[Some("\n"), Some("")]);
         g.check(&names(&["Anthropic"]), &mut |l| out.push(l)).unwrap();
@@ -245,7 +245,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode();
-            assert_eq!(mode & 0o077, 0, "~/.freefall stays private");
+            assert_eq!(mode & 0o077, 0, "~/.glider stays private");
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

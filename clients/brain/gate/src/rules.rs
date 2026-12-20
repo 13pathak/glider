@@ -2,7 +2,7 @@
 //! and which commands get a risk check (`needs_risk_check`). Port of
 //! `SafetyGate.rule_check`, `needs_risk_check`, `closes`, the
 //! confirmations-off step of `ordered_verdict` and the key-combination
-//! tables in `freefall/safety/gate.py`, plus `WireGate.reported_held`
+//! tables in `glider/safety/gate.py`, plus `WireGate.reported_held`
 //! in `server/dispatch.py`, verdict for verdict and reason for reason
 //! (`tests/parity.rs`).
 //!
@@ -214,7 +214,7 @@ pub fn typed_key(ch: char) -> String {
         ' ' => "space".into(),
         '\t' => "tab".into(),
         // Python's ch.lower(): U+1C89 stays (Rust's newer Unicode lowers it).
-        _ => freefall_pycompat::text::lower(ch.encode_utf8(&mut [0; 4])),
+        _ => glider_pycompat::text::lower(ch.encode_utf8(&mut [0; 4])),
     }
 }
 
@@ -332,7 +332,7 @@ impl Rules {
             if deny_text(&normalize_for_deny(text)) || (self.platform == Platform::Windows && windows_deny_text(text)) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
-            // Python asks for a Defender change only after its Freefall
+            // Python asks for a Defender change only after its Glider
             // agent deny; the Rust agent rules (#346) go before this line.
             if self.platform == Platform::Windows && windows_asks(text) {
                 return Some(Verdict::new(Action::Confirm, DEFENDER_REASON));

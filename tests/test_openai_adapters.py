@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from freefall.decide.base import Question
-from freefall.decide.jev import JevDecider
-from freefall.decide.nemotron import NemotronDecider
-from freefall.decide.openai_decisions import OpenAIDecisions
-from freefall.decide.structured import StructuredDecider
-from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
-from freefall.providers.openai_realtime import OpenAIRealtime
-from freefall.providers.openai_responses import OpenAIResponses
+from glider.decide.base import Question
+from glider.decide.jev import JevDecider
+from glider.decide.nemotron import NemotronDecider
+from glider.decide.openai_decisions import OpenAIDecisions
+from glider.decide.structured import StructuredDecider
+from glider.providers.base import Frame, Message, ProviderError, ToolSpec
+from glider.providers.openai_realtime import OpenAIRealtime
+from glider.providers.openai_responses import OpenAIResponses
 
 FRAME = Frame(b"abc", 2, 1, 0)
 QUESTIONS = [
@@ -28,8 +28,8 @@ def mock_http(handler):
     # Decisions uses the pooled client from providers._http; Jev opens its own.
     with (
         patch("httpx.AsyncClient", return_value=client),
-        patch("freefall.decide.openai_decisions.client", return_value=client),
-        patch("freefall.decide.nemotron.client", return_value=client),
+        patch("glider.decide.openai_decisions.client", return_value=client),
+        patch("glider.decide.nemotron.client", return_value=client),
     ):
         yield client
 
@@ -118,11 +118,11 @@ class AdapterTests(IsolatedAsyncioTestCase):
             await NemotronDecider().decide(QUESTIONS[:1], images=[FRAME])
 
     def test_nemotron_spec_needs_no_key(self):
-        from freefall.cli import _key_vendor
-        from freefall.config import Config
-        from freefall.decide import get_decider
+        from glider.cli import _key_vendor
+        from glider.config import Config
+        from glider.decide import get_decider
 
-        with patch.dict("os.environ", {"FREEFALL_NEMOTRON_BASE_URL": "http://127.0.0.1:18004/v1"}):
+        with patch.dict("os.environ", {"GLIDER_NEMOTRON_BASE_URL": "http://127.0.0.1:18004/v1"}):
             d = get_decider("nemotron", Config())
         self.assertEqual(
             (d.model, d.base_url), ("nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4", "http://127.0.0.1:18004/v1")
@@ -162,9 +162,9 @@ class AdapterTests(IsolatedAsyncioTestCase):
         self.assertEqual(result[0].probability, 0.7)
 
     def test_jev_openrouter_spec_is_opt_in(self):
-        from freefall.cli import _key_vendor
-        from freefall.config import Config
-        from freefall.decide import get_decider
+        from glider.cli import _key_vendor
+        from glider.config import Config
+        from glider.decide import get_decider
 
         d = get_decider("jev:openrouter:typesafe/jev-1.14", Config())
         self.assertTrue(d.openrouter)
@@ -237,7 +237,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
             '{"type":"response.output_text.delta","delta":"OK"}',
             '{"type":"response.done","response":{"status":"completed"}}',
         ]
-        with patch("freefall.providers.openai_realtime.connect") as connect:
+        with patch("glider.providers.openai_realtime.connect") as connect:
             connect.return_value.__aenter__.return_value = ws
             stream = OpenAIRealtime(api_key="test").stream([], images=[FRAME], audio=audio())
             self.assertEqual([x async for x in stream], ["OK"])

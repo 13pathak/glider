@@ -21,9 +21,10 @@ OpenRouter or a model on your own machine.
 > Glider began as a fork of Freefall,
 > [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall)
 > (MIT), and is now a standalone Windows-first project. The macOS app was
-> removed; the brain and the Linux client are kept. Inside the code, the
-> program files, settings folders and `FREEFALL_*` variables still use the
-> name `freefall`.
+> removed; the brain and the Linux client are kept. Coming from Freefall?
+> Glider replaces it when installed, moves `~/.freefall` and
+> `~/.config/freefall` to `~/.glider` and `~/.config/glider` on first start,
+> and still reads `FREEFALL_*` variables as `GLIDER_*`.
 
 ## What you can do with it
 
@@ -62,7 +63,7 @@ the PC (about 10 minutes), then run it.
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
-4. Run `clients\windows\packaging\out\Freefall-0.3.0-x64.msi`. To update,
+4. Run `clients\windows\packaging\out\Glider-0.3.0-x64.msi`. To update,
    uninstall the old Glider first, then install the new MSI.
 5. Put your model key in a **user** environment variable, for example
    `GEMINI_API_KEY` (Settings > System > About > Advanced system settings >
@@ -91,7 +92,7 @@ flowchart LR
   the controls of the app in front through Windows UI Automation, records the
   microphone, shows the tray window and the pointer, and carries out clicks,
   typing and scrolling.
-- **The brain** (`src/freefall`, Python, `freefall serve`) runs on the same
+- **The brain** (`src/glider`, Python, `glider serve`) runs on the same
   PC on a loopback WebSocket. It talks to the model, checks every step with
   the safety gate and keeps the task list. The tray starts it and proves it
   is its own brain before acting on anything it sends.
@@ -174,7 +175,7 @@ Live turns itself off after 4 hours.
 ## Models
 
 One `vendor:model` string picks each model, in the brain's config
-(`%USERPROFILE%\.config\freefall\config.toml`) or `FREEFALL_*` variables.
+(`%USERPROFILE%\.config\glider\config.toml`) or `GLIDER_*` variables.
 
 | What | Setting | Examples |
 |---|---|---|
@@ -190,31 +191,31 @@ Studio, vLLM) keeps everything on the PC.
 
 ## Command line
 
-The installer also puts `freefall-windows` on PATH, for scripted runs:
+The installer also puts `glider-windows` on PATH, for scripted runs:
 
 ```powershell
-freefall-windows --text "open notepad and type hello" --mode dry-run
-freefall-windows --text "type hello" --mode background --private notepad
+glider-windows --text "open notepad and type hello" --mode dry-run
+glider-windows --text "type hello" --mode background --private notepad
 ```
 
-The brain has its own command line (`freefall serve`, `freefall doctor`,
-`freefall replay runs\`, `freefall mcp` for use from other agents such as
-Claude Code). See `freefall --help`.
+The brain has its own command line (`glider serve`, `glider doctor`,
+`glider replay runs\`, `glider mcp` for use from other agents such as
+Claude Code). See `glider --help`.
 
 ## Develop
 
 ```
-src/freefall/        the brain (Python): models, Live, lookups, safety gate
+src/glider/        the brain (Python): models, Live, lookups, safety gate
 clients/core/        the shared client core (Rust): session, privacy, runner
 clients/windows/     the Windows app: tray, pointer, capture, input, UI Automation
 clients/linux/       the Linux client (preview)
-clients/protocol/    wire types; the spec is protocol/freefall-protocol.v1.json
+clients/protocol/    wire types; the spec is protocol/glider-protocol.v1.json
 tests/               brain tests, offline
 ```
 
 ```powershell
 python -m pytest -q                                     # brain tests (offline)
-cargo test --manifest-path clients/Cargo.toml --workspace --exclude freefall-linux
+cargo test --manifest-path clients/Cargo.toml --workspace --exclude glider-linux
 ```
 
 [clients/windows/README.md](clients/windows/README.md) describes the Windows

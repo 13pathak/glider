@@ -27,27 +27,25 @@ def make(dist: Path, names: list[str], sums: dict[str, str] | None = None) -> Pa
 
 
 RELEASE = [
-    "Freefall-macOS.dmg",
-    "Freefall-linux-x86_64.AppImage",
-    "Freefall-windows-x64.msi",
-    "freefall-sbom.spdx.json",
+    "Glider-macOS.dmg",
+    "Glider-linux-x86_64.AppImage",
+    "Glider-windows-x64.msi",
+    "glider-sbom.spdx.json",
 ]
 
 
 def test_the_expected_release_passes(tmp_path, capsys):
-    dist = make(tmp_path / "dist", RELEASE + ["freefall.rb"])
+    dist = make(tmp_path / "dist", RELEASE + ["glider.rb"])
     assert release_files.problems(dist) == []
     assert release_files.main(["x", str(dist)]) == 0
     assert "release files: ok" in capsys.readouterr().out
 
 
 def test_one_installer_is_enough(tmp_path):
-    assert release_files.problems(make(tmp_path / "dist", ["Freefall-macOS.dmg"])) == []
+    assert release_files.problems(make(tmp_path / "dist", ["Glider-macOS.dmg"])) == []
 
 
-@pytest.mark.parametrize(
-    "extra", ["freefall-logo-light.png", "freefall-hook-talk-small.gif", "build.log", "Freefall.dmg"]
-)
+@pytest.mark.parametrize("extra", ["glider-logo-light.png", "glider-hook-talk-small.gif", "build.log", "Glider.dmg"])
 def test_any_other_file_fails(tmp_path, extra):
     dist = make(tmp_path / "dist", RELEASE + [extra])
     assert f"not a release file: {extra}" in release_files.problems(dist)
@@ -61,22 +59,22 @@ def test_a_subfolder_fails(tmp_path):
 
 
 def test_no_installer_fails(tmp_path):
-    assert "no installer in the release" in release_files.problems(make(tmp_path / "dist", ["freefall-sbom.spdx.json"]))
+    assert "no installer in the release" in release_files.problems(make(tmp_path / "dist", ["glider-sbom.spdx.json"]))
 
 
 def test_sha256sums_must_match_the_files_exactly(tmp_path):
     good = {n: hashlib.sha256(n.encode()).hexdigest() for n in RELEASE}
     missing = dict(good)
-    del missing["Freefall-windows-x64.msi"]
-    assert "SHA256SUMS does not list Freefall-windows-x64.msi" in release_files.problems(
+    del missing["Glider-windows-x64.msi"]
+    assert "SHA256SUMS does not list Glider-windows-x64.msi" in release_files.problems(
         make(tmp_path / "a", RELEASE, missing)
     )
-    wrong = dict(good, **{"Freefall-macOS.dmg": "0" * 64})
-    assert "SHA256SUMS has the wrong SHA-256 for Freefall-macOS.dmg" in release_files.problems(
+    wrong = dict(good, **{"Glider-macOS.dmg": "0" * 64})
+    assert "SHA256SUMS has the wrong SHA-256 for Glider-macOS.dmg" in release_files.problems(
         make(tmp_path / "b", RELEASE, wrong)
     )
-    ghost = dict(good, **{"freefall.rb": "0" * 64})
-    assert "SHA256SUMS lists freefall.rb, which is not in the release" in release_files.problems(
+    ghost = dict(good, **{"glider.rb": "0" * 64})
+    assert "SHA256SUMS lists glider.rb, which is not in the release" in release_files.problems(
         make(tmp_path / "c", RELEASE, ghost)
     )
     dist = make(tmp_path / "d", RELEASE)

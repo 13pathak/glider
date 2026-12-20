@@ -18,7 +18,7 @@
 //! Element lines always arrive in the form above.
 //!
 //! TODO(draw): the full drawing grammar (box, step, label, card, pen, marker,
-//! erase, answer, ids and options; `x-draw` in protocol/freefall-protocol.v1.json)
+//! erase, answer, ids and options; `x-draw` in protocol/glider-protocol.v1.json)
 //! is not implemented on Windows and Linux yet. These clients do not send the
 //! `draw` capability, so the brain sends them only `point` and the four v1 ink
 //! lines, parsed here as [`Mark`]s (the Windows pointer draws them).

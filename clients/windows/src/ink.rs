@@ -1,13 +1,13 @@
-//! The shapes Freefall draws on screen (Guide's `circle`, `arrow` and
+//! The shapes Glider draws on screen (Guide's `circle`, `arrow` and
 //! `highlight` lines, the brain's `ink.draw` flashes), as the macOS client
 //! draws them (DrawLayer.swift, DrawGeometry.swift): a soft glow, a dark
 //! halo for light backgrounds, then the ink, drawn in like a pen over 0.45 s,
 //! held, then faded out. Platform-free and unit tested; `win::ink` shows each
 //! shape in its own click-through window that screen capture leaves out.
 
-use freefall_client_core::session::{Shape, ShapeKind};
+use glider_client_core::session::{Shape, ShapeKind};
 
-/// Freefall's orange (the macOS palette's canopy).
+/// Glider's orange (the macOS palette's canopy).
 pub const CANOPY: u32 = 0xFF6233;
 /// How long a shape stays drawn before it fades (macOS DrawLimits.life).
 pub const LIFE_S: f64 = 6.0;

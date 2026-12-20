@@ -69,7 +69,7 @@ pub struct SessionCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safety_check: Option<String>,
     /// The app that started the brain proves its owner token with a fresh
-    /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce); the
+    /// nonce and HMAC-SHA256(token, "glider owner app\n" + nonce); the
     /// token itself never crosses the socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_nonce: Option<String>,

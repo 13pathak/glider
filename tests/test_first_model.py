@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from freefall import cli, first_model
-from freefall.config import Config, load_config
+from glider import cli, first_model
+from glider.config import Config, load_config
 
 ROOT = Path(__file__).resolve().parents[1]
-PICKS = json.loads((ROOT / "src/freefall/model_picks.json").read_text())
+PICKS = json.loads((ROOT / "src/glider/model_picks.json").read_text())
 
 
 def never() -> bool:
@@ -105,8 +105,8 @@ def no_keys(monkeypatch):
         "DEEPSEEK_API_KEY",
         "CLAUDE_API_KEY",
         "AI_GATEWAY_API_KEY",
-        "FREEFALL_PROVIDER",
-        "FREEFALL_PROVIDER",
+        "GLIDER_PROVIDER",
+        "GLIDER_PROVIDER",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -116,7 +116,7 @@ def test_a_brain_started_without_a_provider_never_picks_a_company(no_keys, empty
     step yet: an OpenAI key, a ChatGPT sign-in or a pulled Ollama model must
     not move the brain to that company. It stays on the default and says the
     default's key is missing."""
-    from freefall import accounts, server
+    from glider import accounts, server
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setattr(accounts, "check", lambda cli_: accounts.SIGNED_IN)

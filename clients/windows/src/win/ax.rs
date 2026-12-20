@@ -13,10 +13,10 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
-use freefall_client_core::protocol::AxElement;
-use freefall_client_core::protocol::brain::AxFocus;
+use glider_client_core::backend::{Accessibility, AxAction};
+use glider_client_core::privacy::{AxNode, TargetBinding};
+use glider_client_core::protocol::AxElement;
+use glider_client_core::protocol::brain::AxFocus;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -253,7 +253,7 @@ impl Accessibility for WinAx {
 
     /// Full screen: the focused control of the app in front (UI Automation's
     /// focused element, only when it belongs to the foreground window's
-    /// process), by `focus`'s rules. Nothing for Freefall's own window or an
+    /// process), by `focus`'s rules. Nothing for Glider's own window or an
     /// app Windows shields from our input (run as administrator): Drive
     /// refuses to type there anyway.
     fn focus_front(&mut self) -> Result<Option<AxFocus>, String> {

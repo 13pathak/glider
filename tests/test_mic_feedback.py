@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall import audio, cli
-from freefall.config import Config
-from freefall.decide import Answer
+from glider import audio, cli
+from glider.config import Config
+from glider.decide import Answer
 
 SPEECH = "private speech"
 

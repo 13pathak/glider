@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
-from freefall.live.base import LiveEvent
-from freefall.live.fake import FakeLiveBackend
+from glider.capture.ring import FrameRing
+from glider.clock import SessionClock
+from glider.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
+from glider.live.base import LiveEvent
+from glider.live.fake import FakeLiveBackend
 
 
 def recording_agent():
