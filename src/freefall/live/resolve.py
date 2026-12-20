@@ -182,6 +182,48 @@ def click_point(c: dict, others: list[dict] | None = None) -> tuple[int, int]:
     return int(cx), int(cy)
 
 
+# Words that ask for the browser or app itself, not the page in it.
+CHROME_WORDS = {
+    "tab",
+    "address",
+    "url",
+    "omnibox",
+    "back",
+    "forward",
+    "reload",
+    "refresh",
+    "extension",
+    "bookmark",
+    "toolbar",
+    "browser",
+    "shield",
+    "sidebar",
+    "download",
+    "profile",
+}
+PAGE_ROLES = {"document", "AXWebArea"}
+
+
+def outside_page(candidates: list[dict], target_words: list[str]) -> set[int]:
+    """ids of the controls outside the page when the app shows one (a web
+    page's document): a browser's toolbar and extension buttons, whose
+    names can be anything (an extension named after the newest email).
+    Empty when the target asks for the browser itself or there is no page."""
+    if any(w in CHROME_WORDS for w in target_words):
+        return set()
+    pages = [c for c in candidates if role_of(c) in PAGE_ROLES and c.get("w", 0) * c.get("h", 0) > 0]
+    if not pages:
+        return set()
+    out = set()
+    for c in candidates:
+        if role_of(c) in PAGE_ROLES:
+            continue
+        cx, cy = c.get("x", 0) + c.get("w", 0) / 2, c.get("y", 0) + c.get("h", 0) / 2
+        if not any(_inside(p, cx, cy) for p in pages):
+            out.add(id(c))
+    return out
+
+
 def role_of(c: dict) -> str:
     role = c.get("role", "")
     return CLIENT_ROLES.get(role, role)
@@ -226,7 +268,10 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
+    chrome = outside_page(candidates, toks)
+    # A control outside the page counts half: what the user names is almost
+    # always on the page.
+    scored = [(score_candidate(content, roles, c) * (0.5 if id(c) in chrome else 1.0), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
         return None
@@ -378,7 +423,11 @@ class Resolver:
                 if t in ROLE_WORDS:
                     roles = (roles or set()) | ROLE_WORDS[t]
             content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-            ranked = sorted(enumerate(usable), key=lambda ic: (-score_candidate(content, roles, ic[1]), ic[0]))
+            chrome = outside_page(usable, toks)
+            ranked = sorted(
+                enumerate(usable),
+                key=lambda ic: (-score_candidate(content, roles, ic[1]) * (0.5 if id(ic[1]) in chrome else 1.0), ic[0]),
+            )
             usable = [c for _, c in ranked[: self.max_choices]]
         # Reading order, numbered, so "second" and "below X" are answerable.
         usable.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))

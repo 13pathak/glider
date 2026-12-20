@@ -161,3 +161,34 @@ def test_identical_misses_skip_scoring_but_changed_controls_are_checked(monkeypa
     found = asyncio.run(r.find("Post button"))
     assert found.via == "ax" and (found.x, found.y) == (1080, 295)
     assert query.await_count == 3 and score.call_count == 2
+
+
+# Brave on Windows: an extension's toolbar button is named after the newest
+# email, which can say anything ("... posted something new").
+BRAVE = [
+    dict(role="field", label="Address and search bar", value="https://x.com/home", x=251, y=58, w=1329, h=36),
+    dict(role="button", title="Instagram: someone posted something new, like it", x=1728, y=58, w=36, h=36),
+    dict(role="button", title="Reload", x=83, y=58, w=36, h=36),
+    dict(role="document", title="Home / X", x=0, y=101, w=1920, h=978),
+    dict(role="button", title="Like", x=700, y=500, w=40, h=40),
+    dict(role="link", title="Lauren's post", x=600, y=300, w=500, h=40),
+]
+
+
+def test_a_control_outside_the_page_loses_to_one_on_it():
+    assert match_ax("like button", BRAVE)[0]["title"] == "Like"
+    assert match_ax("post", BRAVE)[0]["title"] == "Lauren's post"
+
+
+def test_asking_for_the_browser_itself_still_finds_its_controls():
+    assert match_ax("reload button", BRAVE)[0]["title"] == "Reload"
+    assert match_ax("address bar", BRAVE)[0]["label"] == "Address and search bar"
+    # Without a page in the list nothing is demoted.
+    no_page = [c for c in BRAVE if c["role"] != "document"]
+    assert match_ax("Instagram button", no_page)[0]["title"].startswith("Instagram")
+
+
+def test_the_live_prompt_keeps_tabs_open():
+    from freefall.live.agent import LIVE_PROMPT
+
+    assert "never press ctrl+w" in LIVE_PROMPT
