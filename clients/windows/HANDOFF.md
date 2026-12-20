@@ -401,6 +401,31 @@ Checked live on the user's desktop:
    a task starts, then moves only where Freefall acts (as in OpenAI's
    Skydive). The user's mouse never stops it; in Drive mode the user's mouse
    still stops Freefall's input, by design, since Drive uses the real mouse.
+10. **Skydive-style simple Freefall (20 Dec, the user's request: "no modes,
+    no Allow prompts, smooth").**
+    - The window opens simple: the request box, the log, Live, Stop and the
+      pointer box. "Advanced" shows the modes, the app box and the safety
+      check. Background is the default mode, smooth the default check.
+    - Background with the app box empty works in the app the user was in
+      last (a foreground WinEvent hook; never Freefall's own window or the
+      shell's), logged as "Working in brave." Voice and Live too.
+    - safety_check `smooth` (owner only; the brain's default stays careful):
+      asks only before a button, menu item or link named with a risk word
+      (Post, Send, Delete, Pay; Reply, Forward and Sign in only open
+      something and do not count), a button in a risky dialog, send/delete/
+      close keys, and Return in a chat-like or unnamed box. Clicks on other
+      named controls skip the decider. Unknown focus before a space or
+      Return still asks. Checked against x.com-like names before the change:
+      careful asked for posts that mention a risk word, the Post text box,
+      Reply and Return in X's search; smooth asks only for Post.
+    - The Live timing log now records `asked` (the kind of rule, never names).
+    - Background input reaches a Chromium page that is not the active
+      window (tested on Edge with a test page). Clicks need the app visible
+      at that spot (off_target_window otherwise); typing does not. A posted
+      key now gets 40 ms before following text (Chromium put a Return after
+      the next word).
+    - Not done: a trusted Windows app id for the editor exemption (smooth
+      makes it unnecessary for Notepad: Return in "Text editor" runs).
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

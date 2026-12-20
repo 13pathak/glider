@@ -52,6 +52,11 @@ const ID_STOP: i32 = 104;
 const ID_LIVE: i32 = 105;
 const ID_SAFETY: i32 = 106;
 const ID_SHOW_POINTER: i32 = 107;
+const ID_ADVANCED: i32 = 108;
+const ADVANCED_SHOW: &str = "Advanced \u{25BE}";
+const ADVANCED_HIDE: &str = "Advanced \u{25B4}";
+/// Background: acts inside the app without the user's mouse (as Skydive).
+const DEFAULT_MODE: usize = 1;
 const ID_MODE: i32 = 110; // + index into MODES
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
@@ -138,12 +143,20 @@ struct Ui {
     safety: HWND,
     show_pointer: HWND,
     modes: [HWND; MODES.len()],
+    /// The Advanced button, and what it shows: the modes, the app box and
+    /// the safety check (labels included).
+    advanced: HWND,
+    extras: [HWND; MODES.len() + 4],
     prompt: HWND,
     allow: HWND,
     deny: HWND,
 }
 
 thread_local! {
+    /// The app the user was in last (its executable's name), for Background
+    /// with no app named: Freefall works there. Never Freefall's own window
+    /// or the taskbar, desktop or Start.
+    static LAST_APP: RefCell<Option<String>> = const { RefCell::new(None) };
     static UI: Cell<Option<Ui>> = const { Cell::new(None) };
     static LOG: RefCell<Log> = RefCell::new(Log::default());
     static RX: RefCell<Option<Receiver<Worker>>> = const { RefCell::new(None) };
@@ -223,6 +236,7 @@ fn run_inner() -> Result<(), String> {
         if let Err(e) = super::pointer::create(instance.into()) {
             log_line(&format!("Freefall's on-screen pointer is off: {e}"));
         }
+        watch_foreground();
 
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         add_icon(window)?;
@@ -302,6 +316,41 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             80,
             24,
         )?;
+        // The confirmation row, hidden until the brain asks. No tab stops and
+        // not the default button: only a click answers, never a typed key.
+        let prompt = child(w!("STATIC"), "", SS_ENDELLIPSIS, -1, 12, 68, 384, 20)?;
+        let allow = child(w!("BUTTON"), "Allow", 0, ID_ALLOW, 402, 64, 60, 26)?;
+        let deny = child(w!("BUTTON"), "No", 0, ID_DENY, 468, 64, 64, 26)?;
+        for h in [prompt, allow, deny] {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        let log = child(
+            w!("EDIT"),
+            "",
+            (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0,
+            ID_LOG,
+            12,
+            96,
+            520,
+            190,
+        )?;
+        let live = child(w!("BUTTON"), LIVE_START_LABEL, tab, ID_LIVE, 12, 294, 120, 26)?;
+        let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 294, 120, 26)?;
+        let _ = EnableWindow(stop, false);
+        let show_pointer = child(
+            w!("BUTTON"),
+            "Show Freefall's pointer and drawings",
+            tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32,
+            ID_SHOW_POINTER,
+            12,
+            330,
+            300,
+            20,
+        )?;
+        SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
+        let advanced = child(w!("BUTTON"), ADVANCED_SHOW, tab, ID_ADVANCED, 412, 326, 120, 26)?;
+
+        // Advanced, hidden until asked for: the mode, the app, the safety check.
         let mut modes = [HWND::default(); MODES.len()];
         for (i, (_, name)) in MODES.iter().enumerate() {
             let group = if i == 0 { WS_GROUP.0 | tab } else { 0 };
@@ -311,19 +360,19 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
                 group | BS_AUTORADIOBUTTON as u32,
                 ID_MODE + i as i32,
                 12,
-                64 + 22 * i as i32,
+                368 + 22 * i as i32,
                 520,
                 20,
             )?;
         }
-        SendMessageW(modes[0], BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
-        child(
+        SendMessageW(modes[DEFAULT_MODE], BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
+        let private_label = child(
             w!("STATIC"),
-            "Private mode, optional: share only this app (e.g. notepad)",
+            "App to use (empty: the app you were in)",
             0,
             -1,
             12,
-            158,
+            464,
             330,
             18,
         )?;
@@ -333,40 +382,19 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             tab | WS_GROUP.0 | ES_AUTOHSCROLL as u32,
             ID_PRIVATE,
             342,
-            154,
+            460,
             190,
             24,
         )?;
-        let log = child(
-            w!("EDIT"),
-            "",
-            (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0,
-            ID_LOG,
-            12,
-            218,
-            520,
-            190,
-        )?;
-        // The confirmation row, hidden until the brain asks. No tab stops and
-        // not the default button: only a click answers, never a typed key.
-        let prompt = child(w!("STATIC"), "", SS_ENDELLIPSIS, -1, 12, 191, 384, 20)?;
-        let allow = child(w!("BUTTON"), "Allow", 0, ID_ALLOW, 402, 187, 60, 26)?;
-        let deny = child(w!("BUTTON"), "No", 0, ID_DENY, 468, 187, 64, 26)?;
-        for h in [prompt, allow, deny] {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
-        let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 416, 120, 26)?;
-        let live = child(w!("BUTTON"), LIVE_START_LABEL, tab, ID_LIVE, 12, 416, 120, 26)?;
-        let _ = EnableWindow(stop, false);
-        child(w!("STATIC"), "Safety:", 0, -1, 140, 421, 46, 18)?;
+        let safety_label = child(w!("STATIC"), "Safety:", 0, -1, 12, 498, 46, 18)?;
         let safety = child(
             w!("COMBOBOX"),
             "",
             tab | WS_GROUP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
             ID_SAFETY,
-            188,
-            417,
-            216,
+            60,
+            494,
+            472,
             160,
         )?;
         for (label, _, _) in tray::SAFETY_CHOICES {
@@ -374,25 +402,53 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             SendMessageW(safety, CB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
         }
         SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(0)), None);
+        let extras = [
+            modes[0],
+            modes[1],
+            modes[2],
+            modes[3],
+            private_label,
+            private,
+            safety_label,
+            safety,
+        ];
+        for h in extras {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        size_window(window, false);
+        UI.set(Some(Ui {
+            advanced,
+            extras,
+            live,
+            safety,
+            show_pointer,
+            window,
+            request,
+            private,
+            log,
+            go,
+            stop,
+            modes,
+            prompt,
+            allow,
+            deny,
+        }));
+    }
+    Ok(())
+}
 
-        let show_pointer = child(
-            w!("BUTTON"),
-            "Show Freefall's pointer and drawings",
-            tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32,
-            ID_SHOW_POINTER,
-            12,
-            452,
-            300,
-            20,
-        )?;
-        SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
-
-        // The outer size for a 544 x 482 client area at this DPI.
+/// The window's outer size for its client area at its DPI: the simple view,
+/// or with the Advanced settings below it.
+fn size_window(window: HWND, advanced: bool) {
+    // SAFETY: plain queries and a resize of a window this thread owns.
+    unsafe {
+        let dpi = GetDpiForWindow(window).max(96) as i32;
+        let s = |v: i32| v * dpi / 96;
         let mut rect = windows::Win32::Foundation::RECT {
             left: 0,
             top: 0,
             right: s(544),
-            bottom: s(482),
+            bottom: s(if advanced { 530 } else { 362 }),
         };
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
@@ -410,23 +466,86 @@ unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HIN
             rect.bottom - rect.top,
             SWP_NOMOVE | SWP_NOZORDER,
         );
-        UI.set(Some(Ui {
-            live,
-            safety,
-            show_pointer,
-            window,
-            request,
-            private,
-            log,
-            go,
-            stop,
-            modes,
-            prompt,
-            allow,
-            deny,
-        }));
     }
-    Ok(())
+}
+
+/// Note the app in front, unless it is Freefall's own or the shell's.
+fn note_foreground(h: HWND) {
+    if h.0.is_null() || super::input::ours(h) {
+        return;
+    }
+    let class = super::probe::class_name(h);
+    if tray::shell_window(&class) {
+        return;
+    }
+    let (pid, _) = super::probe::owner_of(h);
+    if let Some(app) = super::probe::image_path(pid).and_then(|p| tray::app_name(&p)) {
+        LAST_APP.with(|a| *a.borrow_mut() = Some(app));
+    }
+}
+
+unsafe extern "system" fn on_foreground(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    h: HWND,
+    object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object == OBJID_WINDOW.0 {
+        note_foreground(h);
+    }
+}
+
+/// Follow the app the user is in, from now on.
+fn watch_foreground() {
+    // SAFETY: an out-of-context hook delivered on this thread's message
+    // loop; it lives as long as the tray.
+    unsafe {
+        note_foreground(GetForegroundWindow());
+        let _ = windows::Win32::UI::Accessibility::SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+    }
+}
+
+/// The app box's text, or in Background with the box empty, the app the
+/// user was in (logged, so they see where Freefall works). Err: Background
+/// with no app known yet.
+fn app_for(ui: &Ui, mode: Mode) -> Result<String, String> {
+    let typed = text_of(ui.private);
+    if !typed.trim().is_empty() || mode != Mode::Background {
+        return Ok(typed);
+    }
+    match LAST_APP.with(|a| a.borrow().clone()) {
+        Some(app) => {
+            log_line(&format!("Working in {app}."));
+            Ok(app)
+        }
+        None => Err("Click into the app you want Freefall to use, then ask again.".into()),
+    }
+}
+
+/// Show or hide the Advanced settings.
+fn toggle_advanced() {
+    let Some(ui) = UI.get() else { return };
+    // SAFETY: child windows of the tray's own window.
+    let open = unsafe { !IsWindowVisible(ui.extras[0]).as_bool() };
+    for h in ui.extras {
+        // SAFETY: as above.
+        let _ = unsafe { ShowWindow(h, if open { SW_SHOW } else { SW_HIDE }) };
+    }
+    let text = wide(if open { ADVANCED_HIDE } else { ADVANCED_SHOW });
+    // SAFETY: the tray's own button; `text` outlives the call.
+    let _ = unsafe { SetWindowTextW(ui.advanced, PCWSTR(text.as_ptr())) };
+    size_window(ui.window, open);
 }
 
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
@@ -592,7 +711,13 @@ fn go() {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let private = text_of(ui.private);
+    let private = match app_for(&ui, selected_mode(&ui)) {
+        Ok(app) => app,
+        Err(e) => {
+            log_line(&e);
+            return;
+        }
+    };
     let args = match tray::request_args(&text_of(ui.request), selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
         Ok(a) => runner::Args {
             safety_check: selected_safety(&ui),
@@ -1038,7 +1163,14 @@ fn live_clicked() {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let args = match tray::live_args(selected_mode(&ui), Some(&text_of(ui.private)), DRIVE_OK.get()) {
+    let private = match app_for(&ui, selected_mode(&ui)) {
+        Ok(app) => app,
+        Err(e) => {
+            log_line(&e);
+            return;
+        }
+    };
+    let args = match tray::live_args(selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
         Ok(a) => runner::Args {
             safety_check: selected_safety(&ui),
             ..a
@@ -1174,7 +1306,14 @@ fn talk() {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let args = match tray::voice_args(selected_mode(&ui), Some(&text_of(ui.private)), DRIVE_OK.get()) {
+    let private = match app_for(&ui, selected_mode(&ui)) {
+        Ok(app) => app,
+        Err(e) => {
+            log_line(&e);
+            return;
+        }
+    };
+    let args = match tray::voice_args(selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
         Ok(a) => runner::Args {
             safety_check: selected_safety(&ui),
             ..a
@@ -1416,6 +1555,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     }
                     ID_DENY => answer(Some(false)),
                     ID_LIVE => live_clicked(),
+                    ID_ADVANCED => toggle_advanced(),
                     ID_SHOW_POINTER if ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
                         if let Some(ui) = UI.get() {
                             let on = SendMessageW(ui.show_pointer, BM_GETCHECK, None, None).0 as usize == BST_CHECKED;

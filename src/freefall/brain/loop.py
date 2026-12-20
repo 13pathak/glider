@@ -52,6 +52,7 @@ from ..safety.gate import (
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    ask_class,
     leaves_field_at,
 )
 from ..safety.acting import acting
@@ -1389,6 +1390,8 @@ class Brain:
             verdict = await self._finalize(cmd, await assessment)
         checked_t = self.clock.now()
         timing.extra["verdict"] = verdict.action
+        if asked := ask_class(verdict.reason):
+            timing.extra["asked"] = asked
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:

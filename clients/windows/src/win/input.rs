@@ -124,9 +124,17 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
+/// See `background`: how long a posted key gets before text that follows it.
+const KEY_SETTLE: Duration = Duration::from_millis(40);
+
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
+    // A posted key reaches the app as WM_KEYDOWN, and the app's own message
+    // loop makes its character later (TranslateMessage): text posted right
+    // after it would arrive first (Chromium put a typed Return after the
+    // next word). A short pause lets the key go through first.
+    let mut after_key = false;
     for m in msgs {
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
@@ -172,16 +180,22 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);
                 post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+                after_key = true;
+                continue;
             }
             Msg::Char { unit } => {
                 let h = match focus {
                     Some(h) => h,
                     None => *focus.insert(focus_window(target)?),
                 };
+                if after_key {
+                    std::thread::sleep(KEY_SETTLE);
+                }
                 post(h, background::WM_CHAR, unit as usize, 1)?;
             }
             Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
         }
+        after_key = false;
     }
     Ok("pid-events")
 }
@@ -441,5 +455,69 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod browser_probe {
+    use super::*;
+    use freefall_client_core::lines::Button;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowTextW};
+
+    fn title(h: HWND) -> String {
+        let mut buf = [0u16; 512];
+        // SAFETY: buf is valid for its length.
+        let n = unsafe { GetWindowTextW(h, &mut buf) };
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+
+    /// A browser window whose title starts with FreefallBG (the test page in
+    /// C:\ft\tmp\bgtest): a click and typing posted the Background way,
+    /// then the page's title says what arrived. Run by hand:
+    /// `cargo test -p freefall-windows --lib browser_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn background_input_reaches_a_chromium_page() {
+        let found = probe::windows()
+            .into_iter()
+            .map(|(h, _)| probe::hwnd(h))
+            .find(|h| title(*h).starts_with("FreefallBG"))
+            .expect("open the test page first");
+        let pid = probe::pid_of(found);
+        let target = TargetBinding {
+            pid,
+            start_time: probe::start_time(pid).unwrap(),
+        };
+        let mut r = windows::Win32::Foundation::RECT::default();
+        // SAFETY: valid window and out pointer.
+        unsafe { GetWindowRect(found, &mut r) }.unwrap();
+        let x = ((r.left + r.right) / 2) as f64;
+        // Below the browser's toolbars: the textarea fills the top half of the
+        // page, the button the bottom half.
+        let page_top = r.top as f64 + 140.0;
+        let page_h = r.bottom as f64 - page_top;
+        let text_y = page_top + page_h * 0.25;
+        let button_y = page_top + page_h * 0.75;
+        let click = |y: f64| {
+            vec![
+                PlannedEvent::MouseMove { x, y },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ]
+        };
+        println!("window {:?}, title before: {}", r, title(found));
+        let mut events = click(text_y);
+        events.push(PlannedEvent::Unicode {
+            text: "hello bg".into(),
+        });
+        events.push(PlannedEvent::KeyDown { key: "return".into() });
+        events.push(PlannedEvent::KeyUp { key: "return".into() });
+        events.push(PlannedEvent::Unicode { text: "line2".into() });
+        let typed = background(&events, target);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        println!("type: {typed:?} -> title: {}", title(found));
+        let clicked = background(&click(button_y), target);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        println!("click: {clicked:?} -> title: {}", title(found));
     }
 }

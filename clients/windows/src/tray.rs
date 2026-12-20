@@ -50,9 +50,15 @@ pub const MODES: [(Mode, &str); 4] = [
 
 /// The tray's safety check choices: the label in the window, the
 /// session.create `safety_check` value (runner::SAFETY_CHECKS), and what
-/// the log says when it is picked. Careful is first, the default; the
+/// the log says when it is picked. Smooth is first, the default; the
 /// choice is never saved.
-pub const SAFETY_CHOICES: [(&str, &str, &str); 4] = [
+pub const SAFETY_CHOICES: [(&str, &str, &str); 5] = [
+    (
+        "Smooth (asks only before posting, sending, deleting or paying)",
+        "smooth",
+        "Safety check: smooth. Freefall asks you only before something that cannot be taken back: \
+         posting, sending, deleting, paying and the like.",
+    ),
     (
         "Careful (checks every step)",
         "careful",
@@ -77,6 +83,34 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 4] = [
          cannot see the screen and misses more. Send, delete and pay buttons still ask you.",
     ),
 ];
+
+/// Windows that are no app to work in: the taskbar, the desktop, Start and
+/// the shell's pop-ups.
+pub fn shell_window(class: &str) -> bool {
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "NotifyIconOverflowWindow"
+            | "#32768"
+    )
+}
+
+/// The name an app goes by in the app box: its executable without `.exe`
+/// (`C:\Program Files\BraveSoftware\...\brave.exe` is brave).
+pub fn app_name(image_path: &str) -> Option<String> {
+    let file = image_path.rsplit(['\\', '/']).next()?;
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file);
+    (!stem.is_empty()).then(|| stem.to_ascii_lowercase())
+}
 
 /// The `safety_check` to send for a choice: None for careful (the brain's
 /// default, and what an older brain does anyway).
@@ -502,15 +536,29 @@ mod tests {
     }
 
     #[test]
+    fn the_app_you_were_in_goes_by_its_executable_and_never_the_shell() {
+        assert_eq!(
+            app_name(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe").as_deref(),
+            Some("brave")
+        );
+        assert_eq!(app_name(r"C:\Windows\System32\Notepad.EXE").as_deref(), Some("notepad"));
+        assert_eq!(app_name(""), None);
+        assert!(shell_window("Shell_TrayWnd") && shell_window("Progman") && shell_window("Windows.UI.Core.CoreWindow"));
+        assert!(!shell_window("Chrome_WidgetWin_1") && !shell_window("Notepad"));
+    }
+
+    #[test]
     fn safety_choices_are_the_runners_and_careful_sends_nothing() {
         let values: Vec<&str> = SAFETY_CHOICES.iter().map(|c| c.1).collect();
         assert_eq!(values, runner::SAFETY_CHECKS);
-        assert_eq!(safety_check(0), None);
-        assert_eq!(safety_check(1).as_deref(), Some("quick_typing"));
-        assert_eq!(safety_check(3).as_deref(), Some("offline"));
+        // Smooth is the default the window opens with; careful sends nothing.
+        assert_eq!(safety_check(0).as_deref(), Some("smooth"));
+        assert_eq!(safety_check(1), None);
+        assert_eq!(safety_check(2).as_deref(), Some("quick_typing"));
+        assert_eq!(safety_check(4).as_deref(), Some("offline"));
         assert_eq!(safety_check(9), None);
         for (label, _, said) in SAFETY_CHOICES {
-            assert!(label.len() <= 32, "{label} fits the box");
+            assert!(label.len() <= 64, "{label} fits the box");
             assert!(said.starts_with("Safety check: "));
         }
     }

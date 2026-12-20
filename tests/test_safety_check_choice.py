@@ -186,3 +186,93 @@ def test_a_decider_a_caller_named_is_not_overridden_by_offline():
             assert s.brain(decider="fake").gate.decider.name == "fake"
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------- smooth
+async def smooth_verdict(line, targets=(), under="", smooth=True):
+    from freefall.safety.gate import SafetyGate
+
+    d = FakeDecider({"risk": 0})
+    g = SafetyGate(d, platform="windows")
+    g.smooth = smooth
+    v = await g.assess(parse_line(line), None, "Task: Direct commands", under=under, targets=list(targets))
+    return v, risk_calls(d)
+
+
+@pytest.mark.parametrize(
+    "line, target",
+    [
+        ("click 500 300", {"role": "button", "title": "Post"}),
+        ("click 500 300", {"role": "button", "title": "Send"}),
+        ("click 500 300", {"role": "link", "title": "Delete account"}),
+        ("click 500 300", {"role": "menuitem", "title": "Delete post"}),
+        ("click 500 300", {"role": "button", "title": "Pay now"}),
+        ("click 500 300", {"role": "button", "title": "OK", "dialog": "Delete this post?"}),
+        ("press return", {"role": "field", "title": "Post text"}),
+        ("press return", {"role": "field", "title": "Message #general"}),
+        ("press return", {"role": "field", "title": ""}),
+        ("press ctrl+return", {"role": "field", "title": "Post text"}),
+    ],
+)
+def test_smooth_still_asks_before_what_cannot_be_taken_back(line, target):
+    v, _ = asyncio.run(smooth_verdict(line, [target]))
+    assert v.action == "confirm", v.reason
+
+
+@pytest.mark.parametrize(
+    "line, target",
+    [
+        ("click 500 300", {"role": "article", "title": "A post about sending mail"}),
+        ("click 500 300", {"role": "button", "title": "Reply"}),
+        ("click 500 300", {"role": "button", "title": "12 Replies. Reply"}),
+        ("click 500 300", {"role": "button", "title": "Sign in"}),
+        ("click 500 300", {"role": "field", "title": "Post text"}),
+        ("press return", {"role": "combobox", "title": "Search query"}),
+        ("press return", {"role": "document", "title": "Text editor"}),
+    ],
+)
+def test_smooth_lets_opening_reading_and_searching_run(line, target):
+    # Careful asks for most of these: smooth exists for them.
+    v, _ = asyncio.run(smooth_verdict(line, [target]))
+    assert v.action == "allow", v.reason
+
+
+def test_smooth_clicks_on_harmless_named_controls_need_no_score():
+    v, calls = asyncio.run(smooth_verdict("click 500 300", [{"role": "button", "title": "Like"}]))
+    assert v.action == "allow" and calls == 0 and v.backend == "smooth"
+    # Unnamed, risky or in a dialog: the decider still scores it.
+    for target in (
+        {"role": "button", "title": ""},
+        {"role": "button", "title": "Reply"},
+        {"role": "button", "title": "Close", "dialog": "Settings"},
+    ):
+        _, calls = asyncio.run(smooth_verdict("click 500 300", [target]))
+        assert calls == 1, target
+    _, calls = asyncio.run(smooth_verdict("click 500 300", [{"role": "button", "title": "Like"}], under="Delete"))
+    assert calls == 1
+
+
+def test_smooth_still_asks_when_the_focus_is_unknown():
+    v, _ = asyncio.run(smooth_verdict('type "hi there"'))
+    assert v.action == "confirm" and "unknown" in v.reason
+
+
+def test_only_the_app_that_started_the_brain_gets_smooth():
+    async def run(owner):
+        kwargs = {} if owner else {"owner_token": None}
+        async with client("background", safety_check="smooth", **kwargs) as (ws, s):
+            return s.safety_check
+
+    assert asyncio.run(run(True)) == "smooth"
+    assert asyncio.run(run(False)) == "careful"
+
+
+def test_the_log_names_the_kind_of_rule_that_asked_never_the_target():
+    from freefall.safety.gate import ask_class
+
+    assert ask_class('target is button "Post" (confirmed by user)') == "risky_name"
+    assert ask_class("the focused element is unknown (not confirmed)") == "focus_unknown"
+    assert ask_class('the focused element is field "x", where Return may send (confirmed by user)') == "return_may_send"
+    assert ask_class("sends: control+return (not confirmed)") == "send_keys"
+    assert ask_class("risk 0.80 >= 0.5 (confirmed by user)") == "score"
+    assert ask_class("") is None and ask_class("fast path: field") is None

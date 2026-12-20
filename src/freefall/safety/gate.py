@@ -1644,6 +1644,9 @@ class SafetyGate:
         # last reported it, or None (not this choice, no Private app, a stale
         # report). Set by the server; None leaves every line on the decider.
         self.quick_focus: Callable[[], dict | None] | None = None
+        # The app's "smooth" safety check (see SMOOTH_ACTION_ROLES): off
+        # unless the session that started the brain asks for it.
+        self.smooth = False
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -1845,6 +1848,34 @@ class SafetyGate:
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 
+    def smooth_floor(self, cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
+        """`floor` for the smooth check: a risky name on an action control,
+        or a button in a risky dialog (unless it backs out), still asks."""
+        for el in SafetyGate._elements(cmd, targets):
+            role = str(el.get("role") or "")
+            if role in SMOOTH_ACTION_ROLES and any(smooth_risky(n) for n in element_names(el)):
+                return f"target is {element_describe(el)}"
+            dialog = element_dialog(el)
+            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+                return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
+        if under and not targets and smooth_risky(under):
+            return f"target is {under}"
+        return ""
+
+    def smooth_allow(self, cmd: Command, under: str, targets: Sequence[dict], held: Iterable[str]) -> str | None:
+        """Smooth: a click or press on named controls, none risky, in no
+        dialog, with nothing held, needs no risk score. Unnamed targets (an
+        icon only the screenshot shows) still go to the decider."""
+        if cmd.verb not in ("click", "double", "el_press") or self.held_keys(held) or self.mouse_held(held):
+            return None
+        els = self._elements(cmd, targets)
+        if not els or (under and risky(under)):
+            return None
+        for el in els:
+            if not element_name(el) or element_dialog(el) or any(risky(n) for n in element_names(el)):
+                return None
+        return "a named control"
+
     @staticmethod
     def fast_field(el: object) -> bool:
         """An ordinary named text field the fast path may act on."""
@@ -1998,11 +2029,15 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            if self.smooth and allow_fast:
+                why = self.smooth_allow(cmd, under, targets, held)
+                if why is not None:
+                    return Verdict("allow", f"smooth: {why}", None, 0.0, "smooth", fast=True)
             quick = self.quick_typing(cmd, held) if allow_fast else None
             if quick is not None:
                 targets = [*targets, quick]
             score, ms, backend = await self.risk(cmd, frame, context, under, targets, offline=quick is not None)
-            floor = self.floor(cmd, under, targets)
+            floor = self.smooth_floor(cmd, under, targets) if self.smooth else self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
             if not floor and presses_return(cmd):
@@ -2014,7 +2049,14 @@ class SafetyGate:
                 # an editor app the client named.
                 plain = self.keys_down(cmd, held) <= {"return", "shift"}
                 editor = app if plain and self.platform == "macos" else None
-                field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
+                field = next(
+                    (
+                        el
+                        for el in self._elements(cmd, targets)
+                        if return_may_send(el, editor) and (not self.smooth or smooth_return_may_send(el))
+                    ),
+                    None,
+                )
                 if field is not None:
                     # Worded so the confirmation names it (dispatch.ask).
                     floor = f"the focused element is {element_describe(field)}, where Return may send"
@@ -2149,6 +2191,59 @@ class SafetyGate:
                     self.held.discard(cmd.args["key"])
             self.track_line(cmd)
         return v
+
+
+# Smooth (the app's safety_check "smooth"): ask only before an action that
+# cannot be taken back. A button, menu item or link whose name is a risk word
+# still asks (Post, Send, Delete, Pay, Buy), and so does a button in a risky
+# dialog; words that only open something (Reply, Forward, Sign in, Log in)
+# do not, nor does clicking a text box or a post that merely mentions one.
+SMOOTH_ACTION_ROLES = frozenset(
+    {"button", "menuitem", "link", "AXButton", "AXMenuItem", "AXMenuButton", "AXLink", "AXPopUpButton"}
+)
+SMOOTH_OPENERS = re.compile(
+    r"\b(repl(?:y|ies|ying)(?:\s+all)?|forward(?:s|ing)?|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?)\b",
+    re.I,
+)
+# What Return may send in, read from a text box's names and surroundings.
+SMOOTH_SENDS = CHAT_LIKE
+
+
+def smooth_risky(name: str) -> bool:
+    """A risk word in a control's name once the words that only open a
+    composer or a sign-in form are left out."""
+    return risky(SMOOTH_OPENERS.sub(" ", normalize(name)))
+
+
+def smooth_return_may_send(el: dict) -> bool:
+    """Smooth: Return in this text box may send: it is unnamed, or it or what
+    is around it reads like a chat, a comment or a post."""
+    around = [n.replace("_", " ") for n in element_surroundings(el)]
+    return not element_name(el) or any(SMOOTH_SENDS.search(n) for n in around)
+
+
+def ask_class(reason: str) -> str | None:
+    """Which kind of rule asked the user, for logs that must not hold app or
+    element names: None when the user was not asked."""
+    if not reason.endswith(("(confirmed by user)", "(not confirmed)")):
+        return None
+    for prefix, kind in (
+        ("deletes:", "delete_keys"),
+        ("sends:", "send_keys"),
+        (CLOSE_REASON, "close_keys"),
+        (SYSTEM_REASON, "system_keys"),
+        ("no usable risk score", "no_score"),
+        ("risk ", "score"),
+        ("target is ", "risky_name"),
+        ("the focused element is unknown", "focus_unknown"),
+        ("the focused element is ", "return_may_send"),
+        ("multiline text", "multiline"),
+        ("a key or mouse button is held", "held"),
+        ("the typed line is over", "long_line"),
+    ):
+        if reason.startswith(prefix):
+            return kind
+    return "other"
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:

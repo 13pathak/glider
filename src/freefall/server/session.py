@@ -53,7 +53,7 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 #   step checks) keep the configured decider: the offline one cannot see
 #   the screen and would answer them at random.
 # Only the app that started the brain picks anything but careful.
-SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline")
+SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline", "smooth")
 FAST_DECIDER = "openai:gpt-6-luna"
 from . import routines
 
@@ -504,7 +504,7 @@ class Session:
         # loosens it. A choice it cannot have (no OpenAI key, or the decider
         # was kept on this computer) stays careful: session.created says so.
         self.safety_check = "careful"
-        if check in ("quick_typing", "offline") and self.owner:
+        if check in ("quick_typing", "offline", "smooth") and self.owner:
             self.safety_check = check
         elif check == "fast_model" and self.owner and self.fast_decider_ok():
             self.safety_check = check
@@ -1069,7 +1069,10 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
-        if self.safety_check == "quick_typing" and not self.local:
+        if self.safety_check == "smooth":
+            # Asks only before what cannot be taken back (gate.smooth_floor).
+            b.gate.smooth = True
+        if self.safety_check in ("quick_typing", "smooth") and not self.local:
             # Read at check time: the mode can change, and a report older
             # than the last focus move is None (client_focus).
             b.gate.quick_focus = lambda: (
@@ -1453,7 +1456,7 @@ class Session:
 
     # The parts of a direct command's timing that say where its time went;
     # never the typed text or a client error (like _log_instant).
-    LIVE_TIMING_KEYS = ("verdict", "risk", "risk_ms", "risk_backend", "check_ms", "refocus_ms")
+    LIVE_TIMING_KEYS = ("verdict", "asked", "risk", "risk_ms", "risk_backend", "check_ms", "refocus_ms")
 
     def _log_live_act(self, t0, t1, timings):
         """Where a Live act's time went: the wait for a frame newer than the
