@@ -67,6 +67,13 @@ ACT_LINE_LIMIT = 12
 PAGE_SCROLL = re.compile(r"^scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?\s*$", re.I)
 PAGE_SCROLL_STEP_PX = 480
 PAGE_SCROLL_MAX_STEPS = 10
+# Only clear one-step requests. Do not infer a limit for browsing, a
+# multi-step task, an incomplete transcript, or an unfamiliar language.
+SINGLE_SCROLL = re.compile(
+    r"(?:please\s+)?(?:scroll(?: (?:up|down))?(?: a (?:little|bit)| once)?|"
+    r"(?:(?:go |scroll )?to )?(?:the )?next post)(?: please)?[.!?]*",
+    re.I,
+)
 # A target is looked for again for this long when the screen may still be
 # changing (an action just ran, or a frame changed lately): the control is
 # often about to appear. On a still screen one look is enough.
@@ -77,9 +84,21 @@ _FINDS: contextvars.ContextVar[list | None] = contextvars.ContextVar("live_finds
 
 
 REPEAT_S = 6.0
+REPEAT_LIMIT = 3
 REPEAT_SKIPPED = (
     "Not run again: this exact act just worked. The screen may take a moment to show it; wait for the user."
 )
+
+
+def _one_page_scroll(batch: tuple[str, ...]) -> str | None:
+    """Collapse only page scrolls and their waits. Leave mixed commands intact."""
+    first = None
+    for line in batch:
+        if match := PAGE_SCROLL.fullmatch(line.strip()):
+            first = first or f"scroll {match.group(1)}"
+        elif not re.fullmatch(r"wait\s+\d+", line.strip(), re.I):
+            return None
+    return first
 
 
 def act_key(args: dict) -> tuple[str, ...]:
@@ -88,7 +107,25 @@ def act_key(args: dict) -> tuple[str, ...]:
     lines = args.get("lines") or []
     if isinstance(lines, str):
         lines = lines.splitlines()
-    return tuple(" ".join(str(line).split()).lower() for line in lines if str(line).strip())
+    key = []
+    for line in lines:
+        parts = str(line).split(maxsplit=1)
+        if not parts:
+            continue
+        verb = VERB_ALIASES.get(parts[0].lower(), parts[0].lower())
+        tail = parts[1].rstrip() if len(parts) > 1 else ""
+        # Shortcuts are case insensitive. Text, URLs and target labels are data.
+        if verb == "press" and not tail.startswith("#"):
+            tail = " ".join(tail.lower().split())
+        key.append(f"{verb} {tail}" if tail else verb)
+    return tuple(key)
+
+
+@dataclass
+class _LastAct:
+    key: tuple[str, ...]
+    finished: float
+    skips: int = 0
 
 
 def fail_kind(error: object) -> str:
@@ -100,6 +137,7 @@ def fail_kind(error: object) -> str:
         return m.group(1)
     low = e.lower()
     for key, kind in (
+        ("skipped: interrupted", "interrupted"),
         ("could not find", "not_found"),
         ("unknown ref", "unknown_ref"),
         ("not raw coordinates", "raw_coordinates"),
@@ -366,9 +404,10 @@ class LiveAgent:
         # server delivers again, after a reconnect, gets its answer again
         # and never runs a second time.
         self._answered: dict[str, dict] = {}
-        # The last act's lines, when it ended and whether it worked: the same
-        # act again before the user speaks is not run (see _repeat).
-        self._last_act: tuple[tuple[str, ...], float, bool] | None = None
+        self._last_act: _LastAct | None = None
+        self._sent_frame_t: float | None = None
+        self._single_scroll = False
+        self._scrolled = False
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -493,6 +532,7 @@ class LiveAgent:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
             if await self.backend.send_frame(send, note):
+                self._sent_frame_t = f.t
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
@@ -565,7 +605,9 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final:
-                self._last_act = None  # the user spoke: the same act may be wanted again
+                self._last_act = None
+                self._single_scroll = bool(SINGLE_SCROLL.fullmatch(ev.text.strip()))
+                self._scrolled = False
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
@@ -585,6 +627,7 @@ class LiveAgent:
                 self._last_act = None  # the user spoke: the same act may be wanted again
             if ev.active:
                 self.user_text = ""
+                self._single_scroll = self._scrolled = False
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
@@ -649,12 +692,10 @@ class LiveAgent:
             "draw": self.tool_draw,
         }.get(ev.name)
         _FINDS.set([])
-        key = act_key(ev.args) if ev.name == "act" else None
+        # Sample at request time. A newer frame may be sent while this call runs.
+        frame_t = self._sent_frame_t
         try:
-            if key and self._repeat(key, t0):
-                result = {"ok": True, "done": [], "repeat": True, "note": REPEAT_SKIPPED}
-            else:
-                result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
+            result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
             if ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
@@ -670,29 +711,30 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
-        if key:
-            self._last_act = (key, done, bool(result.get("ok", True)))
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
-        self._log_tool(ev, t0, done, result, voice_t)
+        self._log_tool(ev, t0, done, result, voice_t, frame_t)
         await self._reply(ev, result)
 
-    def _repeat(self, key: tuple[str, ...], now: float) -> bool:
-        """Whether this act repeats the last one, which worked, with no word
-        from the user since and within REPEAT_S of it: Live sometimes sends a
-        step again before the screen shows it done (three new tabs, the same
-        address typed fifteen times). A retry after a failure still runs, and
-        so does scrolling, which Live is told to resend while browsing."""
+    def _repeat(self, key: tuple[str, ...]) -> dict | None:
+        """Called under act_lock. Only real executions start a six-second window."""
         last = self._last_act
-        if last is None or last[0] != key or not last[2] or now - last[1] > REPEAT_S:
-            return False
-        return not all(line.split(maxsplit=1)[0] in ("scroll", "wait") for line in key)
+        if last is None or last.key != key:
+            return None
+        if last.skips < REPEAT_LIMIT and self.s.clock.now() - last.finished > REPEAT_S:
+            return None
+        last.skips += 1
+        # A sustained loop stays blocked for this act until speech or a different act.
+        note = REPEAT_SKIPPED if last.skips < REPEAT_LIMIT else "Stop retrying. End this turn and wait for the user."
+        return {"ok": True, "done": [], "repeat": True, "skips": last.skips, "note": note}
 
-    def _log_tool(self, ev: LiveEvent, t0: float, done: float, result: dict, voice_t: float) -> None:
+    def _log_tool(
+        self, ev: LiveEvent, t0: float, done: float, result: dict, voice_t: float, frame_t: float | None
+    ) -> None:
         """One `live_tool` run-log event per tool call, so a slow Live action
         shows where its time went: `after_voice_ms` is from the last voiced
         audio the brain got to the model's call (end-of-speech wait, the
@@ -710,10 +752,14 @@ class LiveAgent:
             "after_vad_end_ms": round((t0 - ends[-1]) * 1000) if ends else None,
             "ok": bool(result.get("ok", True)),
         }
+        if frame_t is not None:
+            fields["sent_frame_age_ms"] = max(0, round((t0 - frame_t) * 1000))
         if not fields["ok"]:
             fields["fail"] = fail_kind(result.get("error"))
         if result.get("repeat"):
-            fields["repeat"] = True  # not run: the same act again (see _repeat)
+            fields["repeat"] = True
+            if "skips" in result:
+                fields["repeat_count"] = result["skips"]
         finds = _FINDS.get()
         if finds:
             # Each lookup's tier (ax, ax+choice, grounder:..., miss) and ms.
@@ -840,7 +886,7 @@ class LiveAgent:
                     abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
                 )
                 if not near:
-                    return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
+                    return None, f'{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates'
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -859,6 +905,17 @@ class LiveAgent:
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
+            # Check after the queue and publish success before releasing the same
+            # lock. Two overlapping requests must never both pass the check.
+            scroll = _one_page_scroll(batch) if self._single_scroll else None
+            if scroll:
+                if self._scrolled:
+                    return {"ok": True, "done": [], "repeat": True, "note": "Already scrolled once. Wait for the user."}
+                batch = (scroll,)
+            key = act_key({"lines": batch})
+            if skipped := self._repeat(key):
+                return skipped
+            self._last_act = None  # a failure or cancellation must allow a retry
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -881,7 +938,11 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
-        return {"ok": True, "done": done}
+            if scroll:
+                self._scrolled = True
+            if any(line.split(maxsplit=1)[0] not in ("scroll", "wait") for line in key):
+                self._last_act = _LastAct(key, self.s.clock.now())
+            return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
