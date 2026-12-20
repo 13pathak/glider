@@ -32,7 +32,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from .resolve import Found, Resolver
+from .resolve import Found, Resolver, looks_like_browser
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -55,6 +55,8 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
+In a browser use its keys, never toolbar clicks: {"ctrl" if sys.platform != "darwin" else "cmd"}+t new tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+l address bar, {"ctrl" if sys.platform != "darwin" else "cmd"}+r reload, {"alt+left" if sys.platform != "darwin" else "cmd+["} back, ctrl+tab / ctrl+shift+tab next / previous tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+shift+t reopen a closed tab. Extension buttons sit next to them and can be named anything.
+
 Close a pop-up, menu or compose box with press escape (or its close button); never press ctrl+w or ctrl+f4 unless the user asks to close a tab: they close the whole tab.
 
 An act that returns ok is done, even if the screen takes a moment to show it: never send the same act again unless the user asks.
@@ -67,13 +69,26 @@ ACT_LINE_LIMIT = 12
 PAGE_SCROLL = re.compile(r"^scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?\s*$", re.I)
 PAGE_SCROLL_STEP_PX = 480
 PAGE_SCROLL_MAX_STEPS = 10
-# Only clear one-step requests. Do not infer a limit for browsing, a
-# multi-step task, an incomplete transcript, or an unfamiliar language.
-SINGLE_SCROLL = re.compile(
-    r"(?:please\s+)?(?:scroll(?: (?:up|down))?(?: a (?:little|bit)| once)?|"
-    r"(?:(?:go |scroll )?to )?(?:the )?next post)(?: please)?[.!?]*",
+# Page scrolling is one scroll per thing the user says, unless their words
+# (every fragment heard since they started speaking: the transcript arrives
+# in pieces, often after Live has acted) ask for more. "A little" is a
+# shorter scroll.
+KEEP_SCROLLING = re.compile(
+    r"\b(?:keep|continu\w*|until|till|through|browse|several|few|times|twice|thrice|\d+)\b"
+    r"|\bto\s+the\s+(?:top|bottom|end)\b|\ball\s+the\s+way\b",
     re.I,
 )
+LITTLE_SCROLL = re.compile(r"\b(?:little|bit|slightly|tiny|smidge)\b", re.I)
+LITTLE_SCROLL_PX = 200
+# A click on the browser's new-tab button, however Live names it: the key is
+# certain, a toolbar click can land on an extension ("Checker Plus").
+NEW_TAB_TARGET = re.compile(
+    r"^(?:the\s+)?(?:(?:open\s+)?(?:a\s+)?new[\s-]+tab|plus|\+|add[\s-]+tab)"
+    r"(?:\s+(?:button|icon|sign))?(?:\s+(?:in|on|at)\s+(?:the\s+)?(?:tab\s*(?:bar|strip)|top|toolbar))?$",
+    re.I,
+)
+CLICK_TARGET = re.compile(r'^click\s+@"([^"]+)"\s*$', re.I)
+MOD_KEY = "ctrl" if sys.platform != "darwin" else "cmd"
 # A target is looked for again for this long when the screen may still be
 # changing (an action just ran, or a frame changed lately): the control is
 # often about to appear. On a still screen one look is enough.
@@ -406,8 +421,11 @@ class LiveAgent:
         self._answered: dict[str, dict] = {}
         self._last_act: _LastAct | None = None
         self._sent_frame_t: float | None = None
-        self._single_scroll = False
+        # What the user said since they last started speaking (all fragments),
+        # and whether a page scroll already ran for it.
+        self._heard = ""
         self._scrolled = False
+        self._scroll_px = PAGE_SCROLL_STEP_PX
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -604,10 +622,9 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            self._heard = (self._heard + " " + ev.text)[-600:]
             if ev.final:
                 self._last_act = None
-                self._single_scroll = bool(SINGLE_SCROLL.fullmatch(ev.text.strip()))
-                self._scrolled = False
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
@@ -627,7 +644,8 @@ class LiveAgent:
                 self._last_act = None  # the user spoke: the same act may be wanted again
             if ev.active:
                 self.user_text = ""
-                self._single_scroll = self._scrolled = False
+                self._heard = ""
+                self._scrolled = False
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
@@ -826,6 +844,29 @@ class LiveAgent:
             finds.append([f.via if f else "miss", round((time.perf_counter() - t0) * 1000)])
         return f
 
+    async def _browser_keys(self, batch: tuple[str, ...]) -> tuple[str, ...]:
+        """A click on a browser's new-tab button becomes its key: the button is
+        small and sits next to extension buttons named anything. Only when the
+        screen is a browser (an address field and a page in its controls)."""
+        hits = [
+            i
+            for i, line in enumerate(batch)
+            if (m := CLICK_TARGET.match(line.strip())) and NEW_TAB_TARGET.match(m.group(1).strip())
+        ]
+        query = getattr(self.resolver, "ax_query", None)
+        if not hits or query is None:
+            return batch
+        try:
+            cands = await query()
+        except Exception:
+            return batch
+        if not cands or not looks_like_browser(cands):
+            return batch
+        out = list(batch)
+        for i in hits:
+            out[i] = f"press {MOD_KEY}+t"
+        return tuple(out)
+
     def _page_scroll(self, line: str) -> str | None:
         """`scroll down 2` -> a scroll at the middle of the newest frame."""
         m = PAGE_SCROLL.match(line)
@@ -835,7 +876,7 @@ class LiveAgent:
         if frame is None:
             return None
         steps = max(1, min(int(m.group(2) or 1), PAGE_SCROLL_MAX_STEPS))
-        px = steps * PAGE_SCROLL_STEP_PX
+        px = steps * self._scroll_px
         dx, dy = {"up": (0, -px), "down": (0, px), "left": (-px, 0), "right": (px, 0)}[m.group(1).lower()]
         return f"scroll {frame.width // 2} {frame.height // 2} {dx} {dy}"
 
@@ -886,7 +927,7 @@ class LiveAgent:
                     abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
                 )
                 if not near:
-                    return None, f'{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates'
+                    return None, f"{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates"
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -907,15 +948,17 @@ class LiveAgent:
                 return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
             # Check after the queue and publish success before releasing the same
             # lock. Two overlapping requests must never both pass the check.
-            scroll = _one_page_scroll(batch) if self._single_scroll else None
+            scroll = None if KEEP_SCROLLING.search(self._heard) else _one_page_scroll(batch)
             if scroll:
                 if self._scrolled:
                     return {"ok": True, "done": [], "repeat": True, "note": "Already scrolled once. Wait for the user."}
                 batch = (scroll,)
+            batch = await self._browser_keys(batch)
             key = act_key({"lines": batch})
             if skipped := self._repeat(key):
                 return skipped
             self._last_act = None  # a failure or cancellation must allow a retry
+            self._scroll_px = LITTLE_SCROLL_PX if scroll and LITTLE_SCROLL.search(self._heard) else PAGE_SCROLL_STEP_PX
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -940,6 +983,7 @@ class LiveAgent:
                         return {"ok": False, "done": done, "error": status}
             if scroll:
                 self._scrolled = True
+                self._scroll_px = PAGE_SCROLL_STEP_PX
             if any(line.split(maxsplit=1)[0] not in ("scroll", "wait") for line in key):
                 self._last_act = _LastAct(key, self.s.clock.now())
             return {"ok": True, "done": done}

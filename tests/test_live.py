@@ -1483,7 +1483,9 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
         await call("c3", ["Press  CTRL+T "])  # same act, other spacing and case
         assert len(ran) == 1
         assert replies[1]["ok"] and replies[1]["repeat"]
-        # Another act runs, and so does scrolling sent again.
+        # Another act runs, and so does scrolling sent again when the user
+        # asked to keep going (the transcript also lets the same act run).
+        await agent._on_event(LiveEvent("transcript_in", text="keep scrolling", final=False))
         await call("c4", ["scroll down", "wait 1200", "scroll down"])
         await call("c5", ["scroll down", "wait 1200", "scroll down"])
         assert ran[1:] == [["scroll down"], ["wait 1200"], ["scroll down"]] * 2
@@ -1575,8 +1577,17 @@ def test_repeat_window_and_loop_limit_preserve_distinct_payloads():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("request_text", ["Scroll a little.", "Go to the next post", "scroll down"])
-def test_single_scroll_is_one_step_across_batches_and_calls(request_text):
+@pytest.mark.parametrize(
+    "request_text, px",
+    [
+        ("Scroll a little.", 200),
+        ("Go to the next post", 480),
+        ("scroll down", 480),
+        ("Can you scroll a little?", 200),
+        ("Scroll down to the next post.", 480),
+    ],
+)
+def test_single_scroll_is_one_step_across_batches_and_calls(request_text, px):
     async def run():
         s, _ = local_session()
         agent = LiveAgent(s, FakeLiveBackend(), None, None)
@@ -1585,9 +1596,98 @@ def test_single_scroll_is_one_step_across_batches_and_calls(request_text):
         lines = ["scroll down 3", "wait 1200", "scroll down"]
         assert (await agent.tool_act(lines))["done"]
         assert (await agent.tool_act(["scroll down"]))["repeat"]
-        s.live_act.assert_awaited_once_with(["scroll 640 415 0 480"])
+        s.live_act.assert_awaited_once_with([f"scroll 640 415 0 {px}"])
         await agent._on_event(LiveEvent("transcript_in", text="keep scrolling", final=True))
         assert len((await agent.tool_act(lines))["done"]) == 3
         assert len((await agent.tool_act(lines))["done"]) == 3
 
     asyncio.run(run())
+
+
+def test_one_scroll_per_utterance_even_from_fragments_or_no_transcript():
+    """The transcript arrives in pieces and often after Live has acted: one
+    scroll is the default, not something a full sentence must turn on."""
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        s.live_act = AsyncMock(return_value=["scroll (ok)"])
+        lines = ["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"]
+        # No transcript yet: one scroll, and nothing more until the user speaks.
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("activity", active=False))
+        assert len((await agent.tool_act(lines))["done"]) == 1
+        assert (await agent.tool_act(lines))["repeat"]
+        # A late fragment does not reset it.
+        await agent._on_event(LiveEvent("transcript_in", text="Scroll down", final=False))
+        await agent._on_event(LiveEvent("transcript_in", text=" a little bit.", final=True))
+        assert (await agent.tool_act(lines))["repeat"]
+        assert s.live_act.await_count == 1
+        # Next utterance, in two pieces: a short scroll.
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("transcript_in", text="Scroll", final=False))
+        await agent._on_event(LiveEvent("transcript_in", text=" a little bit.", final=True))
+        await agent._on_event(LiveEvent("activity", active=False))
+        assert len((await agent.tool_act(lines))["done"]) == 1
+        assert s.live_act.await_args.args[0] == ["scroll 640 415 0 200"]
+        # Asking for more lets every batch run.
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("transcript_in", text="Keep", final=False))
+        await agent._on_event(LiveEvent("transcript_in", text=" scrolling till the end", final=True))
+        assert len((await agent.tool_act(lines))["done"]) == 5
+        assert len((await agent.tool_act(lines))["done"]) == 5
+        # A scroll mixed with other steps is left alone.
+        await agent._on_event(LiveEvent("activity", active=True))
+        s.live_act = AsyncMock(return_value=["press (ok)", "scroll (ok)", "scroll (ok)"])
+        assert len((await agent.tool_act(["press space", "scroll down", "scroll down"]))["done"]) == 3
+
+    asyncio.run(run())
+
+
+BROWSER_CONTROLS = [
+    dict(role="field", label="Address and search bar", x=251, y=58, w=1329, h=36),
+    dict(role="button", title="New tab", x=300, y=10, w=32, h=32),
+    dict(role="button", title="Instagram: catch up - Checker Plus for Gmail", x=1728, y=58, w=24, h=24),
+    dict(role="document", title="Home / X", x=0, y=101, w=1920, h=978),
+]
+
+
+@pytest.mark.parametrize(
+    "target", ["plus button in the tab bar", "New tab button", "+", "the new tab icon", "plus button"]
+)
+def test_a_browser_new_tab_click_becomes_its_key(target):
+    from freefall.live.agent import MOD_KEY
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+
+        class R:
+            async def ax_query(self):
+                return BROWSER_CONTROLS
+
+        agent.resolver = R()
+        assert await agent._browser_keys((f'click @"{target}"',)) == (f"press {MOD_KEY}+t",)
+        # Anything else, or an app that is not a browser, is left alone.
+        assert await agent._browser_keys(('click @"New tab group"',)) == ('click @"New tab group"',)
+
+        class NotBrowser:
+            async def ax_query(self):
+                return [c for c in BROWSER_CONTROLS if c["role"] != "field"]
+
+        agent.resolver = NotBrowser()
+        assert await agent._browser_keys((f'click @"{target}"',)) == (f'click @"{target}"',)
+
+    asyncio.run(run())
+
+
+def test_an_exact_name_beats_a_smaller_control_with_more_words():
+    from freefall.live.resolve import match_ax
+
+    cands = [
+        dict(role="button", title="New tab", x=300, y=10, w=32, h=32),
+        dict(role="button", title="New Tab Redirect", x=1728, y=58, w=24, h=24),
+    ]
+    assert match_ax("New tab button", cands)[0]["title"] == "New tab"
+    cands[1]["title"] = "New Tab Plus"
+    assert match_ax("New tab button", cands)[0]["title"] == "New tab"

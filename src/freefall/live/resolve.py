@@ -224,6 +224,27 @@ def outside_page(candidates: list[dict], target_words: list[str]) -> set[int]:
     return out
 
 
+def looks_like_browser(candidates: list[dict]) -> bool:
+    """A web browser in front: a page (document) and an address field
+    ("Address and search bar", "Search with Google or enter address")."""
+    page = any(role_of(c) in PAGE_ROLES for c in candidates)
+    return page and any(
+        role_of(c) in FIELD_ROLES | {"AXComboBox"} and "address" in candidate_text(c).lower() for c in candidates
+    )
+
+
+def name_fit(target_words: list[str], c: dict) -> float:
+    """How much of the control's own name the description covers: "New tab"
+    fits "new tab button" fully, "New Tab Redirect" two thirds. Breaks ties
+    so an exact name beats a longer one that also contains the words."""
+    name = next((str(c[k]) for k in ("title", "label", "placeholder") if c.get(k)), "")
+    nw = words(name)
+    if not nw or not target_words:
+        return 0.0
+    tw = set(target_words)
+    return sum(1 for w in nw if w in tw) / len(nw)
+
+
 def role_of(c: dict) -> str:
     role = c.get("role", "")
     return CLIENT_ROLES.get(role, role)
@@ -279,15 +300,17 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if best < threshold:
         return None
     if ordinal is None:
-        # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the
-        # smallest (a box around many items carries all their names, as
-        # Google Drive's file grid does, and its centre is some other item),
-        # then the higher.
+        # Equal matches: the one whose own name the description covers best
+        # ("New tab" over "New Tab Redirect"), then what sits in an open menu,
+        # popover, sheet or dialog (it is on top; the one behind may be
+        # covered), then the smallest (a box around many items carries all
+        # their names, as Google Drive's file grid does, and its centre is
+        # some other item), then the higher.
         s, c = max(
             scored,
             key=lambda sc: (
                 sc[0],
+                round(name_fit(content, sc[1]), 3),
                 bool(sc[1].get("layer")),
                 -max(sc[1].get("w", 0), 0) * max(sc[1].get("h", 0), 0),
                 -sc[1].get("y", 0),
