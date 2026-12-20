@@ -872,12 +872,7 @@ def test_a_repeat_guard_skip_counts_as_not_run():
 def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
     async def run(name):
         s, _ = local_session()
-        agent = LiveAgent.__new__(LiveAgent)
-        agent.s = s
-        agent.refs = {}
-        agent.act_lock = asyncio.Lock()
-        agent.denials = 0
-        agent.last_act_t = None
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
         seen = []
 
         async def live_act(lines):
@@ -899,12 +894,7 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
 def test_tool_act_does_not_stop_after_typing_those_words():
     async def run():
         s, _ = local_session()
-        agent = LiveAgent.__new__(LiveAgent)
-        agent.s = s
-        agent.refs = {}
-        agent.act_lock = asyncio.Lock()
-        agent.denials = 0
-        agent.last_act_t = None
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
         seen = []
 
         async def live_act(lines):
@@ -1470,11 +1460,13 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
         ran: list = []
         ok = {"v": True}
 
-        async def act(lines=()):
+        async def act(lines):
             ran.append(list(lines))
-            return {"ok": True, "done": list(lines)} if ok["v"] else {"ok": False, "error": "could not find it"}
+            return ["press ctrl+t (ok)" if ok["v"] else "busy: retry"]
 
-        agent.tool_act = act  # type: ignore[method-assign]
+        # Keep the real queue, duplicate guard and batch handling in this test.
+        s.live_act = act
+        agent._resolve_line = AsyncMock(side_effect=lambda line: (line, None))
         replies: list = []
 
         async def reply(cid, name, result):
@@ -1494,26 +1486,27 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
         # Another act runs, and so does scrolling sent again.
         await call("c4", ["scroll down", "wait 1200", "scroll down"])
         await call("c5", ["scroll down", "wait 1200", "scroll down"])
-        assert len(ran) == 3
+        assert ran[1:] == [["scroll down"], ["wait 1200"], ["scroll down"]] * 2
+        ran.clear()
         # The user speaks: the same act may be wanted again.
         await call("c6", tab)
         await call("c7", tab)
-        assert len(ran) == 4
+        assert len(ran) == 1
         await agent._on_event(LiveEvent("activity", active=True))
         await agent._on_event(LiveEvent("activity", active=False))
         await call("c8", tab)
-        assert len(ran) == 5
+        assert len(ran) == 2
         # After a failure the retry runs.
         ok["v"] = False
         await call("c9", ['click @"Like"'])
         await call("c10", ['click @"Like"'])
-        assert len(ran) == 7
+        assert len(ran) == 4
         # Long after, it runs again.
         ok["v"] = True
         await call("c11", tab)
-        agent._last_act = (agent._last_act[0], agent._last_act[1] - REPEAT_S - 1, True)
+        agent._last_act.finished -= REPEAT_S + 1
         await call("c12", tab)
-        assert len(ran) == 9
+        assert len(ran) == 6
         await s.live_stop()
 
     asyncio.run(run())
@@ -1523,3 +1516,78 @@ def test_act_lines_compare_by_words_and_case():
     from freefall.live.agent import act_key
 
     assert act_key({"lines": 'type "secret"\n press enter'}) == ('type "secret"', "press enter")
+
+
+def test_overlapping_identical_acts_share_one_execution_and_log_only_metadata():
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        entered, release = asyncio.Event(), asyncio.Event()
+        events = []
+        s.telemetry = Mock(event=lambda kind, **fields: events.append(fields))
+        agent._sent_frame_t = s.clock.now() - 0.5
+
+        async def execute(lines):
+            entered.set()
+            await release.wait()
+            return ["type (ok)"]
+
+        s.live_act = AsyncMock(side_effect=execute)
+        args = {"lines": ['type "PRIVATE  Data"']}
+        first = asyncio.create_task(agent._tool(LiveEvent("tool_call", name="act", call_id="a", args=args)))
+        await asyncio.wait_for(entered.wait(), 1)
+        second = asyncio.create_task(agent._tool(LiveEvent("tool_call", name="act", call_id="b", args=args)))
+        await asyncio.sleep(0)
+        assert not second.done()
+        agent._sent_frame_t = s.clock.now()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second), 1)
+        s.live_act.assert_awaited_once()
+        assert agent._answered["b"]["repeat"] and agent._answered["b"]["done"] == []
+        assert events[1]["repeat_count"] == 1 and events[1]["repeat"]
+        assert events[0]["sent_frame_age_ms"] >= 500
+        assert "private" not in json.dumps(events).lower()
+
+    asyncio.run(run())
+
+
+def test_repeat_window_and_loop_limit_preserve_distinct_payloads():
+    from freefall.live.agent import REPEAT_LIMIT, REPEAT_S
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        s.live_act = AsyncMock(return_value=["type (ok)"])
+        for line in ['type "One  two"', 'type "one  two"', 'type "one two"']:
+            assert (await agent.tool_act([line]))["done"]
+        assert s.live_act.await_count == 3
+        last = agent._last_act
+        finished = last.finished
+        for i in range(REPEAT_LIMIT):
+            assert (await agent.tool_act([line]))["skips"] == i + 1
+        assert last.finished == finished
+        last.finished -= REPEAT_S + 1
+        assert (await agent.tool_act([line]))["repeat"]
+        await agent._on_event(LiveEvent("transcript_in", text="again", final=True))
+        assert (await agent.tool_act([line]))["done"]
+        assert s.live_act.await_count == 4
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("request_text", ["Scroll a little.", "Go to the next post", "scroll down"])
+def test_single_scroll_is_one_step_across_batches_and_calls(request_text):
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        s.live_act = AsyncMock(return_value=["scroll (ok)"])
+        await agent._on_event(LiveEvent("transcript_in", text=request_text, final=True))
+        lines = ["scroll down 3", "wait 1200", "scroll down"]
+        assert (await agent.tool_act(lines))["done"]
+        assert (await agent.tool_act(["scroll down"]))["repeat"]
+        s.live_act.assert_awaited_once_with(["scroll 640 415 0 480"])
+        await agent._on_event(LiveEvent("transcript_in", text="keep scrolling", final=True))
+        assert len((await agent.tool_act(lines))["done"]) == 3
+        assert len((await agent.tool_act(lines))["done"]) == 3
+
+    asyncio.run(run())
