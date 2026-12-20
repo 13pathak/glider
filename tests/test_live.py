@@ -1484,7 +1484,7 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
         assert len(ran) == 1
         assert replies[1]["ok"] and replies[1]["repeat"]
         # Another act runs, and so does scrolling sent again when the user
-        # asked to keep going (the transcript also lets the same act run).
+        # asked to keep going.
         await agent._on_event(LiveEvent("transcript_in", text="keep scrolling", final=False))
         await call("c4", ["scroll down", "wait 1200", "scroll down"])
         await call("c5", ["scroll down", "wait 1200", "scroll down"])
@@ -1570,7 +1570,11 @@ def test_repeat_window_and_loop_limit_preserve_distinct_payloads():
         assert last.finished == finished
         last.finished -= REPEAT_S + 1
         assert (await agent.tool_act([line]))["repeat"]
+        # A late transcript is not new speech: still not run.
         await agent._on_event(LiveEvent("transcript_in", text="again", final=True))
+        assert (await agent.tool_act([line]))["repeat"]
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("activity", active=False))
         assert (await agent.tool_act([line]))["done"]
         assert s.live_act.await_count == 4
 

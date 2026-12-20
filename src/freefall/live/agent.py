@@ -652,8 +652,8 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             self._heard = (self._heard + " " + ev.text)[-600:]
-            if ev.final:
-                self._last_act = None
+            # Not a reason to allow a repeat: the transcript can arrive seconds
+            # after the user stopped talking. Speech itself (activity) is.
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
