@@ -45,6 +45,7 @@ Tools:
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
+  To keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).

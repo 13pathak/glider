@@ -193,3 +193,13 @@ def test_failed_calls_are_logged_by_kind_never_by_text():
     assert fail_kind(BARGED_IN) == "barged_in"
     assert fail_kind("TimeoutError: ") == "TimeoutError"
     assert fail_kind("something new with secret words") == "other"
+
+
+def test_the_live_prompt_says_to_keep_scrolling_and_the_batch_runs():
+    from freefall.commands import parse_line
+    from freefall.live.agent import ACT_LINE_LIMIT, LIVE_PROMPT
+
+    assert "never stop after one scroll" in LIVE_PROMPT
+    batch = ["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"]
+    assert len(batch) <= ACT_LINE_LIMIT
+    assert parse_line("wait 1200") is not None
