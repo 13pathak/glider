@@ -123,6 +123,31 @@ class Found:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
 
 
+# The Windows and Linux clients name roles plainly (protocol: "button",
+# "field"); the matcher's role sets use the macOS names. Unmapped roles
+# (already AX names, or "group") stay as they are.
+CLIENT_ROLES = {
+    "button": "AXButton",
+    "field": "AXTextField",
+    "link": "AXLink",
+    "tab": "AXTab",
+    "menuitem": "AXMenuItem",
+    "cell": "AXCell",
+    "row": "AXRow",
+    "checkbox": "AXCheckBox",
+    "radio": "AXRadioButton",
+    "combobox": "AXComboBox",
+    "slider": "AXSlider",
+    "text": "AXStaticText",
+    "image": "AXImage",
+}
+
+
+def role_of(c: dict) -> str:
+    role = c.get("role", "")
+    return CLIENT_ROLES.get(role, role)
+
+
 def candidate_text(c: dict) -> str:
     return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
 
@@ -141,7 +166,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
             1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
         )
         s = hit / len(target_words)
-    role = c.get("role", "")
+    role = role_of(c)
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
     if role == "AXStaticText":
@@ -180,11 +205,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     group = [(s, c) for s, c in scored if s >= best - 0.15]
     counts: dict[str, int] = {}
     for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
+        counts[role_of(c)] = counts.get(role_of(c), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted(
-        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
-    )
+    group = sorted((c for _, c in group if role_of(c) == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
     if not group:
         return None
     i = len(group) - 1 if ordinal == -1 else ordinal - 1
@@ -289,9 +312,20 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0]
         if not usable:
             return None
+        if len(usable) > self.max_choices:
+            # The closest by name and role, not the first in the tree (on a web
+            # page those are the browser's own tabs and toolbar).
+            toks = words(target)
+            roles: set[str] | None = None
+            for t in toks:
+                if t in ROLE_WORDS:
+                    roles = (roles or set()) | ROLE_WORDS[t]
+            content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+            ranked = sorted(enumerate(usable), key=lambda ic: (-score_candidate(content, roles, ic[1]), ic[0]))
+            usable = [c for _, c in ranked[: self.max_choices]]
         # Reading order, numbered, so "second" and "below X" are answerable.
         usable.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
         options = [
