@@ -15,6 +15,7 @@ the screen; its function calls become Freefall line commands.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import re
 import sys
@@ -39,10 +40,11 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
+    click @"target"    double @"target"    move @"target"    scroll down    scroll up 2
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -55,6 +57,56 @@ Tools:
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
+# `scroll down` / `scroll up 3`: the page under the middle of the screen,
+# with no target to find. One step is about half a screen.
+PAGE_SCROLL = re.compile(r"^scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?\s*$", re.I)
+PAGE_SCROLL_STEP_PX = 480
+PAGE_SCROLL_MAX_STEPS = 10
+# A target is looked for again for this long when the screen may still be
+# changing (an action just ran, or a frame changed lately): the control is
+# often about to appear. On a still screen one look is enough.
+FIND_WAIT_S = 1.5
+STILL_S = 0.8
+# The lookups a tool call made (tier and ms only), for its live_tool log.
+_FINDS: contextvars.ContextVar[list | None] = contextvars.ContextVar("live_finds", default=None)
+
+
+def fail_kind(error: object) -> str:
+    """The kind of a failed tool call for the run log: a fixed word, never
+    the error text (it can hold a target's name or typed text)."""
+    e = str(error or "")
+    m = re.match(r"([A-Z][A-Za-z]*(?:Error|Exception|Timeout)):", e)
+    if m:
+        return m.group(1)
+    low = e.lower()
+    for key, kind in (
+        ("could not find", "not_found"),
+        ("unknown ref", "unknown_ref"),
+        ("not raw coordinates", "raw_coordinates"),
+        ("bad line", "bad_line"),
+        ("not a command", "bad_line"),
+        ("bad arguments", "bad_arguments"),
+        ("unknown tool", "unknown_tool"),
+        ("accepts at most", "too_many_lines"),
+        ("no lines", "no_lines"),
+        ("busy", "busy"),
+        ("said stop", "heard_stop"),
+        ("talking over", "barged_in"),
+        ("stopped by the user", "stopped"),
+        ("cancelled", "cancelled"),
+        ("off_target", "off_target"),
+        ("denied", "denied"),
+        ("refused", "refused"),
+        ("timeout", "timeout"),
+        ("timed out", "timeout"),
+        ("no screen frame", "no_frame"),
+        ("no answer", "no_answer"),
+    ):
+        if key in low:
+            return kind
+    return "other"
+
+
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
 # the client starts playing a little after the audio arrives here.
@@ -66,7 +118,7 @@ HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 TOOLS = [
     ToolSpec(
         "act",
-        'Run Freefall command lines in order (click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
+        'Run Freefall command lines in order (click @"target", type "text", press KEY, scroll down, scroll up 2, wait). Use @"description" or a find ref instead of coordinates.',
         {
             "type": "object",
             "properties": {
@@ -569,6 +621,7 @@ class LiveAgent:
             "task": self.tool_task,
             "draw": self.tool_draw,
         }.get(ev.name)
+        _FINDS.set([])
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -613,6 +666,12 @@ class LiveAgent:
             "after_vad_end_ms": round((t0 - ends[-1]) * 1000) if ends else None,
             "ok": bool(result.get("ok", True)),
         }
+        if not fields["ok"]:
+            fields["fail"] = fail_kind(result.get("error"))
+        finds = _FINDS.get()
+        if finds:
+            # Each lookup's tier (ax, ax+choice, grounder:..., miss) and ms.
+            fields["finds"] = finds[:8]
         if ev.name == "act":
             # Verbs only: typed text and element names stay out of the run log.
             lines = ev.args.get("lines") or []
@@ -640,7 +699,7 @@ class LiveAgent:
         return key
 
     async def tool_find(self, target: str = "") -> dict:
-        f = await self.resolver.find(target, wait_s=0.6)
+        f = await self._find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
         await self.s.emit(
@@ -652,8 +711,47 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
+    def _find_wait(self) -> float:
+        """How long a lookup may wait for its target to appear: none on a
+        screen that is still and was seen after the last action."""
+        ring = self.s.ring
+        newest = ring.newest()
+        if newest is None:
+            return FIND_WAIT_S
+        if self.last_act_t is not None and newest.t <= self.last_act_t + 0.15:
+            return FIND_WAIT_S  # no frame since the last action yet
+        last = ring.last_changed_t
+        if last is not None and self.s.clock.now() - last < STILL_S:
+            return FIND_WAIT_S
+        return 0.0
+
+    async def _find(self, target: str, wait_s: float | None = None) -> Found | None:
+        t0 = time.perf_counter()
+        wait = self._find_wait() if wait_s is None else min(wait_s, self._find_wait())
+        f = await self.resolver.find(target, wait_s=wait)
+        finds = _FINDS.get()
+        if finds is not None:
+            finds.append([f.via if f else "miss", round((time.perf_counter() - t0) * 1000)])
+        return f
+
+    def _page_scroll(self, line: str) -> str | None:
+        """`scroll down 2` -> a scroll at the middle of the newest frame."""
+        m = PAGE_SCROLL.match(line)
+        if not m:
+            return None
+        frame = self.s.ring.newest()
+        if frame is None:
+            return None
+        steps = max(1, min(int(m.group(2) or 1), PAGE_SCROLL_MAX_STEPS))
+        px = steps * PAGE_SCROLL_STEP_PX
+        dx, dy = {"up": (0, -px), "down": (0, px), "left": (-px, 0), "right": (px, 0)}[m.group(1).lower()]
+        return f"scroll {frame.width // 2} {frame.height // 2} {dx} {dy}"
+
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+        page = self._page_scroll(line)
+        if page is not None:
+            return page, None
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
@@ -667,7 +765,7 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
-                    f = await self.resolver.find(desc)
+                    f = await self._find(desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
                     self._ref(f)
@@ -752,7 +850,7 @@ class LiveAgent:
             line = line.strip()
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
-                f = await self.resolver.find(desc) if desc else self.refs.get(m.group(3))
+                f = await self._find(desc) if desc else self.refs.get(m.group(3))
                 if f is None:
                     return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
                 if desc:

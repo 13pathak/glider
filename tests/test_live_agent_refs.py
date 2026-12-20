@@ -126,3 +126,70 @@ def test_drag_rejects_ungrounded_destination_coordinates():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_page_scrolls_need_no_target_and_move_half_a_screen():
+    async def run():
+        s = _session()
+        calls = []
+
+        async def ax_query():
+            calls.append(1)
+            return FIXTURE
+
+        s.ax_query = ax_query
+        await s.live_start()
+        try:
+            a = s.live
+            out = {
+                line: await a._resolve_line(line)
+                for line in ("scroll down", "scroll up 2", "Scroll Down 99", "scroll left")
+            }
+        finally:
+            await s.live_stop()
+        return out, calls
+
+    out, calls = asyncio.run(run())
+    assert out["scroll down"] == ("scroll 640 415 0 480", None)
+    assert out["scroll up 2"] == ("scroll 640 415 0 -960", None)
+    assert out["Scroll Down 99"] == ("scroll 640 415 0 4800", None)  # at most 10 steps
+    assert out["scroll left"] == ("scroll 640 415 -480 0", None)
+    assert not calls, "a page scroll looks nothing up"
+
+
+def test_a_lookup_on_a_still_screen_does_not_wait_and_a_changing_one_does():
+    from freefall.live import agent as agent_mod
+
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            now = s.clock.now()
+            s.ring.last_changed_t = now - 5
+            still = a._find_wait()
+            s.ring.last_changed_t = now
+            changing = a._find_wait()
+            s.ring.last_changed_t = now - 5
+            a.last_act_t = s.clock.now()  # acted after the newest frame
+            after_act = a._find_wait()
+        finally:
+            await s.live_stop()
+        return still, changing, after_act
+
+    still, changing, after_act = asyncio.run(run())
+    assert still == 0.0
+    assert changing == after_act == agent_mod.FIND_WAIT_S
+
+
+def test_failed_calls_are_logged_by_kind_never_by_text():
+    from freefall.live.agent import BARGED_IN, HEARD_STOP, fail_kind
+
+    assert fail_kind("could not find 'Post button' on screen") == "not_found"
+    assert fail_kind("'click 1 2': use @\"description\" or a find ref, not raw coordinates") == "raw_coordinates"
+    assert fail_kind("bad line 'scroll x': scroll needs X Y DX DY") == "bad_line"
+    assert fail_kind("busy: another action is running (task stop to cancel it)") == "busy"
+    assert fail_kind(HEARD_STOP) == "heard_stop"
+    assert fail_kind(BARGED_IN) == "barged_in"
+    assert fail_kind("TimeoutError: ") == "TimeoutError"
+    assert fail_kind("something new with secret words") == "other"

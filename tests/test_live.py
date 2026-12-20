@@ -565,6 +565,9 @@ def test_each_live_tool_call_logs_where_its_time_went():
     assert first["ms"] >= 0
     # Voice came first, so the wait from the last voiced audio is known.
     assert first["after_voice_ms"] is not None and first["after_voice_ms"] >= 0
+    # The lookup's tier and time, never the target's name.
+    assert first["finds"] and first["finds"][0][0] == "ax" and first["finds"][0][1] >= 0
+    assert "fail" not in first
 
 
 def test_act_rejects_raw_coordinates_and_unknown_refs():
