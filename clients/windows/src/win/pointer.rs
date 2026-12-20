@@ -129,7 +129,8 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
     Ok(())
 }
 
-/// A task or Live started: the pointer appears beside the user's cursor.
+/// A task or Live started: the pointer appears beside the user's cursor,
+/// and from then on moves only where Freefall acts.
 pub fn show() {
     with(|p| {
         if p.shown || !p.enabled {
@@ -249,9 +250,8 @@ impl Pointer {
         let now = self.now();
         let dt = now - self.last;
         self.last = now;
-        let cursor = cursor();
-        let rest = self.look.follows().then(|| pointer::rest_for(cursor, scale_at(cursor)));
-        self.motion.step(now, dt, rest);
+        // Independent of the user's mouse: the drop never goes back to it.
+        self.motion.step(now, dt, None);
         if self.bubble.as_ref().is_some_and(|b| b.expired(now)) {
             self.bubble = None;
             self.dirty = true;

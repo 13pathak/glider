@@ -3,8 +3,9 @@
 //! whose tip is where Freefall acts, with a small label for the brain's
 //! state and a bubble for what Freefall says (or, in Live, what it heard).
 //! It flies to each action's spot on an arc that bows up the screen, leaning
-//! into the flight with a fading trail, and between actions it rests beside
-//! the user's own cursor.
+//! into the flight with a fading trail. It is independent of the user's own
+//! mouse: it appears beside it when a task starts, then stays where it last
+//! acted, whatever the user's mouse does.
 //!
 //! This module is the platform-free part (shapes, colours, motion), unit
 //! tested; `win::pointer` puts it in a click-through window that screen
@@ -95,12 +96,6 @@ impl Look {
             Look::Waiting | Look::Paused => [0xF6C040, 0xF2A600, 0xD48A00],
             _ => [0xFF8F61, 0xFF6233, 0xE34A1C],
         }
-    }
-
-    /// The drop rests beside the user's cursor in these; it stays where it
-    /// acted while Freefall works or waits for an answer.
-    pub fn follows(self) -> bool {
-        !matches!(self, Look::Working | Look::Waiting)
     }
 }
 
@@ -810,7 +805,6 @@ mod tests {
         assert_eq!(Look::of("Waiting for you").word(), "Waiting for you");
         assert_eq!(Look::of("something else"), Look::Idle);
         assert_eq!(Look::Idle.word(), "");
-        assert!(Look::Listening.follows() && !Look::Working.follows() && !Look::Waiting.follows());
         assert_ne!(Look::Waiting.colours(), Look::Working.colours());
     }
 

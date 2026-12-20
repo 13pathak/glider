@@ -396,7 +396,11 @@ Checked live on the user's desktop:
    lines as unknown verbs. The box is now "Show Freefall's pointer and
    drawings". Still to port: the full drawing grammar (`draw` capability:
    labels, ids, step, card, pen, marker, erase, answer, draw.event, Esc to
-   clear), and `point #N`.
+   clear), and `point #N`. 20 Dec, at the user's request: the drop no longer
+   goes back to the user's cursor between actions; it appears beside it when
+   a task starts, then moves only where Freefall acts (as in OpenAI's
+   Skydive). The user's mouse never stops it; in Drive mode the user's mouse
+   still stops Freefall's input, by design, since Drive uses the real mouse.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.
