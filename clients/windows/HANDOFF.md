@@ -426,6 +426,12 @@ Checked live on the user's desktop:
       the next word).
     - Not done: a trusted Windows app id for the editor exemption (smooth
       makes it unnecessary for Notepad: Return in "Text editor" runs).
+    - "Never ask (risky: ...)" under Advanced (safety_check `never_ask`,
+      owner only, the user's explicit choice after the risks were spelled
+      out): nothing is scored and nothing asks, posting, sending, deleting
+      and paying included; only the rules' denials (dangerous shell text,
+      another agent with its checks off) still refuse. Smooth stays the
+      default; the choice is never saved.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

@@ -53,7 +53,14 @@ pub struct Args {
 /// typed line in the Private app the offline check, fast_model uses
 /// OpenAI's decision model, offline uses the offline check for everything.
 /// A brain this launch did not start keeps careful whatever is asked.
-pub const SAFETY_CHECKS: [&str; 5] = ["smooth", "careful", "quick_typing", "fast_model", "offline"];
+pub const SAFETY_CHECKS: [&str; 6] = [
+    "smooth",
+    "careful",
+    "quick_typing",
+    "fast_model",
+    "offline",
+    "never_ask",
+];
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {

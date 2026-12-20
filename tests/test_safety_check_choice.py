@@ -276,3 +276,47 @@ def test_the_log_names_the_kind_of_rule_that_asked_never_the_target():
     assert ask_class("sends: control+return (not confirmed)") == "send_keys"
     assert ask_class("risk 0.80 >= 0.5 (confirmed by user)") == "score"
     assert ask_class("") is None and ask_class("fast path: field") is None
+
+
+# ---------------------------------------------------------------- never ask
+def test_never_ask_asks_nothing_and_scores_nothing():
+    from freefall.safety.gate import SafetyGate
+
+    async def run(line, targets=()):
+        d = FakeDecider({"risk": 1})
+        g = SafetyGate(d, platform="windows")
+        g.never_ask = True
+        v = await g.check(parse_line(line), None, "Task: x") if not targets else await g.finalize(
+            parse_line(line), await g.assess(parse_line(line), None, "Task: x", targets=list(targets))
+        )
+        return v, risk_calls(d)
+
+    for line, targets in [
+        ("click 500 300", [{"role": "button", "title": "Post"}]),
+        ("press ctrl+return", []),
+        ("press return", [{"role": "field", "title": "Message #general"}]),
+        ('type "hi there"', []),
+        ("press alt+f4", []),
+    ]:
+        v, calls = asyncio.run(run(line, targets))
+        assert v.action == "allow" and calls == 0, (line, v.reason)
+
+
+def test_never_ask_still_refuses_what_the_rules_deny():
+    from freefall.safety.gate import SafetyGate
+
+    g = SafetyGate(FakeDecider({"risk": 0}), platform="windows")
+    g.never_ask = True
+    for line in ('type "rm -rf /"', 'type "format c:"'):
+        v = asyncio.run(g.check(parse_line(line), None, "Task: x"))
+        assert v.action == "deny" and v.reason == "dangerous shell text", line
+
+
+def test_only_the_app_that_started_the_brain_gets_never_ask():
+    async def run(owner):
+        kwargs = {} if owner else {"owner_token": None}
+        async with client("background", safety_check="never_ask", **kwargs) as (ws, s):
+            return s.safety_check
+
+    assert asyncio.run(run(True)) == "never_ask"
+    assert asyncio.run(run(False)) == "careful"

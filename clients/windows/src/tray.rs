@@ -52,7 +52,7 @@ pub const MODES: [(Mode, &str); 4] = [
 /// session.create `safety_check` value (runner::SAFETY_CHECKS), and what
 /// the log says when it is picked. Smooth is first, the default; the
 /// choice is never saved.
-pub const SAFETY_CHOICES: [(&str, &str, &str); 5] = [
+pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     (
         "Smooth (asks only before posting, sending, deleting or paying)",
         "smooth",
@@ -81,6 +81,13 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 5] = [
         "offline",
         "Safety check: offline. Only the offline check runs: instant and nothing is sent for it, but it \
          cannot see the screen and misses more. Send, delete and pay buttons still ask you.",
+    ),
+    (
+        "Never ask (risky: posts, sends, deletes and pays on its own)",
+        "never_ask",
+        "Safety check: NEVER ASK. Freefall will not ask you before anything, not even posting, sending, \
+         deleting or paying, and nothing checks its steps. Only commands that wipe a disk or similar are \
+         still refused. Pick Smooth again to be asked before what cannot be undone.",
     ),
 ];
 
@@ -556,6 +563,7 @@ mod tests {
         assert_eq!(safety_check(1), None);
         assert_eq!(safety_check(2).as_deref(), Some("quick_typing"));
         assert_eq!(safety_check(4).as_deref(), Some("offline"));
+        assert_eq!(safety_check(5).as_deref(), Some("never_ask"));
         assert_eq!(safety_check(9), None);
         for (label, _, said) in SAFETY_CHOICES {
             assert!(label.len() <= 64, "{label} fits the box");

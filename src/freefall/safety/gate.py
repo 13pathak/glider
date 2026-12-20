@@ -1647,6 +1647,11 @@ class SafetyGate:
         # The app's "smooth" safety check (see SMOOTH_ACTION_ROLES): off
         # unless the session that started the brain asks for it.
         self.smooth = False
+        # The app's "never ask" safety check: the user chose never to be
+        # asked, so nothing is scored and nothing asks; what the rules deny
+        # (dangerous shell text, another agent with its checks off) is still
+        # denied. Off unless the session that started the brain asks for it.
+        self.never_ask = False
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2025,6 +2030,8 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        if self.never_ask:
+            return Verdict("allow", NEVER_ASK_REASON, None, 0.0, "never ask")
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
@@ -2170,6 +2177,8 @@ class SafetyGate:
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
         v = self.ordered_verdict(cmd, v)
+        if v.action == "confirm" and self.never_ask:
+            v.action, v.reason = "allow", f"{v.reason} ({NEVER_ASK_REASON})"
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:
@@ -2207,6 +2216,9 @@ SMOOTH_OPENERS = re.compile(
 )
 # What Return may send in, read from a text box's names and surroundings.
 SMOOTH_SENDS = CHAT_LIKE
+
+
+NEVER_ASK_REASON = "never ask: the user turned asking off"
 
 
 def smooth_risky(name: str) -> bool:

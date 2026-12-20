@@ -53,7 +53,7 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 #   step checks) keep the configured decider: the offline one cannot see
 #   the screen and would answer them at random.
 # Only the app that started the brain picks anything but careful.
-SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline", "smooth")
+SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline", "smooth", "never_ask")
 FAST_DECIDER = "openai:gpt-6-luna"
 from . import routines
 
@@ -504,7 +504,7 @@ class Session:
         # loosens it. A choice it cannot have (no OpenAI key, or the decider
         # was kept on this computer) stays careful: session.created says so.
         self.safety_check = "careful"
-        if check in ("quick_typing", "offline", "smooth") and self.owner:
+        if check in ("quick_typing", "offline", "smooth", "never_ask") and self.owner:
             self.safety_check = check
         elif check == "fast_model" and self.owner and self.fast_decider_ok():
             self.safety_check = check
@@ -1072,6 +1072,9 @@ class Session:
         if self.safety_check == "smooth":
             # Asks only before what cannot be taken back (gate.smooth_floor).
             b.gate.smooth = True
+        if self.safety_check == "never_ask":
+            # The user chose never to be asked; the rules' denials still hold.
+            b.gate.never_ask = True
         if self.safety_check in ("quick_typing", "smooth") and not self.local:
             # Read at check time: the mode can change, and a report older
             # than the last focus move is None (client_focus).
