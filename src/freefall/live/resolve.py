@@ -143,6 +143,45 @@ CLIENT_ROLES = {
 }
 
 
+# Text boxes a click puts the caret in. A combo box is left out: its right
+# end is usually the drop-down arrow.
+FIELD_ROLES = {"AXTextField", "AXTextArea", "AXSearchField"}
+PASSIVE_ROLES = {"AXStaticText", "AXImage", "AXGroup", "group", "document", "AXWebArea"}
+
+
+def _inside(o: dict, x: float, y: float) -> bool:
+    return o.get("x", 0) <= x < o.get("x", 0) + o.get("w", 0) and o.get("y", 0) <= y < o.get("y", 0) + o.get("h", 0)
+
+
+def click_point(c: dict, others: list[dict] | None = None) -> tuple[int, int]:
+    """Where to click `c`: its centre, unless a smaller control sits there
+    (a link or chip inside a text box, a button on a tile): then the first
+    free spot of its right end, left end, top or bottom. A text box that
+    holds text is clicked at its right end, where the caret goes to the end
+    of the text, so a link or chip inside it is never clicked by mistake."""
+    x, y, w, h = c.get("x", 0), c.get("y", 0), c.get("w", 0), c.get("h", 0)
+    cx, cy = x + w / 2, y + h / 2
+    ix, iy = min(24.0, w / 4), min(12.0, h / 4)
+    spots = [(cx, cy), (x + w - ix, cy), (x + ix, cy), (cx, y + iy), (cx, y + h - iy)]
+    if role_of(c) in FIELD_ROLES and c.get("value"):
+        spots.insert(0, (x + w - ix, cy))
+    area = w * h
+    inner = [
+        o
+        for o in others or []
+        if o is not c
+        and o.get("w", 0) > 0
+        and o.get("h", 0) > 0
+        and o.get("w", 0) * o.get("h", 0) < area
+        # A label or icon inside the target is part of it: clicking it is fine.
+        and role_of(o) not in PASSIVE_ROLES
+    ]
+    for px, py in spots:
+        if not any(_inside(o, px, py) for o in inner):
+            return int(px), int(py)
+    return int(cx), int(cy)
+
+
 def role_of(c: dict) -> str:
     role = c.get("role", "")
     return CLIENT_ROLES.get(role, role)
@@ -309,10 +348,11 @@ class Resolver:
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
-    def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+    def _found(self, c: dict, via: str, t0: float, score: float, cands: list[dict] | None = None) -> Found:
+        x, y = click_point(c, cands)
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            x,
+            y,
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
@@ -408,7 +448,7 @@ class Resolver:
             if m:
                 c, s = m
                 self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s)
+                return self._found(c, "ax", t0, s, cands)
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
@@ -417,7 +457,7 @@ class Resolver:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+                return self._found(c, "ax+choice", t0, 0.8, cands)
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:

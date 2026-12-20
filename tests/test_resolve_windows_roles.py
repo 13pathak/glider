@@ -4,7 +4,7 @@
 import asyncio
 
 from freefall.decide.base import Answer
-from freefall.live.resolve import Resolver, match_ax
+from freefall.live.resolve import Resolver, click_point, match_ax
 
 # The kind of table Brave on x.com gives on Windows: browser tabs and
 # toolbar first, then the page.
@@ -87,3 +87,29 @@ def test_a_box_around_many_items_never_wins_over_the_item_itself():
     ]
     c, _ = match_ax("10th pre-board folder", drive)
     assert c["title"].startswith("10th Pre-Board Folder"), c["title"]
+
+
+def test_a_text_box_holding_a_link_is_clicked_at_its_end_not_on_the_link():
+    # ChatGPT's message box after a pasted link: its centre was the link, so
+    # every click opened the link's menu and typing went nowhere.
+    box = dict(role="field", label="Work with ChatGPT", value="https://github.com/x/y", x=444, y=949, w=980, h=56)
+    chip = dict(role="link", title="github.com/x/y", x=700, y=955, w=500, h=40)
+    c, _ = match_ax("chat box", [box, chip])
+    assert c is box
+    x, y = click_point(box, [box, chip])
+    assert (x, y) == (1400, 977) and not (700 <= x < 1200)
+
+
+def test_an_empty_text_box_and_a_plain_button_keep_their_centre():
+    empty = dict(role="field", label="Search", x=100, y=100, w=200, h=20)
+    assert click_point(empty, [empty]) == (200, 110)
+    button = dict(role="button", title="Post", x=1050, y=280, w=60, h=30)
+    label = dict(role="text", title="Post", x=1060, y=285, w=40, h=20)
+    assert click_point(button, [button, label]) == (1080, 295)
+
+
+def test_a_control_over_the_centre_moves_the_click_to_a_free_spot():
+    tile = dict(role="cell", title="Report.pdf", x=0, y=0, w=200, h=200)
+    menu = dict(role="button", title="More actions", x=80, y=80, w=40, h=40)
+    x, y = click_point(tile, [tile, menu])
+    assert not (80 <= x < 120 and 80 <= y < 120) and 0 <= x < 200 and 0 <= y < 200
