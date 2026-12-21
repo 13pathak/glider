@@ -16,7 +16,7 @@ use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -259,6 +259,125 @@ pub type PointerSink = Box<dyn FnMut(PointerEvent)>;
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
+/// An ax.query result is ordered by its search hints. Never look its numbers
+/// up in the ordinary numbered tables, or reuse them for a second action.
+struct ControlQuery {
+    table: String,
+    target: TargetBinding,
+    mapping: Mapping,
+    terms: Vec<String>,
+    elements: Vec<AxElement>,
+}
+
+impl ControlQuery {
+    fn recheck(self, tree: &[AxNode], n: u32) -> Option<AxElement> {
+        let control = self.elements.iter().find(|e| e.n == Some(n))?.clone();
+        if !matches!(control.role.as_str(), "button" | "link")
+            || control.enabled == Some(false)
+            || control.w <= 0
+            || control.h <= 0
+            || control
+                .title
+                .as_ref()
+                .or(control.label.as_ref())
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return None;
+        }
+        let inside = |e: &AxElement, area: &AxElement| {
+            let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+            x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
+        };
+        let mut pages = self.elements.iter().filter(|e| e.role == "document");
+        let page = pages.next()?;
+        if !inside(&control, page) || pages.next().is_some() {
+            return None;
+        }
+        let mut containers = self
+            .elements
+            .iter()
+            .filter(|e| matches!(e.role.as_str(), "article" | "row" | "cell") && inside(&control, e))
+            .collect::<Vec<_>>();
+        containers.sort_by_key(|e| (e.role == "cell", e.w.saturating_mul(e.h)));
+        let area = containers.first().copied();
+        if let Some(area) = area {
+            if area.title.is_none()
+                && !self.elements.iter().any(|e| {
+                    e.n != control.n
+                        && matches!(e.role.as_str(), "text" | "link" | "cell")
+                        && inside(e, area)
+                        && e.title.as_ref().is_some_and(|s| !s.trim().is_empty())
+                })
+            {
+                return None;
+            }
+        }
+        // A different row can have an identical button in the same place.
+        // Compare the visible row and page context, excluding unrelated counts.
+        let context = |rows: &[AxElement]| {
+            rows.iter()
+                .filter(|e| {
+                    matches!(
+                        e.role.as_str(),
+                        "document" | "field" | "combobox" | "article" | "row" | "cell"
+                    ) || area.is_some_and(|a| inside(e, a))
+                        || (inside(e, page)
+                            && e.role == control.role
+                            && e.title == control.title
+                            && e.label == control.label)
+                })
+                .cloned()
+                .map(|mut e| {
+                    e.n = None;
+                    e
+                })
+                .collect::<Vec<_>>()
+        };
+        let (now, _) = privacy::query_table(tree, self.target, self.mapping.frame, &self.terms, true);
+        if context(&self.elements) != context(&now) {
+            return None;
+        }
+        // Verify real ancestry, not just rectangle overlap. The native locator
+        // tolerates one pixel of rounding; reject even a second near match.
+        let mut stack: Vec<_> = tree.iter().map(|node| (node, false, false)).collect();
+        let mut found = false;
+        let mut names = 0;
+        while let Some((node, doc, item)) = stack.pop() {
+            if node.secure || node.owner != Some(self.target) {
+                continue;
+            }
+            let doc = doc || (node.role == "document" && node.rect == [page.x, page.y, page.w, page.h]);
+            let item = item
+                || area.is_some_and(|a| node.rect == [a.x, a.y, a.w, a.h] && privacy::query_role(&node.role) == a.role);
+            if node.role == control.role {
+                if doc && node.title == control.title && node.label == control.label {
+                    names += 1;
+                }
+                if node
+                    .rect
+                    .iter()
+                    .zip([control.x, control.y, control.w, control.h])
+                    .all(|(a, b)| a.abs_diff(b) <= 1)
+                {
+                    if found
+                        || !doc
+                        || (area.is_some() && !item)
+                        || node.title != control.title
+                        || node.label != control.label
+                        || node.id != control.id
+                        || !node.enabled
+                    {
+                        return None;
+                    }
+                    found = true;
+                }
+            }
+            stack.extend(node.children.iter().map(|child| (child, doc, item)));
+        }
+        (found && (area.is_some() || names == 1)).then_some(control)
+    }
+}
+
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
 const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
@@ -306,6 +425,7 @@ pub struct Client<T: Transport> {
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
+    control_query: Option<ControlQuery>,
     last_table_size: Option<[u32; 2]>,
     table_serial: u32,
     arbiter: InputArbiter,
@@ -349,6 +469,7 @@ impl<T: Transport> Client<T> {
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
+            control_query: None,
             last_table_size: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
@@ -400,6 +521,9 @@ impl<T: Transport> Client<T> {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
         capabilities.push(CAPABILITIES[2].to_string()); // query hints for crowded windows
+        if self.cfg.platform.as_deref() == Some("windows") && matches!(self.cfg.mode, Mode::Drive | Mode::DryRun) {
+            capabilities.push(CAPABILITIES[3].to_string());
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -676,6 +800,7 @@ impl<T: Transport> Client<T> {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
+                    self.control_query = None;
                     self.wake = None;
                     self.release_input();
                 }
@@ -720,6 +845,7 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
+                self.control_query = None;
                 // The bound target's elements. A full-screen session has no
                 // bound app: the app in front is read, as the macOS client
                 // does (it is on the shared screen already), never Glider's
@@ -731,7 +857,25 @@ impl<T: Transport> Client<T> {
                 };
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
-                        Ok(tree) => (privacy::query_table(&tree, target, m.frame, &q.terms).0, Some(m.frame)),
+                        Ok(tree) => {
+                            let (rows, _) = privacy::query_table(&tree, target, m.frame, &q.terms, q.controls);
+                            if self.cfg.platform.as_deref() == Some("windows")
+                                && matches!(self.cfg.mode, Mode::Drive | Mode::DryRun)
+                                && q.controls
+                                && rows.iter().any(|e| e.role == "document")
+                                && front() == Some(target)
+                            {
+                                self.table_serial += 1;
+                                self.control_query = Some(ControlQuery {
+                                    table: format!("control_{}", self.table_serial),
+                                    target,
+                                    mapping: m,
+                                    terms: q.terms.iter().take(8).cloned().collect(),
+                                    elements: rows.clone(),
+                                });
+                            }
+                            (rows, Some(m.frame))
+                        }
                         // The front app may be one UIA cannot read (elevated,
                         // closing): an empty table, not the end of the run.
                         Err(_) if !bound => (Vec::new(), Some(m.frame)),
@@ -747,6 +891,7 @@ impl<T: Transport> Client<T> {
                     ev::AX_RESULT,
                     &AxResult {
                         query_id: q.query_id.clone(),
+                        table: self.control_query.as_ref().map(|q| q.table.clone()),
                         app,
                         elements,
                         frame,
@@ -781,8 +926,12 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if self.queue.pop_front().is_none() {
+                // A takeover during the accessibility read already sent
+                // results for this command and every other queued command.
+                break;
+            }
             self.finished.push(result);
-            self.queue.pop_front();
         }
         let reported = self.send_results();
         self.after_stop(reported)
@@ -1004,20 +1153,11 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
-    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+    fn bound_element(&mut self, table_id: &str, n: u32, m: Mapping) -> Result<(TargetBinding, AxElement), String> {
         let target = self.binding().ok_or("no_target_app")?;
-        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
-        let n = match line {
-            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
-            _ => unreachable!(),
-        };
-        if n != r.n {
-            return Err("bad_command: element id differs from the table reference".into());
-        }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let (_, table) = self.tables.iter().find(|(t, _)| t == table_id).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
@@ -1039,6 +1179,40 @@ impl<T: Transport> Client<T> {
                 && (e.h - el.h).abs() <= 1
         };
         let current = now.into_iter().find(same).ok_or("stale_target")?;
+        Ok((target, current))
+    }
+
+    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        let n = match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
+            _ => unreachable!(),
+        };
+        if n != r.n {
+            return Err("bad_command: element id differs from the table reference".into());
+        }
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let (target, current) = if r.table.starts_with("control_") {
+            let query = self.control_query.take().ok_or("target_changed")?;
+            let target = query.target;
+            if !matches!(line, Line::PressElement { .. })
+                || !matches!(self.cfg.mode, Mode::Drive | Mode::DryRun)
+                || query.table != r.table
+                || query.mapping != m
+                || self.binding().is_some_and(|bound| bound != target)
+                || self.b.input.frontmost() != Some(target)
+            {
+                return Err("target_changed".into());
+            }
+            let tree = self.b.ax.tree(target, m.region, m.frame)?;
+            let button = query.recheck(&tree, n).ok_or("target_changed")?;
+            if self.poll_user()? != Decision::Ignore || self.b.input.frontmost() != Some(target) {
+                return Err("target_changed".into());
+            }
+            (target, button)
+        } else {
+            self.bound_element(&r.table, n, m)?
+        };
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -1108,6 +1282,7 @@ impl<T: Transport> Client<T> {
         };
         let released = self.release_input();
         self.wake = None;
+        self.control_query = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {

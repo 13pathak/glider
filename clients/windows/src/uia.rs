@@ -133,6 +133,8 @@ pub struct UiaElement {
     pub handle: usize,
     pub patterns: Patterns,
     pub control_type: i32,
+    /// Optional ARIA role of a group. Browsers use it to distinguish feed items.
+    pub aria_role: String,
     pub name: String,
     pub automation_id: String,
     pub help_text: String,
@@ -161,8 +163,17 @@ fn non_empty(s: &str) -> Option<String> {
 /// node carries the app instance it belongs to and the core can drop nodes
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
+    let role = match role(e.control_type) {
+        "group" => match e.aria_role.trim().to_ascii_lowercase().as_str() {
+            "article" => "article",
+            "row" | "listitem" => "aria_row",
+            "cell" | "gridcell" => "aria_cell",
+            _ => "group",
+        },
+        other => other,
+    };
     AxNode {
-        role: role(e.control_type).to_string(),
+        role: role.to_string(),
         title: non_empty(&e.name),
         label: non_empty(&e.help_text),
         placeholder: None,
@@ -359,6 +370,26 @@ mod tests {
         // Document is a whole web page or document.
         assert_eq!(role(control::DOCUMENT), "document");
         assert_eq!(role(control::EDIT), "field");
+    }
+
+    #[test]
+    fn only_aria_article_groups_mark_post_bounds() {
+        let mut group = UiaElement {
+            control_type: 50026, // UIA_GroupControlTypeId
+            ..Default::default()
+        };
+        let start = |_| Some(99);
+        assert_eq!(to_ax(&group, &start).role, "group");
+        group.aria_role = "article-list".into();
+        assert_eq!(to_ax(&group, &start).role, "group");
+        group.aria_role = "Article".into();
+        assert_eq!(to_ax(&group, &start).role, "article");
+        for (aria, expected) in [("row", "aria_row"), ("listitem", "aria_row"), ("gridcell", "aria_cell")] {
+            group.aria_role = aria.into();
+            assert_eq!(to_ax(&group, &start).role, expected);
+        }
+        group.control_type = control::BUTTON;
+        assert_eq!(to_ax(&group, &start).role, "button");
     }
 
     #[test]

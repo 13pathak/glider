@@ -202,6 +202,7 @@ fn client_payloads_fit_the_spec() {
         "AXResult",
         &AxResult {
             query_id: "q".into(),
+            table: Some("article_1".into()),
             app: None,
             elements: els,
             frame: Some([10, 10]),

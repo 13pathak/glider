@@ -26,7 +26,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from .. import draw
+from .. import draw, web_targets
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
@@ -36,7 +36,7 @@ from .resolve import Found, Resolver, looks_like_browser
 
 LIVE_PROMPT = f"""You are Glider, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+Act as soon as the request is clear. For repeated buttons wait for the full item description. Include the user's position, author or quoted text, e.g. click @"Download button for Invoice 24" or click @"Like button on the second post". Never pick the first by default. If the item is unclear or changed, ask which one and stop. Never retry a toggle. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Glider command lines in order, one per item:
@@ -938,8 +938,8 @@ class LiveAgent:
         dx, dy = {"up": (0, -px), "down": (0, px), "left": (-px, 0), "right": (px, 0)}[m.group(1).lower()]
         return f"scroll {frame.width // 2} {frame.height // 2} {dx} {dy}"
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
-        """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+    async def _resolve_line(self, line: str) -> tuple[str | web_targets.Target | None, str | None]:
+        """Resolve a reference to a native web target or a command line."""
         page = self._page_scroll(line)
         if page is not None:
             return page, None
@@ -947,6 +947,9 @@ class LiveAgent:
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
+        control = None
+        matched = None
+        spoken = web_targets.request(self.user_text) if getattr(self.resolver, "control_query", None) else None
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
@@ -957,7 +960,9 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
-                    f = await self._find(desc)
+                    # The model sometimes drops a qualifier or supplies its own
+                    # ordinal. The user's words take precedence on a direct click.
+                    f = await self._find(self.user_text if spoken and verb == "click" else desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
                     self._ref(f)
@@ -965,6 +970,9 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if f.control is not None:
+                    control = f.control
+                matched = f.control.request if f.control else f.desktop_request
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -975,6 +983,14 @@ class LiveAgent:
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
             return None, f"not a command: {line!r}"
+        if spoken and p.verb == "click" and matched != spoken:
+            return None, "The reference doesn't match the requested item. Ask which one."
+        if control is not None:
+            if p.verb == "point":
+                return resolved, None
+            if p.verb != "click" or p.args["button"] != "left" or p.args["count"] != 1:
+                return None, "A named web control requires one left click."
+            return control, None
         if p.verb in POINTER:
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
@@ -983,7 +999,8 @@ class LiveAgent:
             )
             for x, y in pts:
                 near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
+                    f.control is None and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                    for f in self.refs.values()
                 )
                 if not near:
                     hint = await self._nearby(x, y)
@@ -1033,7 +1050,10 @@ class LiveAgent:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved])
+                    if isinstance(resolved, web_targets.Target):
+                        out = await self.s.live_act([resolved.line], control=resolved)
+                    else:
+                        out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
