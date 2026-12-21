@@ -18,7 +18,9 @@ to the new folders on first start (`src/glider/legacy.py`,
 --yes-live` as well as `glider run --yes-live`. The MSI keeps its upgrade
 code, so installing Glider removes Freefall. The sections below were updated
 to the new names; the history ("What is done" and later) keeps the names of
-its time.
+its time. At the user's request the original Freefall website (`docs/`, with
+its `install.sh` and release notes) and the Freefall logo and screenshots in
+`assets/` were deleted; releases now take GitHub's generated notes.
 
 ## Where the work lives
 
