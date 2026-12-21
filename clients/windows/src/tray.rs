@@ -2,7 +2,7 @@
 //!
 //! `glider-tray` sits in the notification area. The talk shortcut
 //! (Ctrl+Shift+Space) or a click on the icon opens the Ask window: type a
-//! request, pick a mode, press Enter. Each request runs one session with the
+//! request and press Enter. Each request runs one Drive session with the
 //! same runner and backends as `glider-windows`, on a worker thread, and
 //! its lines go to the window's log. The Win32 side is `win::tray`.
 //!
@@ -40,21 +40,10 @@ pub const CONFIRM_MAX_S: u64 = 10;
 /// meant for something else never approves a step the user has not read.
 pub const CONFIRM_ARM_MS: u64 = 700;
 
-/// The modes the tray offers, in the order of its radio buttons.
-pub const MODES: [(Mode, &str); 4] = [
-    (Mode::DryRun, "Dry-run (shows what it would do)"),
-    (Mode::Background, "Background (acts inside the app, pointer stays put)"),
-    (Mode::Guide, "Guide (explains and points, never acts)"),
-    (Mode::Drive, "Drive (moves your mouse and types; asks you first)"),
-];
-
-/// The tray's safety check choices: the label in the window, the
-/// session.create `safety_check` value (runner::SAFETY_CHECKS), and what
-/// the log says when it is picked. Smooth is first, the default; the
-/// choice is never saved.
+/// Safety checks are independent of Drive. Smooth is the default.
 pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     (
-        "Smooth (asks only before posting, sending, deleting or paying)",
+        "Smooth (ask before posting, sending, deleting or paying)",
         "smooth",
         "Safety check: smooth. Glider asks you only before something that cannot be taken back: \
          posting, sending, deleting, paying and the like.",
@@ -83,7 +72,7 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
          cannot see the screen and misses more. Send, delete and pay buttons still ask you.",
     ),
     (
-        "Never ask (risky: posts, sends, deletes and pays on its own)",
+        "Never ask (can send, delete or pay without approval)",
         "never_ask",
         "Safety check: NEVER ASK. Glider will not ask you before anything, not even posting, sending, \
          deleting or paying, and nothing checks its steps. Only commands that wipe a disk or similar are \
@@ -91,36 +80,7 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     ),
 ];
 
-/// Windows that are no app to work in: the taskbar, the desktop, Start and
-/// the shell's pop-ups.
-pub fn shell_window(class: &str) -> bool {
-    matches!(
-        class,
-        "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd"
-            | "Progman"
-            | "WorkerW"
-            | "Windows.UI.Core.CoreWindow"
-            | "XamlExplorerHostIslandWindow"
-            | "TopLevelWindowForOverflowXamlIsland"
-            | "NotifyIconOverflowWindow"
-            | "#32768"
-    )
-}
-
-/// The name an app goes by in the app box: its executable without `.exe`
-/// (`C:\Program Files\BraveSoftware\...\brave.exe` is brave).
-pub fn app_name(image_path: &str) -> Option<String> {
-    let file = image_path.rsplit(['\\', '/']).next()?;
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
-    (!stem.is_empty()).then(|| stem.to_ascii_lowercase())
-}
-
-/// The `safety_check` to send for a choice: None for careful (the brain's
-/// default, and what an older brain does anyway).
+/// Careful uses the default checks of the brain.
 pub fn safety_check(index: usize) -> Option<String> {
     SAFETY_CHOICES
         .get(index)
@@ -129,82 +89,47 @@ pub fn safety_check(index: usize) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The consent dialog shown the first time Drive is picked in a run.
+/// Drive consent is session-local and separate from sharing the screen.
 pub const DRIVE_CONSENT_TITLE: &str = "Let Glider drive?";
-pub const DRIVE_CONSENT_TEXT: &str = "In Drive mode Glider moves your real mouse and types with your keyboard, \
-    in whatever app it plans to use (in the Private app only, if you name one).\n\n\
-    Moving the mouse or typing yourself takes over; Esc twice stops everything. \
-    Risky steps still ask you first.\n\n\
-    Allow Drive until Glider quits?";
+pub const DRIVE_CONSENT_TEXT: &str = "Glider will move your mouse and type on your keyboard. \
+    It can work across apps unless you limit it to one app in Settings.\n\n\
+    Move your mouse or type to take over. Press Esc twice to stop.\n\n\
+    Allow this until Glider quits?";
 
-/// The runner's arguments for one request typed in the Ask window. Goes
-/// through the runner's own parser, so the tray can never ask for something
-/// the command line would refuse (a blank request). Drive is the one
-/// exception, and only with the user's consent from the dialog.
-pub fn request_args(text: &str, mode: Mode, private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("Type a request first.".into());
-    }
-    let mut args = vec![
-        "--brain".to_string(),
-        DEFAULT_BRAIN_URL.to_string(),
-        "--text".to_string(),
-        text.to_string(),
-        "--mode".to_string(),
-        mode_flag(parsed_mode(mode)).to_string(),
-        "--seconds".to_string(),
+/// Keep validation in the shared parser. Only the tray can promote a
+/// validated request to Drive, and only after the user explicitly agrees.
+fn drive_args(text: Option<&str>, private: Option<&str>, consent: bool) -> Result<Args, String> {
+    let mut argv = vec![
+        "--brain".into(),
+        DEFAULT_BRAIN_URL.into(),
+        "--seconds".into(),
         TASK_SECONDS.to_string(),
     ];
-    if let Some(app) = private.map(str::trim).filter(|a| !a.is_empty()) {
-        args.push("--private".into());
-        args.push(app.trim_end_matches(".exe").to_string());
-    }
-    with_drive(runner::parse_args(&args)?, mode, drive_consent)
-}
-
-/// The command-line parser refuses Drive; the tray parses as Dry-run and
-/// switches to Drive afterwards, only with consent.
-fn parsed_mode(mode: Mode) -> Mode {
-    if mode == Mode::Drive { Mode::DryRun } else { mode }
-}
-
-fn with_drive(mut a: Args, mode: Mode, consent: bool) -> Result<Args, String> {
-    if mode == Mode::Drive {
-        if !consent {
-            return Err("Drive needs your OK first: pick Drive again and answer Yes.".into());
+    if let Some(text) = text {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Type a request first.".into());
         }
-        a.mode = Mode::Drive;
-        a.drive_consent = true;
+        argv.extend(["--text".into(), text.into()]);
     }
-    Ok(a)
+    if let Some(app) = private.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.extend(["--private".into(), app.trim_end_matches(".exe").into()]);
+    }
+    let mut args = runner::parse_args(&argv)?;
+    if !consent {
+        return Err("Drive was declined. Nothing started.".into());
+    }
+    args.mode = Mode::Drive;
+    args.drive_consent = true;
+    Ok(args)
 }
 
-fn mode_flag(mode: Mode) -> &'static str {
-    match mode {
-        Mode::DryRun => "dry-run",
-        Mode::Background => "background",
-        Mode::Guide => "guide",
-        Mode::Drive => "drive",
-    }
+pub fn request_args(text: &str, private: Option<&str>, consent: bool) -> Result<Args, String> {
+    drive_args(Some(text), private, consent)
 }
 
-/// The runner's arguments for a push-to-talk request: the mode and Private
-/// app from the Ask window, no text (the brain transcribes the audio).
-pub fn voice_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
-    let mut args = vec![
-        "--brain".to_string(),
-        DEFAULT_BRAIN_URL.to_string(),
-        "--mode".to_string(),
-        mode_flag(parsed_mode(mode)).to_string(),
-        "--seconds".to_string(),
-        TASK_SECONDS.to_string(),
-    ];
-    if let Some(app) = private.map(str::trim).filter(|a| !a.is_empty()) {
-        args.push("--private".into());
-        args.push(app.trim_end_matches(".exe").to_string());
-    }
-    with_drive(runner::parse_args(&args)?, mode, drive_consent)
+pub fn voice_args(private: Option<&str>, consent: bool) -> Result<Args, String> {
+    drive_args(None, private, consent)
 }
 
 /// How long Live may stay on before it turns itself off: a guard against a
@@ -212,24 +137,22 @@ pub fn voice_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Res
 /// past its own session limits).
 pub const LIVE_SECONDS: u64 = 4 * 60 * 60;
 
-/// The runner's arguments for Live mode: the mode and Private app of a voice
-/// request, for up to [`LIVE_SECONDS`].
-pub fn live_args(mode: Mode, private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
+/// Continuous voice uses the same Drive session with a longer timeout.
+pub fn live_args(private: Option<&str>, drive_consent: bool) -> Result<Args, String> {
     Ok(Args {
         live: true,
         seconds: LIVE_SECONDS,
-        ..voice_args(mode, private, drive_consent)?
+        ..voice_args(private, drive_consent)?
     })
 }
 
-pub const LIVE_CONSENT_TITLE: &str = "Glider: turn on Live?";
+pub const LIVE_CONSENT_TITLE: &str = "Start live voice?";
 /// Asked each time Live is turned on: what Live sends, and for how long.
-pub const LIVE_CONSENT_TEXT: &str = "Live keeps listening: your voice and the screen (only the Private app, \
-    if you name one) go to the brain's Live model, Google's Gemini Live, the whole time it is on, \
-    not only while you hold a key.\n\n\
-    It acts in the mode you picked (in Drive it uses your mouse and keyboard). Anything it hears, \
-    a video playing nearby too, can be taken as a request; risky steps still ask you first.\n\n\
-    Turn it off with the Live button, Stop, or Esc twice. Turn Live on?";
+pub const LIVE_CONSENT_TEXT: &str = "Your microphone and screen stay connected to the configured voice model \
+    (Gemini Live by default) until you stop. If you selected one app, only its windows are shared.\n\n\
+    Glider can move your mouse and type. Anything it hears, including a nearby video, \
+    can be taken as a request.\n\n\
+    Use Stop or press Esc twice to end the conversation. Start live voice?";
 
 /// Said when Live starts, after the screen disclosure.
 pub const LIVE_DISCLOSURE: &str = "Live: the microphone stays on and goes to the brain's Live model \
@@ -301,7 +224,7 @@ pub fn confirm_seconds(countdown_s: f64) -> u64 {
 /// The prompt line: what Glider wants to do, and when it gives up.
 pub fn confirm_label(summary: &str, seconds_left: u64) -> String {
     let what: String = summary.trim().chars().take(160).collect();
-    format!("Allow this step? {what}  (no in {seconds_left} s)")
+    format!("Allow this step? Declining in {seconds_left} s.\n{what}")
 }
 
 /// The consent question for a dialog: the core's words without the terminal's
@@ -426,13 +349,9 @@ mod tests {
 
     #[test]
     fn a_request_becomes_the_runners_arguments() {
-        assert!(
-            request_args("open notepad", Mode::Background, None, false).is_err(),
-            "background acts on one app: it needs the Private box"
-        );
-        let a = request_args("  open notepad ", Mode::Background, Some("notepad"), false).unwrap();
+        let a = request_args("  open notepad ", Some("notepad"), true).unwrap();
         assert_eq!(a.text.as_deref(), Some("open notepad"));
-        assert_eq!(a.mode, Mode::Background);
+        assert_eq!(a.mode, Mode::Drive);
         assert_eq!(a.brain, DEFAULT_BRAIN_URL);
         assert_eq!(a.seconds, TASK_SECONDS);
         assert!(!a.fake, "the tray uses the real backends");
@@ -442,27 +361,32 @@ mod tests {
 
     #[test]
     fn private_mode_takes_the_executable_name() {
-        let a = request_args("hi", Mode::DryRun, Some(" notepad.exe "), false).unwrap();
+        let a = request_args("hi", Some(" notepad.exe "), true).unwrap();
         assert_eq!(a.private.as_deref(), Some("notepad"));
-        let blank = request_args("hi", Mode::DryRun, Some("  "), false).unwrap();
+        let blank = request_args("hi", Some("  "), true).unwrap();
         assert_eq!(blank.private, None);
     }
 
     #[test]
     fn blank_requests_are_refused_and_drive_needs_consent() {
-        assert!(request_args("   ", Mode::DryRun, None, true).is_err());
-        assert!(
-            request_args("go", Mode::Drive, None, false).is_err(),
-            "drive waits for consent"
-        );
-        let a = request_args("go", Mode::Drive, Some("notepad"), true).unwrap();
-        assert_eq!(
-            (a.mode, a.drive_consent, a.private.as_deref()),
-            (Mode::Drive, true, Some("notepad"))
-        );
-        // Consent means nothing outside Drive.
-        let b = request_args("go", Mode::Background, Some("notepad"), true).unwrap();
-        assert_eq!((b.mode, b.drive_consent), (Mode::Background, false));
+        assert!(request_args("   ", None, true).is_err());
+        for app in [None, Some("notepad")] {
+            assert!(request_args("go", app, false).is_err());
+            assert!(voice_args(app, false).is_err());
+            assert!(live_args(app, false).is_err());
+            for a in [
+                request_args("go", app, true),
+                voice_args(app, true),
+                live_args(app, true),
+            ] {
+                let a = a.unwrap();
+                assert_eq!(
+                    (a.mode, a.drive_consent, a.private.as_deref()),
+                    (Mode::Drive, true, app)
+                );
+                assert!(!a.yes);
+            }
+        }
         // The command line still never drives.
         assert!(runner::parse_args(&["--mode".into(), "drive".into()]).is_err());
     }
@@ -498,24 +422,20 @@ mod tests {
     }
 
     #[test]
-    fn voice_args_carry_mode_and_private_app_but_no_text() {
-        let a = voice_args(Mode::Guide, Some("notepad.exe"), false).unwrap();
+    fn voice_args_carry_drive_and_private_app_but_no_text() {
+        let a = voice_args(Some("notepad.exe"), true).unwrap();
         assert_eq!(
             (a.mode, a.text.as_deref(), a.private.as_deref()),
-            (Mode::Guide, None, Some("notepad"))
+            (Mode::Drive, None, Some("notepad"))
         );
         assert_eq!(a.seconds, TASK_SECONDS);
-        assert!(voice_args(Mode::Drive, None, false).is_err(), "drive waits for consent");
-        assert_eq!(voice_args(Mode::Drive, None, true).unwrap().mode, Mode::Drive);
     }
 
     #[test]
     fn live_args_are_a_voice_run_that_stays_on() {
-        let a = live_args(Mode::DryRun, Some("notepad.exe"), false).unwrap();
+        let a = live_args(Some("notepad.exe"), true).unwrap();
         assert!(a.live && a.text.is_none());
         assert_eq!((a.private.as_deref(), a.seconds), (Some("notepad"), LIVE_SECONDS));
-        assert!(live_args(Mode::Drive, None, false).is_err(), "drive waits for consent");
-        assert_eq!(live_args(Mode::Drive, None, true).unwrap().mode, Mode::Drive);
         assert!(LIVE_CONSENT_TEXT.contains("Gemini Live") && LIVE_CONSENT_TEXT.contains("Esc twice"));
     }
 
@@ -543,18 +463,6 @@ mod tests {
     }
 
     #[test]
-    fn the_app_you_were_in_goes_by_its_executable_and_never_the_shell() {
-        assert_eq!(
-            app_name(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe").as_deref(),
-            Some("brave")
-        );
-        assert_eq!(app_name(r"C:\Windows\System32\Notepad.EXE").as_deref(), Some("notepad"));
-        assert_eq!(app_name(""), None);
-        assert!(shell_window("Shell_TrayWnd") && shell_window("Progman") && shell_window("Windows.UI.Core.CoreWindow"));
-        assert!(!shell_window("Chrome_WidgetWin_1") && !shell_window("Notepad"));
-    }
-
-    #[test]
     fn safety_choices_are_the_runners_and_careful_sends_nothing() {
         let values: Vec<&str> = SAFETY_CHOICES.iter().map(|c| c.1).collect();
         assert_eq!(values, runner::SAFETY_CHECKS);
@@ -579,7 +487,7 @@ mod tests {
         assert_eq!(confirm_seconds(f64::NAN), CONFIRM_MAX_S);
         assert_eq!(
             confirm_label(" press return (send) ", 7),
-            "Allow this step? press return (send)  (no in 7 s)"
+            "Allow this step? Declining in 7 s.\npress return (send)"
         );
         assert!(confirm_label(&"x".repeat(500), 1).len() < 200);
     }

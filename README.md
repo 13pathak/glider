@@ -14,9 +14,8 @@ Glider is a voice and screen assistant for Windows. It sits in the
 notification area. You say (or type) what you want, such as "open a new tab
 and go to x.com", "like the top post" or "open the 10th Pre-Board folder",
 and it watches the screen, finds the right control and clicks, types and
-scrolls for you. A small pointer of its own flies to each spot as it works,
-so you always see what it is doing, and it never takes your mouse unless you
-let it.
+scrolls for you. The Windows tray uses Drive for every request. It asks
+permission before taking control of your mouse and keyboard.
 
 It works with the model you choose: Google Gemini, OpenAI, Anthropic,
 OpenRouter or a model on your own machine.
@@ -31,22 +30,21 @@ OpenRouter or a model on your own machine.
 
 ## What you can do with it
 
-- **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, say what you want,
-  let go. A quick tap opens the Ask window to type instead.
-- **Live mode.** Click **Live** and just talk: Glider keeps listening and
-  watching the screen and acts while you speak, like a person sitting next to
-  you. Say "stop", press **Stop**, or press **Esc twice** to end it.
-- **It works in the app you were using.** No setup per app: it acts in the
-  window you were in last (a browser, WhatsApp, Drive, Notepad...). Name one
-  app under **Advanced** to keep it inside that app only.
-- **Its own pointer.** A small pointer flies to each place Glider acts,
-  with a ripple on each click and a bubble for what it says and what it
-  heard. It can also circle, point at and highlight things to show you where
-  something is. Your own mouse is left alone.
-- **Asks before what can't be undone.** Posting, sending, deleting and paying
-  ask you first (see [Safety](#safety)).
+- **Type a request.** Click the Swift in the system tray or tap
+  **Ctrl+Shift+Space**. Type a task and press **Enter** or click **Run task**.
+- **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, speak, and release.
+- **Live voice.** Select **Live voice** to keep talking while Glider works.
+  Say "stop", click **End voice** or press **Esc twice** to finish.
+- **Limit access.** By default Drive can work across apps. To restrict it
+  to one app, open **Settings** and enter its executable name, such as
+  `notepad.exe`. The footer shows the current scope.
+- **Follow along.** Glider’s orange pointer shows where it acts. Reopen
+  the window to see progress under **Activity** or click **Stop**.
 
 ## Install
+
+The redesigned Drive-only tray is available in source builds. The original
+0.4.0 installer includes the earlier interface.
 
 **Download:** get `Glider-<version>-x64.msi` from
 [Releases](https://github.com/13pathak/glider/releases/latest) and run it,
@@ -112,7 +110,7 @@ flowchart LR
   5 s). Page controls win over the browser's toolbar and extension buttons,
   and an exact name ("New tab") wins over a longer one ("New Tab Redirect").
 
-## Live mode
+## Live voice
 
 Live keeps one realtime model connected (Gemini Live by default). It hears
 you continuously, sees the screen about once a second while you talk and acts
@@ -142,17 +140,12 @@ Live turns itself off after 4 hours.
 
 ## Safety
 
-- **Esc twice stops everything**, in every mode; any key Glider holds is
-  released.
-- **Modes** (under **Advanced**):
-  - **Background** (default): acts in the app through window messages; your
-    mouse stays yours.
-  - **Drive**: moves the real mouse and keyboard. Asked once per run ("Let
-    Glider drive?"), never saved. Moving the mouse or typing yourself takes
-    over.
-  - **Guide**: points, circles and explains, never acts.
-  - **Dry-run**: shows what it would do and does nothing.
-- **Safety check** (under **Advanced**):
+- **Press Esc twice to stop.** Glider releases any keys it holds. Moving
+  the mouse or typing lets you take over.
+- **Drive permission.** The tray asks "Let Glider drive?" before your first
+  task. Choosing **No** cancels the request. **Yes** lasts until Glider quits.
+  Screen sharing has a separate prompt.
+- **Safety checks** are under **Settings**.
 
   | Choice | Asks you before |
   |---|---|
@@ -174,8 +167,8 @@ Live turns itself off after 4 hours.
   the screen go to the Live model the whole time Live is on.
 - **Before the first frame** Glider asks who will receive your screen, and
   asks again whenever that list changes.
-- **Private mode** (one app named under Advanced) sends only that app's
-  windows; the rest of the screen is blacked out.
+- **Limit to one app** in **Settings** shares only that app's windows and
+  blacks out the rest of the screen.
 - **Nothing else.** There is no telemetry. Run logs stay on the PC and
   record timings, step types, key names and error kinds, never what you typed
   or the names on screen. The Glider window and

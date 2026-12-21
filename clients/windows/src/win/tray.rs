@@ -1,5 +1,5 @@
 //! The tray app's Win32 side: a notification-area icon, the talk shortcut
-//! (RegisterHotKey), and the Ask window (request, mode, optional Private
+//! (RegisterHotKey), and the Ask window (request, optional Private
 //! app, log, Stop). Each request runs one session on a worker thread with
 //! the real backends; lines come back through a channel and a posted
 //! message. The decisions are in [`crate::tray`], tested on any OS.
@@ -18,11 +18,9 @@ use glider_client_core::consent::{self, Gate};
 use glider_client_core::owner::{self, Place};
 use glider_client_core::protocol::ConfirmRequest;
 use glider_client_core::protocol::DEFAULT_BRAIN_URL;
-use glider_client_core::protocol::Mode;
 use glider_client_core::runner::{self, MicRead};
 use glider_client_core::session::{Confirmer, PointerEvent, PointerSink};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, DEFAULT_GUI_FONT, GetStockObject, GetSysColorBrush};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -37,7 +35,9 @@ use windows::core::{PCWSTR, w};
 
 use super::mic::Mic;
 use crate::brain::{self, StartedBrain};
-use crate::tray::{self, Chunker, HOTKEY_LABEL, Log, MODES, TAP_MS};
+use crate::tray::{self, Chunker, HOTKEY_LABEL, Log, TAP_MS};
+
+mod panel;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_WORKER: u32 = WM_APP + 2;
@@ -52,17 +52,10 @@ const ID_STOP: i32 = 104;
 const ID_LIVE: i32 = 105;
 const ID_SAFETY: i32 = 106;
 const ID_SHOW_POINTER: i32 = 107;
-const ID_ADVANCED: i32 = 108;
-const ADVANCED_SHOW: &str = "Advanced \u{25BE}";
-const ADVANCED_HIDE: &str = "Advanced \u{25B4}";
-/// Background: acts inside the app without the user's mouse (as Skydive).
-const DEFAULT_MODE: usize = 1;
-const ID_MODE: i32 = 110; // + index into MODES
+const ID_SETTINGS: i32 = 108;
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
 const TIMER_CONFIRM: usize = 2;
-// Static control style (CommCtrl's SS_ENDELLIPSIS): "…" for a long summary.
-const SS_ENDELLIPSIS: u32 = 0x4000;
 
 const MENU_ASK: usize = 1;
 const MENU_QUIT: usize = 2;
@@ -92,6 +85,8 @@ enum Worker {
     Line(String),
     /// The talk shortcut was only tapped: open the Ask window instead.
     Tapped,
+    /// A hold, never a tap, can ask the UI thread to authorize a voice request.
+    Voice(Sender<Option<runner::Args>>),
     /// The talk shortcut was let go in Drive: hide the window before the
     /// agent starts moving the mouse.
     Released,
@@ -142,21 +137,16 @@ struct Ui {
     live: HWND,
     safety: HWND,
     show_pointer: HWND,
-    modes: [HWND; MODES.len()],
-    /// The Advanced button, and what it shows: the modes, the app box and
-    /// the safety check (labels included).
-    advanced: HWND,
-    extras: [HWND; MODES.len() + 4],
+    settings: HWND,
+    heading: HWND,
+    private_label: HWND,
+    safety_label: HWND,
     prompt: HWND,
     allow: HWND,
     deny: HWND,
 }
 
 thread_local! {
-    /// The app the user was in last (its executable's name), for Background
-    /// with no app named: Glider works there. Never Glider's own window
-    /// or the taskbar, desktop or Start.
-    static LAST_APP: RefCell<Option<String>> = const { RefCell::new(None) };
     static UI: Cell<Option<Ui>> = const { Cell::new(None) };
     static LOG: RefCell<Log> = RefCell::new(Log::default());
     static RX: RefCell<Option<Receiver<Worker>>> = const { RefCell::new(None) };
@@ -170,8 +160,6 @@ thread_local! {
     static LIVE_ON: Cell<bool> = const { Cell::new(false) };
     /// Set to turn Live off: the recorder lets go, and the run ends Live.
     static LIVE_OFF: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
-    /// The running task drives: the window stays out of the way.
-    static DRIVING: Cell<bool> = const { Cell::new(false) };
     /// The running task printed that the user stopped it.
     static USER_STOPPED: Cell<bool> = const { Cell::new(false) };
 }
@@ -217,7 +205,6 @@ fn run_inner() -> Result<(), String> {
             hInstance: instance.into(),
             hIcon: app_icon(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
             lpszClassName: w!("GliderTray"),
             ..Default::default()
         };
@@ -228,7 +215,7 @@ fn run_inner() -> Result<(), String> {
             WINDOW_EX_STYLE::default(),
             w!("GliderTray"),
             w!("Glider"),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            WS_CLIPCHILDREN | WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             100,
@@ -241,11 +228,10 @@ fn run_inner() -> Result<(), String> {
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
         // Glider's own window never goes to the brain in a frame.
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
-        build_controls(window, instance.into())?;
+        panel::build(window, instance.into())?;
         if let Err(e) = super::pointer::create(instance.into()) {
             log_line(&format!("Glider's on-screen pointer is off: {e}"));
         }
-        watch_foreground();
 
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         add_icon(window)?;
@@ -255,19 +241,24 @@ fn run_inner() -> Result<(), String> {
             MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
             VK_SPACE.0 as u32,
         );
-        log_line(&if hotkey.is_ok() {
-            format!(
-                "Hold {HOTKEY_LABEL} anywhere and speak; let go when you are done. Tap it, or click the tray icon, to type."
-            )
-        } else {
-            format!("{HOTKEY_LABEL} is taken by another app. Click the Glider tray icon to ask.")
-        });
-        log_line("Esc twice stops a running task in every mode.");
+        if hotkey.is_err() {
+            panel::shortcut_unavailable();
+            log_line(&format!(
+                "{HOTKEY_LABEL} is taken by another app. Click the tray icon to type."
+            ));
+        }
         show(window);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            // Tab between controls, Enter for Go, Esc to hide.
+            // Owner-drawn buttons have no BS_DEFPUSHBUTTON. Submit from
+            // the request field only, never while confirming a step.
+            if msg.message == WM_KEYDOWN && msg.wParam.0 == 13 && UI.get().is_some_and(|ui| msg.hwnd == ui.request) {
+                if msg.lParam.0 & (1 << 30) == 0 {
+                    go();
+                }
+                continue;
+            }
             if IsDialogMessageW(window, &msg).as_bool() {
                 continue;
             }
@@ -278,283 +269,6 @@ fn run_inner() -> Result<(), String> {
         remove_icon(window);
     }
     Ok(())
-}
-
-/// Lay out the Ask window's controls at the window's DPI, then size it.
-unsafe fn build_controls(window: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), String> {
-    // SAFETY (whole fn): child windows of a window this thread owns.
-    unsafe {
-        let dpi = GetDpiForWindow(window).max(96) as i32;
-        let s = |v: i32| v * dpi / 96;
-        let font = GetStockObject(DEFAULT_GUI_FONT);
-        let child = |class: PCWSTR, text: &str, style: u32, id: i32, x: i32, y: i32, cx: i32, cy: i32| {
-            let text = wide(text);
-            let h = CreateWindowExW(
-                if class == w!("EDIT") {
-                    WS_EX_CLIENTEDGE
-                } else {
-                    WINDOW_EX_STYLE::default()
-                },
-                class,
-                PCWSTR(text.as_ptr()),
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
-                s(x),
-                s(y),
-                s(cx),
-                s(cy),
-                Some(window),
-                Some(HMENU(id as usize as *mut _)),
-                Some(instance),
-                None,
-            )
-            .map_err(|e| format!("CreateWindowExW: {e}"))?;
-            SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-            Ok::<HWND, String>(h)
-        };
-        let tab = WS_TABSTOP.0;
-        let label = format!("Hold {HOTKEY_LABEL} and speak, or type here (a tap opens this window)");
-        child(w!("STATIC"), &label, 0, -1, 12, 10, 520, 18)?;
-        let request = child(w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, ID_REQUEST, 12, 30, 430, 24)?;
-        let go = child(
-            w!("BUTTON"),
-            "Go",
-            tab | BS_DEFPUSHBUTTON as u32,
-            ID_GO,
-            452,
-            30,
-            80,
-            24,
-        )?;
-        // The confirmation row, hidden until the brain asks. No tab stops and
-        // not the default button: only a click answers, never a typed key.
-        let prompt = child(w!("STATIC"), "", SS_ENDELLIPSIS, -1, 12, 68, 384, 20)?;
-        let allow = child(w!("BUTTON"), "Allow", 0, ID_ALLOW, 402, 64, 60, 26)?;
-        let deny = child(w!("BUTTON"), "No", 0, ID_DENY, 468, 64, 64, 26)?;
-        for h in [prompt, allow, deny] {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
-        let log = child(
-            w!("EDIT"),
-            "",
-            (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0,
-            ID_LOG,
-            12,
-            96,
-            520,
-            190,
-        )?;
-        let live = child(w!("BUTTON"), LIVE_START_LABEL, tab, ID_LIVE, 12, 294, 120, 26)?;
-        let stop = child(w!("BUTTON"), "Stop (Esc twice)", tab, ID_STOP, 412, 294, 120, 26)?;
-        let _ = EnableWindow(stop, false);
-        let show_pointer = child(
-            w!("BUTTON"),
-            "Show Glider's pointer and drawings",
-            tab | WS_GROUP.0 | BS_AUTOCHECKBOX as u32,
-            ID_SHOW_POINTER,
-            12,
-            330,
-            300,
-            20,
-        )?;
-        SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
-        let advanced = child(w!("BUTTON"), ADVANCED_SHOW, tab, ID_ADVANCED, 412, 326, 120, 26)?;
-
-        // Advanced, hidden until asked for: the mode, the app, the safety check.
-        let mut modes = [HWND::default(); MODES.len()];
-        for (i, (_, name)) in MODES.iter().enumerate() {
-            let group = if i == 0 { WS_GROUP.0 | tab } else { 0 };
-            modes[i] = child(
-                w!("BUTTON"),
-                name,
-                group | BS_AUTORADIOBUTTON as u32,
-                ID_MODE + i as i32,
-                12,
-                368 + 22 * i as i32,
-                520,
-                20,
-            )?;
-        }
-        SendMessageW(modes[DEFAULT_MODE], BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
-        let private_label = child(
-            w!("STATIC"),
-            "App to use (empty: the app you were in)",
-            0,
-            -1,
-            12,
-            464,
-            330,
-            18,
-        )?;
-        let private = child(
-            w!("EDIT"),
-            "",
-            tab | WS_GROUP.0 | ES_AUTOHSCROLL as u32,
-            ID_PRIVATE,
-            342,
-            460,
-            190,
-            24,
-        )?;
-        let safety_label = child(w!("STATIC"), "Safety:", 0, -1, 12, 498, 46, 18)?;
-        let safety = child(
-            w!("COMBOBOX"),
-            "",
-            tab | WS_GROUP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
-            ID_SAFETY,
-            60,
-            494,
-            472,
-            160,
-        )?;
-        for (label, _, _) in tray::SAFETY_CHOICES {
-            let text = wide(label);
-            SendMessageW(safety, CB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
-        }
-        SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(0)), None);
-        let extras = [
-            modes[0],
-            modes[1],
-            modes[2],
-            modes[3],
-            private_label,
-            private,
-            safety_label,
-            safety,
-        ];
-        for h in extras {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
-        size_window(window, false);
-        UI.set(Some(Ui {
-            advanced,
-            extras,
-            live,
-            safety,
-            show_pointer,
-            window,
-            request,
-            private,
-            log,
-            go,
-            stop,
-            modes,
-            prompt,
-            allow,
-            deny,
-        }));
-    }
-    Ok(())
-}
-
-/// The window's outer size for its client area at its DPI: the simple view,
-/// or with the Advanced settings below it.
-fn size_window(window: HWND, advanced: bool) {
-    // SAFETY: plain queries and a resize of a window this thread owns.
-    unsafe {
-        let dpi = GetDpiForWindow(window).max(96) as i32;
-        let s = |v: i32| v * dpi / 96;
-        let mut rect = windows::Win32::Foundation::RECT {
-            left: 0,
-            top: 0,
-            right: s(544),
-            bottom: s(if advanced { 530 } else { 362 }),
-        };
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            false,
-            WINDOW_EX_STYLE::default(),
-            dpi as u32,
-        );
-        let _ = SetWindowPos(
-            window,
-            None,
-            0,
-            0,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            SWP_NOMOVE | SWP_NOZORDER,
-        );
-    }
-}
-
-/// Note the app in front, unless it is Glider's own or the shell's.
-fn note_foreground(h: HWND) {
-    if h.0.is_null() || super::input::ours(h) {
-        return;
-    }
-    let class = super::probe::class_name(h);
-    if tray::shell_window(&class) {
-        return;
-    }
-    let (pid, _) = super::probe::owner_of(h);
-    if let Some(app) = super::probe::image_path(pid).and_then(|p| tray::app_name(&p)) {
-        LAST_APP.with(|a| *a.borrow_mut() = Some(app));
-    }
-}
-
-unsafe extern "system" fn on_foreground(
-    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
-    _event: u32,
-    h: HWND,
-    object: i32,
-    _child: i32,
-    _thread: u32,
-    _time: u32,
-) {
-    if object == OBJID_WINDOW.0 {
-        note_foreground(h);
-    }
-}
-
-/// Follow the app the user is in, from now on.
-fn watch_foreground() {
-    // SAFETY: an out-of-context hook delivered on this thread's message
-    // loop; it lives as long as the tray.
-    unsafe {
-        note_foreground(GetForegroundWindow());
-        let _ = windows::Win32::UI::Accessibility::SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            None,
-            Some(on_foreground),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-    }
-}
-
-/// The app box's text, or in Background with the box empty, the app the
-/// user was in (logged, so they see where Glider works). Err: Background
-/// with no app known yet.
-fn app_for(ui: &Ui, mode: Mode) -> Result<String, String> {
-    let typed = text_of(ui.private);
-    if !typed.trim().is_empty() || mode != Mode::Background {
-        return Ok(typed);
-    }
-    match LAST_APP.with(|a| a.borrow().clone()) {
-        Some(app) => {
-            log_line(&format!("Working in {app}."));
-            Ok(app)
-        }
-        None => Err("Click into the app you want Glider to use, then ask again.".into()),
-    }
-}
-
-/// Show or hide the Advanced settings.
-fn toggle_advanced() {
-    let Some(ui) = UI.get() else { return };
-    // SAFETY: child windows of the tray's own window.
-    let open = unsafe { !IsWindowVisible(ui.extras[0]).as_bool() };
-    for h in ui.extras {
-        // SAFETY: as above.
-        let _ = unsafe { ShowWindow(h, if open { SW_SHOW } else { SW_HIDE }) };
-    }
-    let text = wide(if open { ADVANCED_HIDE } else { ADVANCED_SHOW });
-    // SAFETY: the tray's own button; `text` outlives the call.
-    let _ = unsafe { SetWindowTextW(ui.advanced, PCWSTR(text.as_ptr())) };
-    size_window(ui.window, open);
 }
 
 fn app_icon() -> HICON {
@@ -663,16 +377,6 @@ fn text_of(h: HWND) -> String {
     }
 }
 
-fn selected_mode(ui: &Ui) -> Mode {
-    for (i, h) in ui.modes.iter().enumerate() {
-        // SAFETY: a radio button this thread owns.
-        if unsafe { SendMessageW(*h, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED {
-            return MODES[i].0;
-        }
-    }
-    Mode::DryRun
-}
-
 /// The picked safety check's `safety_check` value (None: careful).
 fn selected_safety(ui: &Ui) -> Option<String> {
     // SAFETY: a combo box this thread owns.
@@ -685,6 +389,12 @@ fn set_running(ui: &Ui, running: bool) {
     unsafe {
         let _ = EnableWindow(ui.go, !running);
         let _ = EnableWindow(ui.stop, running);
+        let _ = EnableWindow(ui.live, !running || LIVE_ON.get());
+        let _ = EnableWindow(ui.settings, !running);
+        if running {
+            panel::settings(ui, false);
+        }
+        panel::redraw(ui);
     }
     if running {
         super::pointer::show();
@@ -730,14 +440,17 @@ fn go() {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let private = match app_for(&ui, selected_mode(&ui)) {
-        Ok(app) => app,
-        Err(e) => {
-            log_line(&e);
-            return;
-        }
-    };
-    let args = match tray::request_args(&text_of(ui.request), selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
+    let request = text_of(ui.request);
+    if request.trim().is_empty() {
+        panel::settings(&ui, false);
+        log_line("Type a request first.");
+        return;
+    }
+    let private = text_of(ui.private);
+    if !allow_drive(&ui) {
+        return;
+    }
+    let args = match tray::request_args(&request, Some(&private), DRIVE_OK.get()) {
         Ok(a) => runner::Args {
             safety_check: selected_safety(&ui),
             ..a
@@ -755,7 +468,7 @@ fn go() {
     RX.with(|r| *r.borrow_mut() = Some(rx));
     STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
     set_running(&ui, true);
-    start_driving(args.mode, ui.window);
+    start_driving(ui.window);
     let window = ui.window.0 as isize;
     std::thread::spawn(move || {
         let post = |tx: &Sender<Worker>, m: Worker| {
@@ -802,23 +515,18 @@ const STOPPED_EARLY: &str = "stopped before the session started";
 /// A Drive task starts: the window gets out of the way, so the agent's
 /// clicks and keys go to the apps it can see. Its log is still there from
 /// the tray icon; Esc twice stops everything.
-fn start_driving(mode: Mode, window: HWND) {
-    DRIVING.set(mode == Mode::Drive);
-    if mode == Mode::Drive {
-        log_line("Driving: this window hides until the task ends. Esc twice stops everything.");
-        // SAFETY: a window this thread owns.
-        unsafe {
-            let _ = ShowWindow(window, SW_HIDE);
-        }
-    }
+fn start_driving(window: HWND) {
+    log_line("Glider is working. Press Esc twice to stop.");
+    // SAFETY: the window belongs to this UI thread.
+    let _ = unsafe { ShowWindow(window, SW_HIDE) };
 }
 
-/// The Drive radio: the first time in a run, the user says yes or no in a
-/// dialog. No puts the mode back to Dry-run.
-fn drive_picked(ui: &Ui) {
+/// Ask only when a request is actually submitted. Denial cancels it.
+fn allow_drive(ui: &Ui) -> bool {
     if DRIVE_OK.get() {
-        return;
+        return true;
     }
+    panel::settings(ui, false);
     let text = wide(tray::DRIVE_CONSENT_TEXT);
     let title = wide(tray::DRIVE_CONSENT_TITLE);
     // SAFETY: a modal dialog owned by this thread's window; NUL-terminated text.
@@ -834,15 +542,9 @@ fn drive_picked(ui: &Ui) {
     if yes {
         log_line("Drive allowed until Glider quits.");
     } else {
-        // SAFETY: radio buttons this thread owns.
-        unsafe {
-            for (i, h) in ui.modes.iter().enumerate() {
-                let state = if i == 0 { BST_CHECKED } else { 0 };
-                SendMessageW(*h, BM_SETCHECK, Some(WPARAM(state)), None);
-            }
-        }
-        log_line("Drive not allowed; back to Dry-run.");
+        log_line("Drive was declined. Nothing started.");
     }
+    yes
 }
 
 /// The consent before the first frame (as `glider-windows` asks in its
@@ -928,13 +630,16 @@ fn ask_user(summary: String, seconds: u64, reply: Sender<bool>) {
     });
     log_line(&format!("Glider asks before: {summary}"));
     update_prompt();
+    if PENDING.with(|p| p.borrow().is_none()) {
+        return;
+    }
+    panel::confirm(&ui, true);
     show_passive(ui.window);
-    // SAFETY: controls and a timer of a window this thread owns.
+    // SAFETY: this window and its timer belong to the UI thread.
     unsafe {
-        for h in [ui.prompt, ui.allow, ui.deny] {
-            let _ = ShowWindow(h, SW_SHOWNA);
+        if SetTimer(Some(ui.window), TIMER_CONFIRM, 250, None) == 0 {
+            answer(None);
         }
-        let _ = SetTimer(Some(ui.window), TIMER_CONFIRM, 250, None);
     }
 }
 
@@ -981,18 +686,16 @@ fn answer(yes: Option<bool>) {
         return;
     };
     let approved = yes == Some(true);
-    if DRIVING.get() {
-        // Out of the way first: the step runs as soon as the reply is sent,
-        // and Drive refuses to type into this window.
-        if let Some(ui) = UI.get() {
-            // SAFETY: a window this thread owns; the other is only brought
-            // forward (this process is in front, so Windows allows it).
-            unsafe {
-                let _ = ShowWindow(ui.window, SW_HIDE);
-                let front = HWND(p.front as *mut _);
-                if front != ui.window && !front.0.is_null() {
-                    let _ = SetForegroundWindow(front);
-                }
+    // Out of the way first: the step runs as soon as the reply is sent,
+    // and Drive refuses to type into this window.
+    if let Some(ui) = UI.get() {
+        // SAFETY: a window this thread owns; the other is only brought
+        // forward (this process is in front, so Windows allows it).
+        unsafe {
+            let _ = ShowWindow(ui.window, SW_HIDE);
+            let front = HWND(p.front as *mut _);
+            if front != ui.window && !front.0.is_null() {
+                let _ = SetForegroundWindow(front);
             }
         }
     }
@@ -1001,10 +704,8 @@ fn answer(yes: Option<bool>) {
         // SAFETY: controls and a timer of a window this thread owns.
         unsafe {
             let _ = KillTimer(Some(ui.window), TIMER_CONFIRM);
-            for h in [ui.prompt, ui.allow, ui.deny] {
-                let _ = ShowWindow(h, SW_HIDE);
-            }
         }
+        panel::confirm(&ui, false);
     }
     match yes {
         Some(true) => log_line(&format!("Allowed: {}", p.summary)),
@@ -1128,7 +829,6 @@ fn stop_brain() {
 /// floating over other apps.
 fn end_task() {
     answer(None);
-    DRIVING.set(false);
     LIVE_ON.set(false);
     LIVE_OFF.with(|o| *o.borrow_mut() = None);
     if let Some(ui) = UI.get() {
@@ -1153,8 +853,8 @@ fn end_task() {
     }
 }
 
-const LIVE_START_LABEL: &str = "Start Live";
-const LIVE_STOP_LABEL: &str = "Stop Live";
+const LIVE_START_LABEL: &str = "Live voice";
+const LIVE_STOP_LABEL: &str = "End voice";
 
 fn set_live_label(ui: &Ui, on: bool) {
     let text = wide(if on { LIVE_STOP_LABEL } else { LIVE_START_LABEL });
@@ -1182,14 +882,11 @@ fn live_clicked() {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let private = match app_for(&ui, selected_mode(&ui)) {
-        Ok(app) => app,
-        Err(e) => {
-            log_line(&e);
-            return;
-        }
-    };
-    let args = match tray::live_args(selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
+    let private = text_of(ui.private);
+    if !allow_drive(&ui) {
+        return;
+    }
+    let args = match tray::live_args(Some(&private), DRIVE_OK.get()) {
         Ok(a) => runner::Args {
             safety_check: selected_safety(&ui),
             ..a
@@ -1227,7 +924,7 @@ fn live_clicked() {
     LIVE_ON.set(true);
     set_running(&ui, true);
     set_live_label(&ui, true);
-    start_driving(args.mode, ui.window);
+    start_driving(ui.window);
     let window = ui.window.0 as isize;
     std::thread::spawn(move || {
         let post = |tx: &Sender<Worker>, m: Worker| {
@@ -1316,39 +1013,22 @@ fn record_live(tx: Sender<MicMsg>, off: Arc<AtomicBool>) {
 /// without taking focus from the app the user is talking about.
 fn talk() {
     let Some(ui) = UI.get() else { return };
-    show_passive(ui.window);
     if LIVE_ON.get() {
-        log_line("Live is on: just talk, no shortcut needed. The Live button turns it off.");
+        show(ui.window);
+        log_line("Live voice is on. Speak normally or click End voice.");
         return;
     }
     if RX.with(|rx| rx.borrow().is_some()) {
         log_line("A task is running. Stop it first (Esc twice or the Stop button).");
         return;
     }
-    let private = match app_for(&ui, selected_mode(&ui)) {
-        Ok(app) => app,
-        Err(e) => {
-            log_line(&e);
-            return;
-        }
-    };
-    let args = match tray::voice_args(selected_mode(&ui), Some(&private), DRIVE_OK.get()) {
-        Ok(a) => runner::Args {
-            safety_check: selected_safety(&ui),
-            ..a
-        },
-        Err(e) => {
-            log_line(&e);
-            return;
-        }
-    };
+    show_passive(ui.window);
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     RX.with(|r| *r.borrow_mut() = Some(rx));
     STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
     set_running(&ui, true);
     // The window stays up while you talk; it hides when you let go.
-    DRIVING.set(args.mode == Mode::Drive);
     let window = ui.window.0 as isize;
     std::thread::spawn(move || {
         let post = |tx: &Sender<Worker>, m: Worker| {
@@ -1370,6 +1050,13 @@ fn talk() {
             }
             _ => return post(&tx, Worker::Finished(Err("the microphone did not start".into()))),
         }
+        // Audio stays local until the user approves Drive. The recording
+        // thread buffers the first phrase while the question is visible.
+        let (reply, wait) = channel();
+        post(&tx, Worker::Voice(reply));
+        let Ok(Some(args)) = wait.recv() else {
+            return post(&tx, Worker::Tapped);
+        };
         post(&tx, Worker::Line(String::new()));
         post(
             &tx,
@@ -1526,14 +1213,30 @@ fn drain_worker() {
                 reply,
             } => ask_user(summary, seconds, reply),
             Worker::Pointer(e) => super::pointer::event(e),
-            Worker::Released => {
-                if DRIVING.get() {
-                    if let Some(ui) = UI.get() {
-                        // SAFETY: a window this thread owns.
-                        unsafe {
-                            let _ = ShowWindow(ui.window, SW_HIDE);
+            Worker::Voice(reply) => {
+                let args = UI.get().and_then(|ui| {
+                    if QUITTING.get()
+                        || STOP.with(|s| s.borrow().as_ref().is_none_or(|flag| flag.load(Ordering::SeqCst)))
+                        || !allow_drive(&ui)
+                    {
+                        return None;
+                    }
+                    match tray::voice_args(Some(&text_of(ui.private)), DRIVE_OK.get()) {
+                        Ok(mut a) => {
+                            a.safety_check = selected_safety(&ui);
+                            Some(a)
+                        }
+                        Err(e) => {
+                            log_line(&e);
+                            None
                         }
                     }
+                });
+                let _ = reply.send(args);
+            }
+            Worker::Released => {
+                if let Some(ui) = UI.get() {
+                    start_driving(ui.window);
                 }
             }
             Worker::Tapped => {
@@ -1563,18 +1266,24 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
     // SAFETY: the window procedure of a window this thread owns.
     unsafe {
         match msg {
+            WM_PAINT | WM_PRINTCLIENT | WM_DRAWITEM | WM_ERASEBKGND | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT
+            | WM_CTLCOLORBTN | WM_DPICHANGED => panel::message(window, msg, wparam, lparam),
             WM_COMMAND => {
                 match (wparam.0 & 0xFFFF) as i32 {
-                    ID_GO => go(),
-                    ID_ALLOW => allow_clicked(),
-                    id if id == ID_MODE + 3 && ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
+                    ID_PRIVATE if (wparam.0 >> 16) as u32 == EN_CHANGE => {
                         if let Some(ui) = UI.get() {
-                            drive_picked(&ui);
+                            panel::redraw(&ui);
                         }
                     }
+                    ID_GO => go(),
+                    ID_ALLOW => allow_clicked(),
                     ID_DENY => answer(Some(false)),
                     ID_LIVE => live_clicked(),
-                    ID_ADVANCED => toggle_advanced(),
+                    ID_SETTINGS => {
+                        if let Some(ui) = UI.get() {
+                            panel::settings(&ui, !panel::settings_open());
+                        }
+                    }
                     ID_SHOW_POINTER if ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
                         if let Some(ui) = UI.get() {
                             let on = SendMessageW(ui.show_pointer, BM_GETCHECK, None, None).0 as usize == BST_CHECKED;
@@ -1588,6 +1297,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                             if let Some((_, _, said)) =
                                 usize::try_from(index).ok().and_then(|i| tray::SAFETY_CHOICES.get(i))
                             {
+                                panel::redraw(&ui);
                                 log_line(said);
                                 if RX.with(|rx| rx.borrow().is_some()) {
                                     log_line("It applies from the next request (or the next time Live starts).");
@@ -1612,7 +1322,10 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 show(window);
                 LRESULT(0)
             }
-            WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
+            WM_HOTKEY
+                if wparam.0 as i32 == HOTKEY_ID
+                    && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(window).as_bool() =>
+            {
                 talk();
                 LRESULT(0)
             }
@@ -1638,6 +1351,7 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_DESTROY => {
+                panel::dispose();
                 stop_brain();
                 PostQuitMessage(0);
                 LRESULT(0)

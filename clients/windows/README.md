@@ -35,12 +35,16 @@ first or the run failed (no brain, for one), with the reason on stderr; 2 for ba
 
 ## Tray app (preview)
 
-`glider-tray` puts Glider in the notification area.
+`glider-tray` puts Glider in the notification area. Typing, push-to-talk
+and live voice all use Drive.
+
+![The Glider request window with Run task, Live voice, Settings and Stop](ask.png)
 
 **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, say what you want, and
 let go. While the keys are down the default microphone records (WASAPI
 shared mode, asked for 24 kHz mono PCM16 directly, so nothing is resampled
-here) and 40 ms chunks stream to the brain; letting go sends
+here). A tap discards the recording. On a hold, audio stays local until
+you grant Drive permission, then streams in 40 ms chunks. Releasing sends
 `input.audio.end`, the brain transcribes it with the speech-to-text it is
 set up with and runs the request like typed text. The log shows what was
 heard, or why nothing started (no speech heard, no speech-to-text key), and
@@ -48,10 +52,17 @@ compares seconds recorded with seconds held. The Ask window shows over other
 apps without taking focus from the one you are talking about. If Windows
 blocks the microphone, the log says which setting to turn on.
 
-**Typing.** A tap of the shortcut (under 300 ms), or a click on the tray
-icon, opens the Ask window: type a request, pick Dry-run, Background or
-Guide, optionally name one app for Private mode (its executable name, e.g.
-`notepad`), and press Enter. Spoken requests use the same mode and app.
+**Typing.** Click the tray icon or tap the shortcut (under 300 ms).
+Type your request and press **Enter** or choose **Run task**.
+
+**Live voice.** Choose **Live voice** to start a continuous conversation.
+Glider asks separately before sharing the microphone and screen for the
+conversation. Choose **End voice** or press **Esc twice** to finish.
+
+**Settings.** To restrict Drive to one app, enter its executable name
+(e.g. `notepad.exe`). Leave this blank to work across apps. The same panel
+contains safety checks and the pointer checkbox. Choose **Done** to
+return to **Activity**.
 
 Each request runs one session with the same backends as `glider-windows`,
 and its lines go to the window's log. Esc twice or the Stop button stops a
@@ -59,8 +70,7 @@ task. Closing the window keeps Glider in the tray; right-click the icon to
 quit. A second launch opens the first one's window.
 
 The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
-it never appears in a frame sent to the brain. The MSI does not ship
-`glider-tray` yet.
+it never appears in a frame sent to the brain.
 
 **Its own brain.** When nothing listens at the brain address, the tray
 starts a brain itself, the way `glider-windows` does (`src/brain.rs`): with
@@ -82,10 +92,9 @@ names), as `glider-windows` asks in its terminal. A yes is kept in
 change. With the brain it started, the log says "brain verified"; with
 another one, "brain not verified".
 
-**Drive (preview).** The fourth mode moves your real mouse and types with
-your keyboard. The first time you pick it in a run, Glider asks "Let
-Glider drive?"; No puts the mode back to Dry-run, and the answer is never
-saved. While a Drive task runs, the Ask window hides (open it from the tray
+**Drive.** Glider asks "Let Glider drive?" before it can move the mouse or
+type. Choosing **No** cancels the request. Approval lasts until the tray
+quits and is never saved. The window hides while Glider works (open it from the tray
 icon); moving the mouse or typing yourself takes over, and Esc twice stops
 everything and lets go of any key Glider holds. Drive never clicks or types
 into Glider's own window, and with a Private app it stays inside that app.
@@ -101,9 +110,9 @@ focus), the Ask window shows it over other apps, without taking focus:
 is a no, as on macOS. Allow ignores clicks in its first 0.7 s and has no
 keyboard shortcut, so a stray click or typed-ahead key never approves a step;
 Stop answers no, and so does Esc (Esc twice also stops the task). `glider-windows` (no UI) still denies every confirmation.
-The brain asks only for steps that act: Dry-run never asks. Drive mode is not offered until the consent
-flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
-side in `src/win/tray.rs` and `src/win/mic.rs`; the voice session is
+The tray decisions live in `src/tray.rs` (tested on any OS). The Windows
+interface is in `src/win/tray.rs` and `src/win/tray/panel.rs`, with audio
+capture in `src/win/mic.rs`. The voice session is
 `runner::run_voice_with_output` in the core, tested against the real brain.
 
 ```powershell
