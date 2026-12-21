@@ -105,8 +105,52 @@ INTERACTIVE = (
 def words(text: str) -> list[str]:
     out = []
     for w in re.findall(r"[a-z0-9]+", text.lower()):
-        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+        # Plurals match their singular; a stop word ("this") is no plural.
+        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") and w not in STOP else w)
     return out
+
+
+# What people call a control that its name calls otherwise: X names its
+# heart "N Likes. Like" and its retweet "N reposts. Repost".
+SYNONYMS = {"heart": "like", "retweet": "repost", "tweet": "post"}
+# Words for the item a control belongs to ("like this post"): kept when a
+# control's name has them too, dropped when nothing fits every word (a Like
+# button's name never says "post").
+ITEM_WORDS = {"post", "comment", "reply", "message", "video", "photo", "story", "reel", "article", "result"}
+# Below this fit with every word, a target's item words are dropped.
+ITEM_WORD_FIT = 0.75
+# A repeated control (one per post in a feed) sits in this many items or more.
+REPEATED = 2
+
+
+def _has_digit(w: str) -> bool:
+    return any(ch.isdigit() for ch in w)
+
+
+def shape(c: dict) -> tuple[str, str]:
+    """A control's role and the words of its name without numbers: every
+    post's "N Likes. Like" has the same shape as a post's plain "Like"."""
+    name = next((str(c[k]) for k in ("title", "label", "placeholder") if c.get(k)), "")
+    return role_of(c), " ".join(sorted({w for w in words(name) if not _has_digit(w)}))
+
+
+def item_view(group: list[dict], view: tuple[float, float]) -> dict:
+    """The repeated control of the item the user is looking at: the one whose
+    item shows most between `view` (top, bottom). A feed puts the control at
+    the bottom of each item (X's Like under its post), so an item runs from
+    the previous control down to its own; the topmost control's item starts
+    above the screen and shows only its last part."""
+    top, bottom = view
+    ordered = sorted(group, key=lambda c: (c.get("y", 0), c.get("x", 0)))
+    best, shown_best = ordered[0], -1.0
+    prev_end = top
+    for c in ordered:
+        end = c.get("y", 0) + c.get("h", 0)
+        shown = max(0.0, min(end, bottom) - max(prev_end, top))
+        if shown > shown_best:
+            best, shown_best = c, shown
+        prev_end = end
+    return best
 
 
 @dataclass
@@ -238,7 +282,9 @@ def name_fit(target_words: list[str], c: dict) -> float:
     fits "new tab button" fully, "New Tab Redirect" two thirds. Breaks ties
     so an exact name beats a longer one that also contains the words."""
     name = next((str(c[k]) for k in ("title", "label", "placeholder") if c.get(k)), "")
-    nw = words(name)
+    # Counts are not words of the name: "1234 Likes. Like" fits "like" as
+    # well as a plain "Like" does, so a count never picks the post.
+    nw = [w for w in words(name) if not _has_digit(w)]
     if not nw or not target_words:
         return 0.0
     tw = set(target_words)
@@ -280,9 +326,17 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     return min(s, 1.0)
 
 
-def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Best AX candidate for a description, with ordinals ("second result")."""
-    toks = words(target)
+def match_ax(
+    target: str,
+    candidates: list[dict],
+    threshold: float = 0.5,
+    view: tuple[float, float] | None = None,
+) -> tuple[dict, float] | None:
+    """Best AX candidate for a description, with ordinals ("second result").
+    `view`: the visible (top, bottom) of the screen in the candidates'
+    pixels, for picking among a control repeated in every item of a feed
+    when the app shows no page to measure."""
+    toks = [SYNONYMS.get(t, t) for t in words(target)]
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
     for t in toks:
@@ -290,10 +344,22 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
     chrome = outside_page(candidates, toks)
-    # A control outside the page counts half: what the user names is almost
-    # always on the page.
-    scored = [(score_candidate(content, roles, c) * (0.5 if id(c) in chrome else 1.0), c) for c in candidates]
-    scored = [(s, c) for s, c in scored if s > 0]
+
+    def score_all(words_: list[str]) -> list[tuple[float, dict]]:
+        # A control outside the page counts half: what the user names is
+        # almost always on the page.
+        scored = [(score_candidate(words_, roles, c) * (0.5 if id(c) in chrome else 1.0), c) for c in candidates]
+        return [(s, c) for s, c in scored if s > 0]
+
+    scored = score_all(content)
+    # "Like this post": nothing is named "like" and "post" both (a Like
+    # button's name never says "post"), so the item word goes and "like"
+    # names the control. A control whose name has every word ("Add photos",
+    # "Delete comment") keeps them all.
+    core = [t for t in content if t not in ITEM_WORDS]
+    if core and core != content and max((s for s, _ in scored), default=0.0) < ITEM_WORD_FIT:
+        content = core
+        scored = score_all(content)
     if not scored:
         return None
     best = max(s for s, _ in scored)
@@ -306,16 +372,29 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         # covered), then the smallest (a box around many items carries all
         # their names, as Google Drive's file grid does, and its centre is
         # some other item), then the higher.
+        def rank(sc: tuple[float, dict]) -> tuple:
+            return (sc[0], round(name_fit(content, sc[1]), 3), bool(sc[1].get("layer")))
+
         s, c = max(
             scored,
             key=lambda sc: (
-                sc[0],
-                round(name_fit(content, sc[1]), 3),
-                bool(sc[1].get("layer")),
+                *rank(sc),
                 -max(sc[1].get("w", 0), 0) * max(sc[1].get("h", 0), 0),
                 -sc[1].get("y", 0),
             ),
         )
+        # The same control in several items (every post's Like): the one of
+        # the item on screen, not the topmost, whose post has mostly
+        # scrolled away above it.
+        top = rank((s, c))
+        same = [x for sx, x in scored if rank((sx, x)) == top and shape(x) == shape(c)]
+        if len(same) >= REPEATED:
+            pages = [p for p in candidates if role_of(p) in PAGE_ROLES and p.get("w", 0) * p.get("h", 0) > 0]
+            if pages:
+                page = max(pages, key=lambda p: p.get("w", 0) * p.get("h", 0))
+                view = (page.get("y", 0), page.get("y", 0) + page.get("h", 0))
+            if view is not None:
+                c = item_view(same, view)
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
@@ -391,6 +470,11 @@ class ProviderGrounder:
 AxQuery = Callable[[], Awaitable[list[dict] | None]]
 AxSearch = Callable[[list[str]], Awaitable[list[dict] | None]]
 AX_POLL_S = 0.25
+# The fallbacks after the AX tree, run side by side. The grounder took 4.5 to
+# 8 s when it found the target; past 7 s the lookup reports a miss so the
+# model can name the target otherwise instead of waiting.
+CHOOSE_TIMEOUT_S = 3.0
+GROUND_TIMEOUT_S = 7.0
 
 
 class Resolver:
@@ -466,7 +550,7 @@ class Resolver:
             options=options,
         )
         try:
-            async with asyncio.timeout(6):
+            async with asyncio.timeout(CHOOSE_TIMEOUT_S):
                 answers = await self.chooser.decide([q])
         except Exception:
             return None
@@ -477,6 +561,13 @@ class Resolver:
         if p is not None and p < 0.4:
             return None
         return usable[options.index(a.choice)] if a.choice in options else None
+
+    async def _ground(self, target: str, frame: Frame) -> tuple[int, int] | None:
+        try:
+            async with asyncio.timeout(GROUND_TIMEOUT_S):
+                return await self.grounder.locate(target, frame)
+        except Exception:
+            return None
 
     async def _matching_table(self, target: str, previous: ElementTable | None) -> None:
         while True:
@@ -512,11 +603,15 @@ class Resolver:
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+        shown = self.frame()
+        view = (0.0, float(shown.height)) if shown is not None else None
         terms: list[str] = []
         if self.ax_search is not None:
             # Send only bounded name hints. Keep ordinals and roles in the
             # resolver, which always makes the final choice on a fresh result.
-            hints = (t for t in words(target) if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS)
+            hints = (
+                SYNONYMS.get(t, t) for t in words(target) if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS
+            )
             terms = list(dict.fromkeys(t for t in hints if len(t) <= 64))[:8]
         while self.ax_query is not None:
             # A table can arrive while the client is answering ax.query.
@@ -528,7 +623,7 @@ class Resolver:
                 break
             # A retry still reads the live tree. Only skip scoring the same
             # miss twice within this one lookup, never cache a click point.
-            m = match_ax(target, cands) if cands != last else None
+            m = match_ax(target, cands, view=view) if cands != last else None
             if m:
                 c, s = m
                 self.stats["ax"] += 1
@@ -537,22 +632,32 @@ class Resolver:
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
-        if cands and self.chooser is not None:
-            c = await self._choose(target, cands)
-            if c is not None:
-                self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8, cands)
+        # Both fallbacks at once, so a miss costs the slower of them, not
+        # their sum (8 to 15 s in a run of 21 Dec 2026): the text-only choice
+        # over the AX table answers first and wins when it picks; the
+        # grounder's point on the frame is used only when it does not.
         frame = self.frame()
-        if self.grounder is not None and frame is not None:
-            try:
-                async with asyncio.timeout(15):
-                    pt = await self.grounder.locate(target, frame)
-            except Exception:
-                pt = None
+        choose = asyncio.ensure_future(self._choose(target, cands)) if cands and self.chooser is not None else None
+        ground = (
+            asyncio.ensure_future(self._ground(target, frame))
+            if self.grounder is not None and frame is not None
+            else None
+        )
+        try:
+            if choose is not None:
+                c = await choose
+                if c is not None:
+                    self.stats["ax_choice"] += 1
+                    return self._found(c, "ax+choice", t0, 0.8, cands)
+            pt = await ground if ground is not None else None
             if pt:
                 self.stats["grounder"] += 1
                 return Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
                 )
+        finally:
+            for task in (choose, ground):
+                if task is not None and not task.done():
+                    task.cancel()
         self.stats["miss"] += 1
         return None

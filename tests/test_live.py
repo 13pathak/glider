@@ -1685,6 +1685,61 @@ def test_a_browser_new_tab_click_becomes_its_key(target):
     asyncio.run(run())
 
 
+def test_select_text_becomes_find_in_a_browser():
+    """21 Dec 2026: asked to select "variable-rate mortgages", Live double-
+    clicked the centre of the text's box, which wrapped onto two lines, and
+    selected "4.85pc" every time. Find selects the exact words."""
+    from glider.live.agent import FIND_OPEN_MS, MOD_KEY, SELECT_NOT_BROWSER
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+
+        class R:
+            async def ax_query(self):
+                return BROWSER_CONTROLS
+
+        agent.resolver = R()
+        find = (
+            f"press {MOD_KEY}+f",
+            f"wait {FIND_OPEN_MS}",
+            'type "variable-rate mortgages"',
+            "wait 400",
+            "press escape",
+        )
+        for line in (
+            'select "variable-rate mortgages"',
+            "select 'variable-rate mortgages'",
+            'select @"variable-rate mortgages"',
+            'Select text "variable-rate mortgages"',
+        ):
+            assert await agent._browser_keys((line,)) == find, line
+        # Quotes in the words stay inside the typed text.
+        assert (await agent._browser_keys(("select 'say \"hi\"'",)))[2] == 'type "say \\"hi\\""'
+        # Mixed with other lines, in order.
+        assert await agent._browser_keys(("press escape", 'select "rates"')) == (
+            "press escape",
+            f"press {MOD_KEY}+f",
+            f"wait {FIND_OPEN_MS}",
+            'type "rates"',
+            "wait 400",
+            "press escape",
+        )
+
+        class NotBrowser:
+            async def ax_query(self):
+                return [c for c in BROWSER_CONTROLS if c["role"] != "field"]
+
+        agent.resolver = NotBrowser()
+        assert await agent._browser_keys(('select "rates"',)) == SELECT_NOT_BROWSER
+        s.live_act = AsyncMock(return_value=["press (ok)"])
+        out = await agent.tool_act(['select "rates"'])
+        assert out["ok"] is False and out["error"] == SELECT_NOT_BROWSER
+        s.live_act.assert_not_called()
+
+    asyncio.run(run())
+
+
 def test_an_exact_name_beats_a_smaller_control_with_more_words():
     from glider.live.resolve import match_ax
 

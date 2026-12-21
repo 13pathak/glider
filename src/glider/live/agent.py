@@ -28,7 +28,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
-from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
+from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quote
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
@@ -42,8 +42,10 @@ Tools:
 - act(lines): run Glider command lines in order, one per item:
     click @"target"    double @"target"    rightclick @"target"    move @"target"    scroll down    scroll up 2
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    select "exact words on the page"
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  To select or highlight text on a web page, use select "the exact words" (as they appear, any case); never double-click or press shift+arrows to select.
   scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
   "Scroll a little" or "to the next post" is one scroll. Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -88,6 +90,12 @@ NEW_TAB_TARGET = re.compile(
     re.I,
 )
 CLICK_TARGET = re.compile(r'^click\s+@"([^"]+)"\s*$', re.I)
+# `select "variable-rate mortgages"`: select that text on the page.
+SELECT_TEXT = re.compile(r"""^select\s+(?:the\s+)?(?:text\s+)?@?(?:"([^"\n]{1,200})"|'([^'\n]{1,200})')\s*$""", re.I)
+FIND_OPEN_MS = 1300
+SELECT_NOT_BROWSER = (
+    "select works on a web page in a browser only: here, say what to select instead of guessing with double-clicks"
+)
 MOD_KEY = "ctrl" if sys.platform != "darwin" else "cmd"
 # A target is looked for again for this long when the screen may still be
 # changing (an action just ran, or a frame changed lately): the control is
@@ -161,6 +169,7 @@ def fail_kind(error: object) -> str:
         ("bad arguments", "bad_arguments"),
         ("unknown tool", "unknown_tool"),
         ("accepts at most", "too_many_lines"),
+        ("in a browser only", "not_browser"),
         ("no lines", "no_lines"),
         ("busy", "busy"),
         ("said stop", "heard_stop"),
@@ -902,27 +911,55 @@ class LiveAgent:
             return ""
         return " Controls near that point: " + ", ".join(f'@"{n}"' for n in names) + "."
 
-    async def _browser_keys(self, batch: tuple[str, ...]) -> tuple[str, ...]:
-        """A click on a browser's new-tab button becomes its key: the button is
-        small and sits next to extension buttons named anything. Only when the
-        screen is a browser (an address field and a page in its controls)."""
-        hits = [
+    async def _browser_keys(self, batch: tuple[str, ...]) -> tuple[str, ...] | str:
+        """Browser keys for what a browser does better by key, only when the
+        screen is a browser (an address field and a page in its controls):
+        a click on the new-tab button becomes its key (the button is small and
+        sits next to extension buttons named anything), and `select "text"`
+        becomes Find (Ctrl+F, the text, Esc), which leaves the match
+        selected. A double-click selects one word, at the centre of the
+        text's box, which for text that wraps is often another word (21 Dec
+        2026: "variable-rate mortgages" selected "4.85pc"). Returns an error
+        for `select` when the screen is not a browser."""
+        new_tab = {
             i
             for i, line in enumerate(batch)
             if (m := CLICK_TARGET.match(line.strip())) and NEW_TAB_TARGET.match(m.group(1).strip())
-        ]
+        }
+        selects = {
+            i: m.group(1) or m.group(2) for i, line in enumerate(batch) if (m := SELECT_TEXT.match(line.strip()))
+        }
         query = getattr(self.resolver, "ax_query", None)
-        if not hits or query is None:
+        if not new_tab and not selects:
             return batch
-        try:
-            cands = await query()
-        except Exception:
+        browser = False
+        if query is not None:
+            try:
+                cands = await query()
+            except Exception:
+                cands = None
+            browser = bool(cands) and looks_like_browser(cands)
+        if selects and not browser:
+            return SELECT_NOT_BROWSER
+        if not browser:
             return batch
-        if not cands or not looks_like_browser(cands):
-            return batch
-        out = list(batch)
-        for i in hits:
-            out[i] = f"press {MOD_KEY}+t"
+        out: list[str] = []
+        for i, line in enumerate(batch):
+            if i in new_tab:
+                out.append(f"press {MOD_KEY}+t")
+            elif i in selects:
+                # The wait lets a focus report name the Find box before the
+                # safety check reads what typed spaces would press (a report
+                # counts 1.2 s after a key that may move focus).
+                out += [
+                    f"press {MOD_KEY}+f",
+                    f"wait {FIND_OPEN_MS}",
+                    f"type {quote(selects[i])}",
+                    "wait 400",
+                    "press escape",
+                ]
+            else:
+                out.append(line)
         return tuple(out)
 
     def _page_scroll(self, line: str) -> str | None:
@@ -1013,7 +1050,10 @@ class LiveAgent:
                 if self._scrolled:
                     return {"ok": True, "done": [], "repeat": True, "note": "Already scrolled once. Wait for the user."}
                 batch = (scroll,)
-            batch = await self._browser_keys(batch)
+            keyed = await self._browser_keys(batch)
+            if isinstance(keyed, str):
+                return {"ok": False, "done": done, "error": keyed}
+            batch = keyed
             key = act_key({"lines": batch})
             if skipped := self._repeat(key):
                 return skipped
