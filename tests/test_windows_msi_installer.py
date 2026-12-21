@@ -71,6 +71,15 @@ def test_a_start_menu_entry_runs_the_launcher():
     assert not [r for r in pkg.iter(f"{W}RegistryValue") if "CurrentVersion\\Run" in (r.get("Key") or "")]
 
 
+def test_both_shortcuts_and_installed_apps_share_the_swift_icon():
+    pkg = wxs().find(f"{W}Package")
+    (icon,) = pkg.findall(f"{W}Icon")
+    assert icon.get("SourceFile") == r"$(var.AssetsDir)\glider.ico"
+    assert (ROOT / "assets/glider.ico").is_file()
+    assert [link.get("Icon") for link in pkg.iter(f"{W}Shortcut")] == [icon.get("Id")] * 2
+    assert pkg.find(f"{W}Property[@Id='ARPPRODUCTICON']").get("Value") == icon.get("Id")
+
+
 def test_the_installer_has_pages_and_says_where_glider_went():
     pkg = wxs().find(f"{W}Package")
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
@@ -157,7 +166,7 @@ def test_glider_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
+    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK", "ARPPRODUCTICON"}, "the check sees our properties"
 
 
 def test_the_build_pins_the_ui_extension_and_passes_the_license():

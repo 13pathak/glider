@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Glider Swift</title>
+  <path fill="#FF6233" d="M 54 118
+    C 183 118 297 146 374 212
+    C 404 194 426 166 459 180
+    C 472 179 484 179 496 181
+    C 461 193 442 216 421 248
+    C 362 334 251 348 16 394
+    C 109 359 208 312 268 266
+    C 226 215 152 160 54 118 Z"/>
+</svg>

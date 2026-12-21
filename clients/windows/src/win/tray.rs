@@ -215,7 +215,7 @@ fn run_inner() -> Result<(), String> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: app_icon(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
             lpszClassName: w!("GliderTray"),
@@ -557,6 +557,17 @@ fn toggle_advanced() {
     size_window(ui.window, open);
 }
 
+fn app_icon() -> HICON {
+    // SAFETY: MAKEINTRESOURCEW(101) names the icon group embedded by build.rs.
+    // LoadIconW returns a shared handle valid for the life of the process.
+    unsafe {
+        GetModuleHandleW(None)
+            .and_then(|module| LoadIconW(Some(module.into()), PCWSTR(101 as *const u16)))
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .unwrap_or_default()
+    }
+}
+
 fn icon_data(window: HWND) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -564,8 +575,7 @@ fn icon_data(window: HWND) -> NOTIFYICONDATAW {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        // SAFETY: a stock system icon.
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+        hIcon: app_icon(),
         ..Default::default()
     };
     let tip = wide(&format!("Glider ({HOTKEY_LABEL} to ask)"));

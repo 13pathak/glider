@@ -1,4 +1,7 @@
-<h1 align="center">Glider</h1>
+<h1 align="center">
+  <img src="assets/glider.svg" width="128" height="128" alt=""><br>
+  Glider
+</h1>
 
 <p align="center"><b>Talk to your Windows PC. It sees the screen and does it.</b></p>
 
