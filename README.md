@@ -48,8 +48,14 @@ OpenRouter or a model on your own machine.
 
 ## Install
 
-There is no signed download yet: build the installer from this repository on
-the PC (about 10 minutes), then run it.
+**Download:** get `Glider-<version>-x64.msi` from
+[Releases](https://github.com/13pathak/glider/releases/latest) and run it,
+then follow steps 5 and 6 below. The installer is not code-signed yet, so
+Windows SmartScreen says "Windows protected your PC": click **More info**,
+then **Run anyway**. `SHA256SUMS` on the release lets you check the file
+(`Get-FileHash Glider-<version>-x64.msi`).
+
+**Or build it** from this repository on the PC (about 10 minutes):
 
 1. Install [Rust](https://rustup.rs), Python 3.13 and the .NET SDK (for WiX).
 2. Clone the repository to a short path, for example `C:\ft\glider`
@@ -66,8 +72,8 @@ the PC (about 10 minutes), then run it.
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
-4. Run `clients\windows\packaging\out\Glider-0.3.0-x64.msi`. To update,
-   uninstall the old Glider first, then install the new MSI.
+4. Run `clients\windows\packaging\out\Glider-0.4.0-x64.msi`. To update,
+   quit Glider Tray and run the new MSI: it replaces the installed Glider.
 5. Put your model key in a **user** environment variable, for example
    `GEMINI_API_KEY` (Settings > System > About > Advanced system settings >
    Environment Variables). Keys are read from the environment only and never

@@ -21,7 +21,7 @@
       UpgradeCode="8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
       Scope="perMachine"
       Compressed="yes">
-    <!-- Same-version too: Glider 0.3.0 replaces Freefall 0.3.0 (one upgrade code). -->
+    <!-- One upgrade code: Glider replaces Freefall, even Freefall of the same version. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Glider is already installed." />
     <MediaTemplate EmbedCab="yes" />
