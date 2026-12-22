@@ -162,6 +162,10 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    # The AX element it was found as (None from the grounder): the safety
+    # check names the control a click lands on with it when the client sends
+    # no element table (Drive across apps).
+    element: dict | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -513,6 +517,7 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
+            c,
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:

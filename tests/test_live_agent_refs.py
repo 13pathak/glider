@@ -193,6 +193,10 @@ def test_failed_calls_are_logged_by_kind_never_by_text():
     assert fail_kind(BARGED_IN) == "barged_in"
     assert fail_kind("TimeoutError: ") == "TimeoutError"
     assert fail_kind("something new with secret words") == "other"
+    # The client's refusal code, never its message.
+    assert fail_kind("click 810 725 (error: stale_target: the frame changed under 'Secret')") == "stale_target"
+    assert fail_kind("click 810 725 (error: background_focus)") == "background_focus"
+    assert fail_kind("click 1 2 (error: Secret words here)") == "other"
 
 
 def test_the_live_prompt_says_to_keep_scrolling_and_the_batch_runs():

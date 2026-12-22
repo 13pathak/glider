@@ -9,6 +9,8 @@ from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+
+from glider.commands import parse_line
 from PIL import Image
 
 from glider.config import Config
@@ -1681,6 +1683,24 @@ def test_a_browser_new_tab_click_becomes_its_key(target):
 
         agent.resolver = NotBrowser()
         assert await agent._browser_keys((f'click @"{target}"',)) == (f'click @"{target}"',)
+
+    asyncio.run(run())
+
+
+def test_a_live_line_names_what_it_found_for_the_safety_check():
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.resolver = Resolver(s.ax_query, None, lambda: None)
+        line, err = await agent._resolve_line('click @"Jev result 1"')
+        assert err is None
+        x, y = (int(v) for v in line.split()[1:3])
+        assert s.live_target_at(x, y)["title"] == "Jev result 1"
+        # The safety check's plan for that click names it.
+        assert s.brain()._plan(parse_line(line))["targets"][0]["title"] == "Jev result 1"
+        # A line with no lookup clears what the last one found.
+        await agent._resolve_line("press escape")
+        assert s.live_target_at(x, y) is None
 
     asyncio.run(run())
 

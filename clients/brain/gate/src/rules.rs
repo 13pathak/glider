@@ -160,6 +160,11 @@ const WINDOWS_SAFE_COMBOS: &[&[&str]] = &[
     &["option", "tab"],
     &["control", "shift", "tab"],
     &["control", "shift", "t"],
+    // Back and forward, and the next or previous virtual desktop.
+    &["option", "left"],
+    &["option", "right"],
+    &["cmd", "control", "left"],
+    &["cmd", "control", "right"],
 ];
 /// Space and Return press whatever has keyboard focus.
 pub const FOCUS_KEYS: &[&str] = &["return", "space"];

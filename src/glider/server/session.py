@@ -53,6 +53,8 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 #   step checks) keep the configured decider: the offline one cannot see
 #   the screen and would answer them at random.
 # Only the app that started the brain picks anything but careful.
+LIVE_TARGETS = 8
+LIVE_TARGET_S = 3.0
 SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline", "smooth", "never_ask")
 FAST_DECIDER = "openai:gpt-6-luna"
 from . import routines
@@ -372,6 +374,10 @@ class Session:
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
+        # The controls the Live line being resolved found by name in an AX
+        # answer, at the exact points it will click: the safety check names
+        # what such a click lands on when the client sends no element table.
+        self.live_targets: list[tuple[float, int, int, dict]] = []
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
@@ -1601,6 +1607,25 @@ class Session:
             if notify and self.live is None and self.live_starts == starts:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+
+    def note_live_target(self, x: int, y: int, el: dict) -> None:
+        """The control the Live line being resolved will click at (x, y), as
+        the AX answer for that same line named it. Only one line's targets
+        are kept (`clear_live_targets` before each line)."""
+        self.live_targets = [*self.live_targets[-(LIVE_TARGETS - 1) :], (self.clock.now(), x, y, el)]
+
+    def clear_live_targets(self) -> None:
+        self.live_targets = []
+
+    def live_target_at(self, x: float, y: float) -> dict | None:
+        """The control Live found for exactly this point moments ago, or
+        None: a later click near it (the grounder's, an old ref's) after the
+        page scrolled must not borrow its name."""
+        now = self.clock.now()
+        for t, tx, ty, el in reversed(self.live_targets):
+            if now - t <= LIVE_TARGET_S and (tx, ty) == (x, y):
+                return el
+        return None
 
     async def ax_query(self, terms: list[str] | None = None):
         """Actionable elements of the session's target app (only that app when

@@ -1454,6 +1454,12 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"option", "tab"},
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
+    # Back and forward in a browser or Explorer, and the next or previous
+    # virtual desktop: they move between places, never act on one.
+    {"option", "left"},
+    {"option", "right"},
+    {"cmd", "control", "left"},
+    {"cmd", "control", "right"},
 ]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`

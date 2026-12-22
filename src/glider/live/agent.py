@@ -158,6 +158,11 @@ def fail_kind(error: object) -> str:
     m = re.match(r"([A-Z][A-Za-z]*(?:Error|Exception|Timeout)):", e)
     if m:
         return m.group(1)
+    # The client's refusal code (`click 810 725 (error: stale_target: ...)`):
+    # a fixed word before its message, never the message.
+    m = re.search(r"\(error: ([a-z][a-z_]{2,39})(?=[:)])", e)
+    if m:
+        return m.group(1)
     low = e.lower()
     for key, kind in (
         ("skipped: interrupted", "interrupted"),
@@ -977,6 +982,8 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+        if hasattr(self.s, "clear_live_targets"):
+            self.s.clear_live_targets()  # names found for an earlier line no longer count
         page = self._page_scroll(line)
         if page is not None:
             return page, None
@@ -1002,6 +1009,9 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if desc and f.element is not None and hasattr(self.s, "note_live_target"):
+                    # Found for this line: the safety check may name it.
+                    self.s.note_live_target(f.x, f.y, f.element)
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])

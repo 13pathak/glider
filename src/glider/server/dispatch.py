@@ -417,6 +417,17 @@ class SessionBrain(Brain):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
 
+    def _hit(self, x: int, y: int) -> dict | None:
+        """The element under a point: this turn's table first, then a
+        control Live found by name in an AX answer moments ago (Drive across
+        apps sends no table, so Smooth could name nothing and sent every
+        Live click to the risk model)."""
+        hit = super()._hit(x, y)
+        if hit is not None:
+            return hit
+        find = getattr(self.executor.s, "live_target_at", None)
+        return find(x, y) if find is not None else None
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""

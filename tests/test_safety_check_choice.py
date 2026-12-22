@@ -324,3 +324,70 @@ def test_only_the_app_that_started_the_brain_gets_never_ask():
 
     assert asyncio.run(run(True)) == "never_ask"
     assert asyncio.run(run(False)) == "careful"
+
+
+# ------------------------------------------------- smooth and Live's targets
+def test_harmless_windows_shortcuts_need_no_risk_check():
+    from glider.safety.gate import SafetyGate
+
+    g = SafetyGate(platform="windows")
+    for line in ("press alt+left", "press alt+right", "press win+ctrl+left", "press win+ctrl+right"):
+        assert not g.needs_risk_check(parse_line(line)), line
+    # Their neighbours still do: Alt+F4 closes, Win+Ctrl+D makes a desktop.
+    for line in ("press alt+f4", "press win+ctrl+d", "press ctrl+w"):
+        assert g.needs_risk_check(parse_line(line)), line
+
+
+LIKE = {"role": "button", "title": "34 Likes. Like", "x": 790, "y": 710, "w": 40, "h": 30}
+
+
+def live_session():
+    cfg = Config(provider="fake:scripted", decider="local", grounder="", live_provider="fake:fixture")
+    return Session(cfg)
+
+
+def test_a_live_click_on_a_named_control_passes_smooth_without_a_table():
+    """22 Dec 2026: Drive across apps sends no element table, so Smooth could
+    name nothing a Live click landed on and every click waited 2.5 s for the
+    risk model (timing out three times in four). Live's own AX lookup for
+    that line names it; a risky name still asks."""
+    s = live_session()
+    s.note_live_target(810, 725, LIKE)
+    b = s.brain()
+    # The brain's own plan for the click carries the name to the gate.
+    plan = b._plan(parse_line("click 810 725"))
+    assert plan["targets"] == [LIKE]
+    assert b._under(parse_line("click 810 725")) != ""
+
+    async def run():
+        v, calls = await smooth_verdict("click 810 725", targets=plan["targets"])
+        assert v.action == "allow" and calls == 0
+        risky = dict(LIKE, title="Post")
+        v, calls = await smooth_verdict("click 810 725", targets=[risky])
+        assert calls == 1 or v.action != "allow"
+
+    asyncio.run(run())
+
+
+def test_only_the_exact_point_of_this_line_borrows_the_name():
+    s = live_session()
+    s.note_live_target(810, 725, LIKE)
+    # The grounder's click inside the same box (the page may have scrolled
+    # since): no name, so the risk model still looks.
+    assert s.live_target_at(812, 725) is None
+    assert s.brain()._plan(parse_line("click 812 725"))["targets"] == []
+    # The next line starts afresh.
+    s.clear_live_targets()
+    assert s.live_target_at(810, 725) is None
+
+
+def test_live_targets_expire_and_stay_few():
+    from glider.server.session import LIVE_TARGET_S, LIVE_TARGETS
+
+    s = live_session()
+    for i in range(LIVE_TARGETS + 5):
+        s.note_live_target(i, 0, dict(LIKE, title=f"b{i}"))
+    assert len(s.live_targets) == LIVE_TARGETS
+    t, x, y, el = s.live_targets[-1]
+    s.live_targets[-1] = (t - LIVE_TARGET_S - 1, x, y, el)
+    assert s.live_target_at(x, y) is None
