@@ -516,6 +516,30 @@ Checked live on the user's desktop:
     - `select` failed 4 of 4 in the user's test: Chromium's GetVisibleRanges
       answers nothing on real pages. The text and link elements are read
       instead (`WinAx::shown_text`), and words in another order are found.
+14. **Scrolling by the page, and desktops (22 Dec, late).**
+    - `live/scroll.py`: in a feed (the page's `article`s, or tall list items
+      one under the other) a scroll puts the next post at the top, whole, and
+      one taller than the screen is read to its end; any other page turns
+      nearly a screen. No page in front: half a screen, as before.
+    - The client answers `ax.query` `areas` (`WinAx::areas`) in half the time
+      of a whole tree, so posts scroll in about 0.4 s and pages in 0.2 s.
+      What one wheel line moves and how high the site's header is, are
+      measured by where the page went; nothing is known about any site.
+    - Checked on an invisible desktop (`page_driver`, by hand), by whether a
+      post that fits the screen is cut at the top: two public X profiles,
+      logged out, 18 of 18 until the short feed ended (half screens: 1 of 9
+      on one), three other public feeds 35 of 36 (24 of 36), a made-up feed
+      29 of 29 (5 of 29). With the real wheel on a window in view 18 of 18.
+    - A window in view glides, and tells places on the way and late (1.3 s
+      once): the page is still only once it went as far as the wheel turns
+      it. A hidden one shows none of this. A bubble over the page's header
+      ("restore pages?") hides the header from UIA: posts then stop under it.
+    - Heard here, like numbers: "scroll down", "next post", "scroll to the
+      top". "Keep scrolling" is still the model's.
+    - `live/desktops.py`: "switch desktop", "desktop 2". The model had pressed
+      ctrl+tab for it. Windows' registry says which desktop shows, so a switch
+      that did not happen is reported.
+    - Not done: learning per site ("scroll less here"), gliding by itself.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

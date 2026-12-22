@@ -1745,6 +1745,19 @@ class Session:
         reply = await self.request(key, "ax.query", 2.0, query_id=key, clickable=True)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)] if reply else None
 
+    def reads_pages(self) -> bool:
+        """Whether a scroll can go by what is on the page (live/scroll.py):
+        the client says where posts are, and Glider really scrolls."""
+        return self.shows_numbers() and self.platform == "windows" and self.mode == "drive"
+
+    async def areas(self, full: bool = False) -> list[dict] | None:
+        """The page in front and the posts in it, in frame px; `full`: its
+        controls too, which takes longer. None: no answer."""
+        key = "ax_" + uuid.uuid4().hex
+        more = {"clickable": True} if full else {}
+        reply = await self.request(key, "ax.query", 2.5, query_id=key, areas=True, **more)
+        return [e for e in reply.get("elements", []) if isinstance(e, dict)] if reply else None
+
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard
         keeps dropping frames until they arrive."""

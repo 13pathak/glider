@@ -57,6 +57,11 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The target's pages and the posts in them (`privacy::areas`), alone: a
+    /// system that can ask for just these answers sooner than with the tree.
+    fn areas(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxElement>, String> {
+        Ok(crate::privacy::areas(&self.tree(target, region, frame)?, target, frame))
+    }
     /// Where `wanted` shows on the target's page or document, in frame pixels,
     /// and whether it is what is selected there. `deselect` first drops the
     /// selection. None when this system or app cannot tell.

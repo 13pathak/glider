@@ -927,11 +927,36 @@ impl<T: Transport> Client<T> {
                     )?;
                     return Ok(());
                 }
+                if q.areas && !q.clickable {
+                    // To scroll by: asked for on its own, it comes sooner.
+                    let mapping = self.frames.back().map(|(_, m)| *m);
+                    let elements = match (target, mapping) {
+                        (Some(t), Some(m)) => self.b.ax.areas(t, m.region, m.frame).unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    self.send(
+                        ev::AX_RESULT,
+                        &AxResult {
+                            query_id: q.query_id.clone(),
+                            table: None,
+                            app: None,
+                            elements,
+                            frame: mapping.map(|m| m.frame),
+                            spots: None,
+                            selected: None,
+                        },
+                    )?;
+                    return Ok(());
+                }
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
                         Ok(tree) => {
                             let rows = if q.clickable {
-                                privacy::clickable(&tree, target, m.frame)
+                                let mut rows = privacy::clickable(&tree, target, m.frame);
+                                if q.areas {
+                                    rows.extend(privacy::areas(&tree, target, m.frame));
+                                }
+                                rows
                             } else {
                                 privacy::query_table(&tree, target, m.frame, &q.terms, q.controls).0
                             };

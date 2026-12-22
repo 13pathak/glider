@@ -528,6 +528,75 @@ pub fn clickable(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> V
     kept
 }
 
+/// The most posts and pages `areas` lists.
+pub const MAX_AREAS: usize = 120;
+
+/// Where the target's pages are, and the posts and list items in them, for
+/// scrolling one to the top: rectangles, and the page's title, never a word
+/// of a post. A post
+/// below the screen counts too; one inside another (a quoted post) does not.
+pub fn areas(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> Vec<AxElement> {
+    fn walk(n: &AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<AxElement>) {
+        if n.secure || n.owner != Some(binding) {
+            return; // the whole subtree
+        }
+        let [x, y, w, h] = n.rect;
+        let role = match n.role.as_str() {
+            "document" => Some("document"),
+            "article" => Some("article"),
+            "aria_row" | "row" => Some("row"),
+            _ => None,
+        };
+        let across = w > 2 && h > 2 && x < frame[0] as i64 && x + w > 0;
+        if let (Some(role), true) = (role, across) {
+            out.push(AxElement {
+                role: role.into(),
+                x,
+                y,
+                w,
+                h,
+                title: n.title.clone().filter(|_| role == "document"),
+                ..Default::default()
+            });
+            if role == "article" {
+                return;
+            }
+        }
+        for c in &n.children {
+            walk(c, binding, frame, out);
+        }
+    }
+    let mut out = Vec::new();
+    for r in roots {
+        walk(r, binding, frame, &mut out);
+    }
+    nearest_areas(out, frame)
+}
+
+/// The areas nearest the screen (a long page can have thousands), without
+/// those inside another: a quoted post is part of its post.
+pub fn nearest_areas(mut out: Vec<AxElement>, frame: [u32; 2]) -> Vec<AxElement> {
+    let middle = frame[1] as i64 / 2;
+    out.sort_by_key(|e| (e.role != "document", (e.y + e.h / 2 - middle).abs()));
+    out.truncate(MAX_AREAS);
+    let within = |a: &AxElement, b: &AxElement| {
+        b.role != "document"
+            && !(b.role == "row" && a.role == "article") // X: a post in a list item
+            && (a.w, a.h) != (b.w, b.h)
+            && a.x >= b.x
+            && a.y >= b.y
+            && a.x + a.w <= b.x + b.w
+            && a.y + a.h <= b.y + b.h
+    };
+    let keep: Vec<bool> = out
+        .iter()
+        .map(|a| a.role == "document" || !out.iter().any(|b| within(a, b)))
+        .collect();
+    let mut keep = keep.into_iter();
+    out.retain(|_| keep.next().unwrap_or(false));
+    out
+}
+
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
 pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {
@@ -619,6 +688,53 @@ mod tests {
             (0..400).map(|i| node("link", "x", [i, 10, 5, 5], vec![])).collect(),
         )];
         assert_eq!(clickable(&many, APP, [800, 600]).len(), MAX_CLICKABLE);
+    }
+
+    #[test]
+    fn areas_are_posts_and_pages_without_a_word_of_them() {
+        let node = |role: &str, rect: [i64; 4], children: Vec<AxNode>| AxNode {
+            role: role.into(),
+            title: Some("private words".into()),
+            enabled: true,
+            owner: Some(APP),
+            rect,
+            children,
+            ..Default::default()
+        };
+        let quoted = node("article", [120, 260, 300, 60], vec![]);
+        let mut foreign = node("article", [100, 700, 400, 90], vec![]);
+        foreign.owner = Some(OTHER);
+        let tree = [node(
+            "document",
+            [0, 80, 800, 520],
+            vec![
+                node("article", [100, -150, 400, 300], vec![]),
+                node("article", [100, 160, 400, 300], vec![quoted]),
+                node(
+                    "group",
+                    [0, 0, 1, 1],
+                    vec![node("article", [100, 900, 400, 300], vec![])],
+                ),
+                node("aria_row", [500, 160, 200, 40], vec![]),
+                node(
+                    "aria_row",
+                    [100, 460, 410, 400],
+                    vec![node("article", [105, 465, 400, 390], vec![])],
+                ),
+                node("button", [10, 10, 20, 20], vec![]),
+                node("article", [2000, 160, 400, 300], vec![]),
+                foreign,
+            ],
+        )];
+        let out = areas(&tree, APP, [800, 600]);
+        let got: Vec<(&str, i64)> = out.iter().map(|e| (e.role.as_str(), e.y)).collect();
+        assert_eq!(got[0], ("document", 80));
+        assert_eq!(got.len(), 7, "{got:?}");
+        assert!(got.contains(&("article", 465)), "a post in a list item is a post");
+        assert!(got.contains(&("article", -150)) && got.contains(&("article", 900)) && got.contains(&("row", 160)));
+        assert!(!got.contains(&("article", 260)), "a quoted post is part of its post");
+        assert!(out.iter().all(|e| e.label.is_none()));
+        assert!(out[1..].iter().all(|e| e.title.is_none()), "no words of a post");
     }
 
     #[test]

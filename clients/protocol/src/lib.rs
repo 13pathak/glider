@@ -465,6 +465,10 @@ pub struct AxQuery {
     /// Everything that can be clicked, for "show numbers", and nothing else.
     #[serde(default)]
     pub clickable: bool,
+    /// Where pages and the posts in them are, to scroll by; alone or with
+    /// `clickable`.
+    #[serde(default)]
+    pub areas: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

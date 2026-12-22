@@ -59,4 +59,7 @@ class Ear:
                 self.errors.append(f"local speech: {type(exc).__name__}")
                 continue
             if text.strip():
-                await self.heard(text, started)
+                try:
+                    await self.heard(text, started)
+                except Exception as exc:  # one command failed: the next is heard
+                    self.errors.append(f"heard here: {type(exc).__name__}")

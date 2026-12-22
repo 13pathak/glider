@@ -1012,10 +1012,15 @@ class Resolver:
         x, y = click_point(c, cands)
         return replace(f, x=x, y=y, element=c, peers=frozenset(map(box, same)))
 
-    async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
+    async def find(self, target: str, *, wait_s: float = 1.5, names_only: bool = False) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        then the grounder. `names_only`: ask no model, for a target that is
+        not worth seconds."""
         early = _Early()
+        if names_only:
+            cands = await self._read() or []
+            m = best_match(target, cands)
+            return self._found(m.el, "ax", time.perf_counter(), m.score, cands) if m and m.score >= WEAK else None
         self.limited, self.kind, self.options, self.likes = False, "", [], []
         try:
             return await self._find(target, wait_s, early)

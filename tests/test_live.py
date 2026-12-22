@@ -1490,7 +1490,8 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
         await agent._on_event(LiveEvent("transcript_in", text="keep scrolling", final=False))
         await call("c4", ["scroll down", "wait 1200", "scroll down"])
         await call("c5", ["scroll down", "wait 1200", "scroll down"])
-        assert ran[1:] == [["scroll down"], ["wait 1200"], ["scroll down"]] * 2
+        step = ["scroll 640 415 0 480"]
+        assert ran[1:] == [step, ["wait 1200"], step] * 2
         ran.clear()
         # The user speaks: the same act may be wanted again.
         await call("c6", tab)

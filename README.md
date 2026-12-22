@@ -146,9 +146,12 @@ sometimes too often:
 - **No repeated steps.** If Live sends the step that just worked again
   before you speak (a second "new tab", the same address typed again), it is
   not run; after three tries Live is told to stop and wait for you.
-- **One scroll per request.** "Scroll down", "a little" (a shorter scroll) or
-  "next post" scrolls once. Live scrolls on only when you ask ("keep
-  scrolling", "till the end", "3 times").
+- **One scroll per request, by what is on the page.** In a feed "scroll down"
+  or "next post" puts the next post at the top, whole; an article moves nearly
+  a screen, so you keep your place. "Scroll down two posts", "a little" and
+  "scroll to the top" work too. Live scrolls on only when you ask ("keep
+  scrolling", "till the end").
+- **Windows desktops.** "Switch desktop", "next desktop" or "desktop 2".
 - **Browser keys, not toolbar clicks.** New tab is Ctrl+T, the address bar
   Ctrl+L, back Alt+Left; a click aimed at the new-tab button is turned into
   Ctrl+T, so it never lands on an extension.

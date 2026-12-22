@@ -234,6 +234,7 @@ def test_the_ear_hands_over_each_short_utterance():
 
         async def on(text, started):
             heard.append(text)
+            raise RuntimeError("a click that failed ends no hearing")
 
         clock = [0.0]
         ear = Ear(on, lambda: clock[0], transcribe)
@@ -251,6 +252,9 @@ def test_the_ear_hands_over_each_short_utterance():
         talk(8)  # a long request is the model's
         await asyncio.sleep(0.05)
         assert heard == ["seven"]
+        talk(0.5)
+        await asyncio.sleep(0.05)
+        assert heard == ["seven"] * 2 and len(ear.errors) == 2
         task.cancel()
 
     asyncio.run(run())

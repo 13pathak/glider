@@ -34,7 +34,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -391,6 +391,80 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
+    /// Only the documents, posts and list items, by their UIA conditions: a
+    /// long page answers in about half the time its whole tree takes.
+    fn areas(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxElement>, String> {
+        let front = front_window();
+        if front.0.is_null() || super::input::ours(front) {
+            return Ok(Vec::new());
+        }
+        let (pid, root) = probe::owner_of(front);
+        if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
+            return Ok(Vec::new());
+        }
+        // SAFETY: reads through this thread's UIA client.
+        let found = unsafe {
+            (|| {
+                let cache = self.uia.CreateCacheRequest()?;
+                for id in [
+                    UIA_BoundingRectanglePropertyId,
+                    UIA_ControlTypePropertyId,
+                    UIA_AriaRolePropertyId,
+                    UIA_NamePropertyId,
+                ] {
+                    cache.AddProperty(id)?;
+                }
+                let is = |id, v: windows::Win32::System::Variant::VARIANT| self.uia.CreatePropertyCondition(id, &v);
+                let mut any = is(UIA_ControlTypePropertyId, UIA_DocumentControlTypeId.0.into())?.cast()?;
+                for role in ["article", "listitem", "row"] {
+                    any = self
+                        .uia
+                        .CreateOrCondition(&any, &is(UIA_AriaRolePropertyId, BSTR::from(role).into())?)?;
+                }
+                let all = self.uia.ElementFromHandle(probe::hwnd(root))?.FindAllBuildCache(
+                    TreeScope_Subtree,
+                    &any,
+                    &cache,
+                )?;
+                let mut out = Vec::new();
+                for i in 0..all.Length()?.min(MAX_PIECES) {
+                    let e = all.GetElement(i)?;
+                    let document = e.CachedControlType()? == UIA_DocumentControlTypeId;
+                    let r = e.CachedBoundingRectangle()?;
+                    let rect = [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from);
+                    let [x, y, w, h] = uia::frame_rect(rect, region, frame);
+                    if w <= 2 || h <= 2 || x >= frame[0] as i64 || x + w <= 0 {
+                        continue;
+                    }
+                    let role = match document {
+                        true => "document",
+                        false if e.CachedAriaRole()? == "article" => "article",
+                        false => "row",
+                    };
+                    let title = if document {
+                        Some(e.CachedName()?.to_string())
+                    } else {
+                        None
+                    };
+                    out.push(AxElement {
+                        role: role.into(),
+                        x,
+                        y,
+                        w,
+                        h,
+                        title: title.filter(|t| !t.is_empty()),
+                        ..Default::default()
+                    });
+                }
+                Ok::<_, windows::core::Error>(out)
+            })()
+        };
+        Ok(glider_client_core::privacy::nearest_areas(
+            found.unwrap_or_default(),
+            frame,
+        ))
+    }
+
     /// Reads only the lines the page shows now: what is scrolled away is not
     /// found, and nothing read is kept or sent.
     fn find_text(
@@ -632,5 +706,71 @@ mod tests {
         }
         let rows = glider_client_core::privacy::clickable(&ax.tree(target, region, frame).unwrap(), target, frame);
         println!("{} clickable", rows.len());
+    }
+
+    /// Reads and scrolls the page of the window GLIDER_FRONT names, for a
+    /// script on 127.0.0.1:GLIDER_PORT: `read` lists what a scroll sees, and
+    /// `wheel X Y LINES` turns the wheel there with a posted message, so the
+    /// user's mouse stays theirs. Run on a desktop of its own.
+    #[test]
+    #[ignore]
+    fn page_driver() {
+        use glider_client_core::backend::Input;
+        use glider_client_core::plan::PlannedEvent;
+        use glider_client_core::privacy;
+        use glider_client_core::protocol::Mode;
+        use std::io::{BufRead, BufReader, Write};
+        super::super::init().unwrap();
+        let port = std::env::var("GLIDER_PORT").unwrap();
+        let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let mut out = stream.try_clone().unwrap();
+        let mut ax = WinAx::new(false).unwrap();
+        let frame = [1920u32, 1200];
+        let mut input = super::super::input::WinInput::default();
+        for line in BufReader::new(stream).lines() {
+            let line = line.unwrap();
+            let title = std::env::var("GLIDER_FRONT").unwrap();
+            let Some(h) = titled(&title) else {
+                writeln!(out, "gone\n.").unwrap();
+                continue;
+            };
+            let pid = probe::pid_of(h);
+            let target = TargetBinding {
+                pid,
+                start_time: probe::start_time(pid).unwrap(),
+            };
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let [how @ ("wheel" | "turn"), x, y, lines] = words[..] {
+                let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
+                let events = [
+                    PlannedEvent::MouseMove { x, y },
+                    PlannedEvent::Scroll {
+                        dx: 0,
+                        dy: lines.parse().unwrap(),
+                    },
+                ];
+                // `turn`: the user's own wheel, as Drive turns it.
+                let mode = if how == "turn" { Mode::Drive } else { Mode::Background };
+                writeln!(out, "{:?}\n.", input.post(&events, mode, Some(target))).unwrap();
+                continue;
+            }
+            if line == "areas" {
+                for r in ax.areas(target, [0.0, 0.0, 1920.0, 1200.0], frame).unwrap() {
+                    let name = r.title.unwrap_or_default();
+                    writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}", r.role, r.x, r.y, r.w, r.h, name).unwrap();
+                }
+                writeln!(out, ".").unwrap();
+                continue;
+            }
+            let tree = ax.tree(target, [0.0, 0.0, 1920.0, 1200.0], frame).unwrap();
+            let mut rows = privacy::clickable(&tree, target, frame);
+            rows.extend(privacy::areas(&tree, target, frame));
+            for r in rows {
+                let name = r.title.or(r.label).unwrap_or_default().replace(['\t', '\n', '\r'], " ");
+                writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}", r.role, r.x, r.y, r.w, r.h, name).unwrap();
+            }
+            writeln!(out, ".").unwrap();
+        }
     }
 }

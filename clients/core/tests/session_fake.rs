@@ -438,6 +438,44 @@ fn numbers_go_to_the_screen_and_everything_clickable_is_listed_for_them() {
 }
 
 #[test]
+fn a_scroll_asks_only_where_the_posts_are() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    *h.front.borrow_mut() = Some(APP);
+    let post = |y: i64| AxNode {
+        role: "article".into(),
+        ..button("private words", [100, y, 400, 300], true)
+    };
+    *h.tree.borrow_mut() = vec![AxNode {
+        role: "document".into(),
+        children: vec![post(100), post(400), button("Reply", [120, 350, 60, 20], true)],
+        ..button("Home", [0, 80, 1200, 700], true)
+    }];
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let mut roles = |ask: Value| {
+        brain.say("ax.query", ask);
+        c.pump(T).unwrap();
+        let reply = brain.expect("ax.result");
+        assert!(!reply.to_string().contains("private"), "{reply}");
+        reply["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["role"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        roles(json!({"query_id": "a", "areas": true})),
+        ["document", "article", "article"]
+    );
+    assert_eq!(
+        roles(json!({"query_id": "b", "areas": true, "clickable": true})),
+        ["button", "document", "article", "article"]
+    );
+}
+
+#[test]
 fn a_text_query_answers_with_places_and_only_drive_drops_the_selection() {
     for (mode, drops) in [(Mode::Drive, true), (Mode::DryRun, false)] {
         let (mut c, mut brain, h) = session(mode, false);

@@ -548,9 +548,10 @@
         },
         "text": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Only with ax.text. Find this text in the page or document in front instead of listing controls. The words are compared: case, punctuation and hyphens do not count."},
         "deselect": {"type": "boolean", "description": "Only with `text`, and only in drive mode: drop the page's selection first, so that dragging over the text selects it anew."},
-        "clickable": {"type": "boolean", "description": "Only with numbers. Everything in the app that can be clicked, up to 300 elements, instead of the usual table."}
+        "clickable": {"type": "boolean", "description": "Only with numbers. Everything in the app that can be clicked, up to 300 elements, instead of the usual table."},
+        "areas": {"type": "boolean", "description": "Only with numbers. The pages (role document, with their title) and the posts and list items in them (article, row; no names), on screen or just past it, to scroll by. With `clickable` they come after the controls, else alone."}
       },
-      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "terms": ["save", "draft"]}, {"query_id": "ax_3", "text": "variable-rate mortgages", "deselect": true}, {"query_id": "ax_4", "clickable": true}]
+      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "terms": ["save", "draft"]}, {"query_id": "ax_3", "text": "variable-rate mortgages", "deselect": true}, {"query_id": "ax_4", "clickable": true}, {"query_id": "ax_5", "areas": true}]
     }
   }
 }

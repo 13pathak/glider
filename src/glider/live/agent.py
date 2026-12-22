@@ -34,13 +34,21 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quo
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import numbers
+from . import desktops, numbers, scroll
 from .ear import Ear
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
 from .resolve import click_point, describe
 from .resolve import words as resolve_words
 from .said import name_of, unsaid, unsaid_key
+
+DESKTOP_HELP = (
+    """
+Windows desktops ("switch desktop", "next desktop", "desktop 2") are not browser tabs: act(["desktop switch"]), act(["desktop next"]), act(["desktop previous"]) or act(["desktop 2"]), never ctrl+tab or win keys.
+"""
+    if sys.platform == "win32"
+    else ""
+)
 
 LIVE_PROMPT = f"""You are Glider, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -54,7 +62,7 @@ Tools:
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it, so never call find before act: it only makes the user wait. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   To select or highlight text on a web page, use select "the exact words" (as they appear, any case); never double-click or press shift+arrows to select.
-  scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
+  scroll down / scroll up (optionally a count: scroll down 3) scrolls the page: in a feed to the next post, in an article nearly a screen; only a separate panel needs a target: scroll @"the panel" down.
   "Scroll a little" or "to the next post" is one scroll. Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
 - find(target): only to answer whether an element exists or where it is; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -66,7 +74,7 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 In a browser use its keys, never toolbar clicks: {"ctrl" if sys.platform != "darwin" else "cmd"}+t new tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+l address bar, {"ctrl" if sys.platform != "darwin" else "cmd"}+r reload, {"alt+left" if sys.platform != "darwin" else "cmd+["} back, ctrl+tab / ctrl+shift+tab next / previous tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+shift+t reopen a closed tab. Extension buttons sit next to them and can be named anything.
-
+{DESKTOP_HELP}
 Close a pop-up, menu or compose box with press escape (or its close button); never press ctrl+w or ctrl+f4 unless the user asks to close a tab: they close the whole tab.
 
 An act that returns ok is done, even if the screen takes a moment to show it: never send the same act again unless the user asks.
@@ -84,6 +92,16 @@ REF_FRESH_S = 10.0
 # with no target to find. One step is about half a screen.
 PAGE_SCROLL = re.compile(r"^scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?\s*$", re.I)
 PAGE_SCROLL_STEP_PX = 480
+# `scroll @"the chat list" down`, or with pixels. A target that is the page
+# itself needs no lookup.
+PANEL_SCROLL = re.compile(
+    r"""^scroll\s+@(?:"([^"]+)"|'([^']+)')\s+(?:(up|down)(?:\s+(\d{1,2}))?|(-?\d+)[ ,]+(-?\d+))\s*$""", re.I
+)
+RAW_SCROLL = re.compile(r"^scroll\s+\d+[ ,]+\d+[ ,]+0[ ,]+(-)?\d+\s*$", re.I)
+THE_PAGE = re.compile(
+    r"\b(?:page|feed|timeline|screen|main|content|article|website|web ?site|document|posts?|tweets?|body|middle)\b",
+    re.I,
+)
 PAGE_SCROLL_MAX_STEPS = 10
 # Page scrolling is one scroll per thing the user says, unless their words
 # (every fragment heard since they started speaking: the transcript arrives
@@ -125,6 +143,11 @@ TEXT_READY_S = (0.4, 0.8)
 PRESSED = frozenset(BUTTON_ROLES - {"AXLink"} | {"AXComboBox", "AXSlider"})
 # How long numbers stay: all of them, or the few a click could have meant.
 NUMBERS_S = 45.0
+# "Next" and "again" go on scrolling this long after a scroll.
+SCROLL_ON_S = 40.0
+# Between two desktop switches, and tenths of a second to see that it switched.
+DESKTOP_STEP_S = 0.35
+DESKTOP_LOOKS = 12
 OFFERED_S = 25.0
 # The model may call for words already done here this long after; it repeats
 # itself for seconds (seen 6 s after "hide numbers"). New speech ends this.
@@ -558,6 +581,7 @@ class LiveAgent:
         self.ear: Ear | None = None  # hears numbers without the model
         self._ear_did: float | None = None  # when it last did what the user said
         self._ear_text = ""
+        self._last_desktop = float("-inf")  # when the model last switched one
         self._said: list[tuple[float, str]] = []  # what the user said lately
         self.offline = getattr(backend, "offline", False) is True
         self._misses = 0  # lookups that found nothing since the user last spoke
@@ -568,6 +592,9 @@ class LiveAgent:
         self._heard = ""
         self._scrolled = False
         self._scroll_px = PAGE_SCROLL_STEP_PX
+        self._last_way: tuple[float, str] | None = None  # when, and which way
+        self._model_scrolled = float("-inf")
+        self._scroller: scroll.Scroller | None = None
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -1242,6 +1269,91 @@ class LiveAgent:
         self._said.clear()
         return status if act_failed(status) else f"{line} (ok)"
 
+    async def _desktop(self, ask: desktops.Ask) -> str:
+        """Switch Windows' desktop and look whether it did. The caller holds
+        the acting turn."""
+        line = f"desktop {ask.to}"
+        at = desktops.where()
+        n = desktops.steps(ask, at)
+        if isinstance(n, str):
+            return f"{line} (error: {n})"
+        await self.hide_numbers()
+        for i in range(abs(n)):
+            if i:
+                await asyncio.sleep(DESKTOP_STEP_S)  # Windows drops a switch during another
+            out = await self.s.live_act([f"press win+ctrl+{'right' if n > 0 else 'left'}"])
+            self.last_act_t = self._moved_t = self.s.clock.now()
+            if act_failed(status := out[-1] if out else "no result"):
+                return status
+        if at is None:
+            return f"{line} (ok)"
+        for _ in range(DESKTOP_LOOKS):
+            now = desktops.where()
+            if now is not None and now[0] == at[0] + n:
+                return f"{line} (ok, on desktop {now[0]} of {now[1]})"
+            await asyncio.sleep(0.1)
+        return f"{line} (error: Windows is still on desktop {(desktops.where() or at)[0]})"
+
+    # ------------------------------------------------------------------- scroll
+    async def _wheel(self, x: int, y: int, px: int) -> str | None:
+        out = await self.s.live_act([f"scroll {x} {y} 0 {px}"])
+        status = out[-1] if out else "no result"
+        return status if act_failed(status) else None
+
+    def _frame_size(self) -> tuple[int, int] | None:
+        f = self.s.ring.newest()
+        return (f.width, f.height) if f is not None else None
+
+    async def _scroll(self, ask: scroll.Ask, by: str = "model", started: float | None = None) -> str:
+        """Scroll by what is on the page, else half a screen. The caller holds
+        the acting turn."""
+        s = self.s
+        line = f"scroll {ask.way}" + (f" {ask.count}" if ask.count > 1 else "")
+        await self.hide_numbers()
+        reads = getattr(s, "reads_pages", None)
+        status = None
+        if ask.way in ("top", "end"):
+            out = await s.live_act([f"press {MOD_KEY}+{'home' if ask.way == 'top' else 'end'}"])
+            status = out[-1] if out else "no result"
+            how, status = "key", f"error: {status}" if act_failed(status) else "ok"
+        elif reads is not None and reads() is True:
+            if self._scroller is None:
+                self._scroller = scroll.Scroller(s.areas, self._wheel, self._frame_size)
+            how, status = "page", await self._scroller.move(ask)
+        if status is None:  # no page to go by: half a screen, in its middle
+            size = self._frame_size()
+            if size is None:
+                return f"{line} (error: no screen frame)"
+            px = (LITTLE_SCROLL_PX if ask.little else PAGE_SCROLL_STEP_PX) * ask.count
+            error = await self._wheel(size[0] // 2, size[1] // 2, px if ask.way == "down" else -px)
+            how, status = "step", f"error: {error}" if error else "ok"
+        now = s.clock.now()
+        self.last_act_t = self._moved_t = now
+        self._scrolled = True
+        self._last_way = (now, ask.way)
+        if by == "model":
+            self._model_scrolled = now
+        ok = not status.startswith("error")
+        self._log_here("live_scroll", ok, by, started, how=how, end=status == "end")
+        if status == "end":
+            return f"{line} (ok, nothing more that way)"
+        return f"{line} ({status})"
+
+    async def _scroll_panel(self, m: re.Match) -> str:
+        """A part of the window by its name, else the page: a panel nobody can
+        name is not worth 8 s of looking (22 Dec 2026)."""
+        name, dy = m[1] or m[2], int(m[6]) if m[6] else 0
+        down = m[3].lower() == "down" if m[3] else dy >= 0
+        ask = scroll.Ask("down" if down else "up", min(int(m[4] or 1), scroll.MAX_COUNT))
+        f = None if THE_PAGE.search(name) else await self.resolver.find(name, names_only=True)
+        if f is None:
+            return await self._scroll(ask)
+        await self.hide_numbers()
+        px = abs(dy) or PAGE_SCROLL_STEP_PX * ask.count
+        error = await self._wheel(f.x, f.y, px if down else -px)
+        self.last_act_t = self._moved_t = self.s.clock.now()
+        return error or f'scroll @"{name}" {ask.way} (ok)'
+
     async def _heard_here(self, text: str, started: float) -> None:
         """An utterance `Ear` transcribed on this computer. Numbers are done
         at once; the model, which heard it too, is then told so."""
@@ -1250,10 +1362,39 @@ class LiveAgent:
         s = self.s
         self._ear_text = text
         cmd = numbers.command(text, shown=self.board is not None)
+        ask = desktops.command(text) if cmd is None and s.platform == "windows" else None
+        lately = self._last_way[1] if self._last_way and s.clock.now() - self._last_way[0] < SCROLL_ON_S else None
+        way = scroll.command(text, lately) if cmd is None and ask is None else None
         if self.offline:
             await s.emit("live.transcript", role="user", text=text[-400:], final=True)
-            if cmd is None:
+            if cmd is None and ask is None and way is None:
                 return await self._offline_command(text)
+        if way is not None:
+            if self._model_scrolled > started:
+                return  # the model was quicker
+            self._ear_did = s.clock.now()
+            async with self.act_lock:
+                with s.live_turn() as held:
+                    status = await self._scroll(way, "ear", started) if held else "busy: another action is running"
+            self._ear_did = s.clock.now()
+            if act_failed(status):
+                self._ear_did = None
+                await s.emit("say", text=ear_says(status))
+            elif "nothing more" in status:
+                await s.emit("say", text="That is the top" if way.way == "up" else "That is the end")
+            return
+        if ask is not None:
+            if self._last_desktop > started:
+                return  # the model was quicker
+            self._ear_did = s.clock.now()
+            async with self.act_lock:
+                with s.live_turn() as held:
+                    status = await self._desktop(ask) if held else "busy: another action is running"
+            self._ear_did = s.clock.now()  # done or not, the model has no better way
+            self._log_here("live_desktop", not act_failed(status), "ear", started)
+            if act_failed(status):
+                await s.emit("say", text=ear_says(status))
+            return
         if cmd is None or self.board is not None and self.board.shown_at > started:
             return  # not about numbers, or the model was quicker
         self._ear_did = s.clock.now()
@@ -1268,10 +1409,13 @@ class LiveAgent:
             await s.emit("say", text=ear_says(status))
 
     def _log_number(self, cmd: numbers.Command, by: str, ok: bool, started: float | None = None) -> None:
+        self._log_here("live_number", ok, by, started, kind=cmd.kind)
+
+    def _log_here(self, event: str, ok: bool, by: str, started: float | None, **fields) -> None:
         tel = getattr(self.s, "telemetry", None)
         if tel is not None:
             ms = {} if started is None else {"after_start_ms": round((self.s.clock.now() - started) * 1000)}
-            tel.event("live_number", kind=cmd.kind, by=by, ok=ok, **ms)
+            tel.event(event, by=by, ok=ok, **fields, **ms)
 
     def _ear_was_first(self) -> bool:
         """The user's last words were done here already: the model's call for
@@ -1680,7 +1824,8 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         # The checked batch, unchanged across awaits.
-        batch = tuple(str(line) if numbers.line(str(line)) else named_click(str(line)) for line in lines)
+        own = lambda line: numbers.line(line) or desktops.line(line)  # noqa: E731
+        batch = tuple(str(line) if own(str(line)) else named_click(str(line)) for line in lines)
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
@@ -1690,11 +1835,11 @@ class LiveAgent:
                 return {"ok": True, "done": [], "note": EAR_DID}
             # Check after the queue and publish success before releasing the same
             # lock. Two overlapping requests must never both pass the check.
-            scroll = None if KEEP_SCROLLING.search(self._heard) else _one_page_scroll(batch)
-            if scroll:
+            one = None if KEEP_SCROLLING.search(self._heard) else _one_page_scroll(batch)
+            if one:
                 if self._scrolled:
                     return {"ok": True, "done": [], "repeat": True, "note": "Already scrolled once. Wait for the user."}
-                batch = (scroll,)
+                batch = (one,)
             keyed = await self._browser_keys(batch)
             if isinstance(keyed, str):
                 return {"ok": False, "done": done, "error": keyed}
@@ -1703,7 +1848,7 @@ class LiveAgent:
             if skipped := self._repeat(key):
                 return skipped
             self._last_act = None  # a failure or cancellation must allow a retry
-            self._scroll_px = LITTLE_SCROLL_PX if scroll and LITTLE_SCROLL.search(self._heard) else PAGE_SCROLL_STEP_PX
+            self._scroll_px = LITTLE_SCROLL_PX if one and LITTLE_SCROLL.search(self._heard) else PAGE_SCROLL_STEP_PX
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -1719,6 +1864,35 @@ class LiveAgent:
                         status = await self._number(cmd)
                         done.append(status)
                         self._log_number(cmd, "model", not act_failed(status))
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                        continue
+                    if (ask := desktops.line(line)) and self.s.platform == "windows":
+                        status = await self._desktop(ask)
+                        self._last_desktop = self.s.clock.now()
+                        done.append(status)
+                        self._log_here("live_desktop", not act_failed(status), "model", None)
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                        continue
+                    if (m := PAGE_SCROLL.match(line.strip())) and m[1].lower() in ("up", "down"):
+                        little = self._scroll_px == LITTLE_SCROLL_PX
+                        n = min(int(m[2] or 1), PAGE_SCROLL_MAX_STEPS)
+                        status = await self._scroll(scroll.Ask(m[1].lower(), n, little))
+                        done.append(status)
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                        continue
+                    if m := RAW_SCROLL.match(line.strip()):
+                        # A place on the page as pixels: the page it is.
+                        status = await self._scroll(scroll.Ask("up" if m[1] else "down"))
+                        done.append(status)
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                        continue
+                    if (m := PANEL_SCROLL.match(line.strip())) and not (m[5] and int(m[5])):
+                        status = await self._scroll_panel(m)
+                        done.append(status)
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
                         continue
@@ -1753,7 +1927,7 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
-            if scroll:
+            if one:
                 self._scrolled = True
                 self._scroll_px = PAGE_SCROLL_STEP_PX
             if any(line.split(maxsplit=1)[0] not in ("scroll", "wait") for line in key):
