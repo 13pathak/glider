@@ -97,7 +97,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", "ax.search"];
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "ax.search", "ax.controls"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -328,6 +328,9 @@ pub struct AxElements {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AxResult {
     pub query_id: String,
+    /// A single-use web control table, separate from ax.elements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
     pub app: Option<String>,
     pub elements: Vec<AxElement>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -432,6 +435,8 @@ pub struct ErrorEvent {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AxQuery {
     pub query_id: String,
+    #[serde(default)]
+    pub controls: bool,
     #[serde(default)]
     pub app: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

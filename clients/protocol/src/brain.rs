@@ -275,6 +275,8 @@ pub struct AxElements {
 pub struct AxResult {
     pub query_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     pub elements: Vec<AxElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

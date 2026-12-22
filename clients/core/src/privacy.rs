@@ -194,7 +194,7 @@ impl FrameGuard {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AxNode {
     /// Normalized role: button, field, link, tab, menuitem, cell, row, checkbox,
-    /// radio, combobox, slider, text, image, group, window, ...
+    /// radio, combobox, slider, text, image, article, group, window, ...
     pub role: String,
     pub title: Option<String>,
     pub label: Option<String>,
@@ -269,7 +269,7 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    query_table(roots, binding, frame, &[])
+    query_table(roots, binding, frame, &[], false)
 }
 
 /// Whether `a` starts with `b`, ASCII case ignored.
@@ -309,13 +309,24 @@ fn name_hits(n: &AxNode, terms: &[String]) -> u8 {
     hits.count_ones() as u8
 }
 
+/// Unnamed ARIA group boundaries appear only in explicit scoped queries.
+pub(crate) fn query_role(role: &str) -> &str {
+    match role {
+        "aria_row" => "row",
+        "aria_cell" => "cell",
+        _ => role,
+    }
+}
+
 /// Only ax.query can supply hints. Filter first, then choose which rows fit.
+/// A scoped query includes web item bounds for grouping repeated controls.
 /// Numbered tables used to validate actions always use the original ordering.
 pub(crate) fn query_table(
     roots: &[AxNode],
     binding: TargetBinding,
     frame: [u32; 2],
     terms: &[String],
+    scoped: bool,
 ) -> (Vec<AxElement>, bool) {
     use std::rc::Rc;
 
@@ -325,6 +336,7 @@ pub(crate) fn query_table(
         group: u8,
         order: usize,
         hits: u8,
+        in_item: bool,
     }
     let mut found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
@@ -334,16 +346,26 @@ pub(crate) fn query_table(
         binding: TargetBinding,
         frame: [u32; 2],
         dialog: Option<&Rc<str>>,
+        scoped: bool,
+        in_item: bool,
         out: &mut Vec<Row<'a>>,
     ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
-        let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
-        let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
+        let [x, y, w, h] = n.rect;
+        let item = scoped && matches!(query_role(&n.role), "article" | "row" | "cell");
+        // A tall article's controls may be on screen while its centre is off
+        // screen. Keep its original bounds, including a partially scrolled top.
+        let inside = if item {
+            w > 0 && h > 0 && x < frame[0] as i64 && y < frame[1] as i64 && x + w > 0 && y + h > 0
+        } else {
+            let (cx, cy) = (x + w / 2, y + h / 2);
+            cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64
+        };
         let group = if CONTROLS.contains(&n.role.as_str()) {
             Some(if n.enabled { 0 } else { 1 })
-        } else if CONTENT.contains(&n.role.as_str()) {
+        } else if item || CONTENT.contains(&n.role.as_str()) {
             Some(2)
         } else {
             None
@@ -355,6 +377,7 @@ pub(crate) fn query_table(
                 group: g,
                 order: out.len(),
                 hits: 0,
+                in_item,
             });
         }
         let own = n
@@ -364,16 +387,31 @@ pub(crate) fn query_table(
             .map(Rc::<str>::from);
         let inner = own.as_ref().or(dialog);
         for c in &n.children {
-            walk(c, binding, frame, inner, out);
+            walk(c, binding, frame, inner, scoped, in_item || (item && inside), out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, None, &mut found);
+        walk(r, binding, frame, None, scoped, false, &mut found);
     }
     let truncated = found.len() > MAX_ELEMENTS;
     let reading_order = |r: &Row<'_>| (r.group, r.node.rect[1], r.node.rect[0], r.order);
     if truncated {
-        if !terms.is_empty() {
+        if scoped {
+            // Keep the page, post bounds, matching controls and their context
+            // ahead of unrelated browser chrome. A document is a container
+            // for the whole page, so ordinary best-match expansion would
+            // promote the entire page and lose the post on crowded screens.
+            for row in &mut found {
+                let hits = name_hits(row.node, terms);
+                row.hits = match query_role(&row.node.role) {
+                    "article" | "row" | "cell" | "document" => u8::MAX,
+                    "field" | "combobox" | "button" | "link" | "checkbox" if hits > 0 => u8::MAX,
+                    "button" | "checkbox" if row.in_item => u8::MAX - 1,
+                    "link" | "text" if row.in_item => 9 + hits, // at most eight hints
+                    _ => hits,
+                };
+            }
+        } else if !terms.is_empty() {
             for row in &mut found {
                 row.hits = name_hits(row.node, terms);
             }
@@ -406,20 +444,28 @@ pub(crate) fn query_table(
     let table = found
         .into_iter()
         .enumerate()
-        .map(|(i, Row { node: n, dialog, .. })| AxElement {
-            n: Some(i as u32 + 1),
-            role: n.role.clone(),
-            title: n.title.clone(),
-            label: n.label.clone(),
-            placeholder: n.placeholder.clone(),
-            id: n.id.clone(),
-            value: n.value.clone(),
-            enabled: (!n.enabled).then_some(false),
-            dialog: dialog.as_deref().map(str::to_owned),
-            x: n.rect[0],
-            y: n.rect[1],
-            w: n.rect[2],
-            h: n.rect[3],
+        .map(|(i, Row { node: n, dialog, .. })| {
+            let mut el = AxElement {
+                n: Some(i as u32 + 1),
+                role: query_role(&n.role).to_owned(),
+                x: n.rect[0],
+                y: n.rect[1],
+                w: n.rect[2],
+                h: n.rect[3],
+                ..Default::default()
+            };
+            // A group name can aggregate hidden descendants. Send only the
+            // rectangle, and let the normal filters govern its children.
+            if !matches!(n.role.as_str(), "article" | "aria_row" | "aria_cell") {
+                el.title = n.title.clone();
+                el.label = n.label.clone();
+                el.placeholder = n.placeholder.clone();
+                el.id = n.id.clone();
+                el.value = n.value.clone();
+                el.enabled = (!n.enabled).then_some(false);
+                el.dialog = dialog.as_deref().map(str::to_owned);
+            }
+            el
         })
         .collect();
     (table, truncated)
@@ -592,6 +638,72 @@ mod tests {
     }
 
     #[test]
+    fn article_hints_return_only_intersecting_bounds_and_filtered_children() {
+        let mut post = node("article", "aggregate text", APP, [30, -500, 300, 560]);
+        post.label = Some("hidden".into());
+        post.value = Some("hidden".into());
+        post.children = vec![
+            node("button", "Like", APP, [50, 20, 40, 20]),
+            node("text", "Scrolled out", APP, [60, -80, 50, 20]),
+            node("article", "Nested", OTHER, [50, 10, 90, 20]),
+        ];
+        let mut secret = node("field", "Password", APP, [5, 20, 150, 20]);
+        secret.secure = true;
+        secret.children.push(node("article", "Hidden", APP, [5, 20, 80, 20]));
+        let roots = [
+            post,
+            secret,
+            node("article", "Outside", APP, [30, 300, 200, 90]),
+            node("article", "Empty", APP, [30, 20, 0, 10]),
+        ];
+        let size = [400, 300];
+        let ordinary = element_table(&roots, APP, size);
+        assert_eq!(ordinary.0.len(), 1);
+        assert_eq!(ordinary, query_table(&roots, APP, size, &["like".into()], false));
+        let (rows, truncated) = query_table(&roots, APP, size, &["article".into()], true);
+        assert!(!truncated);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ordinary.0[0]);
+        assert_eq!(
+            serde_json::to_value(&rows[1]).unwrap(),
+            serde_json::json!({"n": 2, "role": "article", "x": 30, "y": -500, "w": 300, "h": 560})
+        );
+    }
+
+    #[test]
+    fn a_crowded_feed_retains_the_page_and_post_context() {
+        let mut roots: Vec<_> = (0..200)
+            .map(|i| node("button", "Unrelated", APP, [0, i, 10, 1]))
+            .collect();
+        let mut post = node("article", "", APP, [300, 500, 400, 300]);
+        post.children = vec![
+            node("link", "@author", APP, [350, 510, 100, 30]),
+            node("text", "Body", APP, [350, 600, 200, 30]),
+            node("button", "2 likes. Unlike", APP, [350, 750, 60, 30]),
+        ];
+        let mut doc = node("document", "Home / X", APP, [0, 100, 1000, 900]);
+        doc.children.push(post);
+        roots.push(doc);
+        roots.push(node("field", "Address and search bar", APP, [150, 60, 450, 30]));
+        roots.push(node("button", "Like", APP, [350, 900, 60, 30]));
+        let hints = ["article", "address", "like", "unlike"].map(String::from);
+        let (rows, truncated) = query_table(&roots, APP, [1000, 1000], &hints, true);
+        assert!(truncated);
+        assert_eq!(rows.len(), MAX_ELEMENTS);
+        assert!(rows.iter().any(|e| e.role == "article"));
+        for name in [
+            "Home / X",
+            "Address and search bar",
+            "@author",
+            "Body",
+            "2 likes. Unlike",
+            "Like",
+        ] {
+            assert!(rows.iter().any(|e| e.title.as_deref() == Some(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn name_hints_match_word_starts_like_the_resolver() {
         let terms = vec!["chat".to_string(), "pre".to_string()];
         let composer = node("field", "Work with ChatGPT", APP, [0, 0, 100, 20]);
@@ -613,7 +725,7 @@ mod tests {
         roots.push(node("field", "Work with ChatGPT", APP, [400, 900, 500, 60]));
         roots.push(node("link", "github.com/x/y", APP, [420, 910, 200, 30])); // inside the box
         roots.push(node("link", "elsewhere", APP, [10, 950, 50, 20]));
-        let (table, truncated) = query_table(&roots, APP, [1000, 1000], &["chat".to_string()]);
+        let (table, truncated) = query_table(&roots, APP, [1000, 1000], &["chat".to_string()], false);
         assert!(truncated);
         let names: Vec<_> = table.iter().filter_map(|e| e.title.clone()).collect();
         assert!(names.contains(&"Work with ChatGPT".to_string()), "{names:?}");

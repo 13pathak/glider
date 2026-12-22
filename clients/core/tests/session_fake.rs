@@ -426,6 +426,176 @@ fn full_screen_queries_read_the_app_in_front_and_never_glider_itself() {
     assert_eq!(h.ax_reads.borrow().len(), 1);
 }
 
+fn feed(mode: Mode) -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, mut brain, h) = session(mode, false);
+    c.cfg.platform = Some("windows".into());
+    c.cfg.drive_consent = true;
+    *h.front.borrow_mut() = Some(APP);
+    let post = |y: i64, text: &str, count: &str| AxNode {
+        role: "article".into(),
+        rect: [200, y, 500, 200],
+        owner: Some(APP),
+        children: vec![
+            AxNode {
+                role: "text".into(),
+                ..button(text, [260, y + 20, 300, 20], true)
+            },
+            button(count, [420, y + 150, 80, 28], true),
+        ],
+        ..Default::default()
+    };
+    *h.tree.borrow_mut() = vec![AxNode {
+        role: "document".into(),
+        children: vec![
+            post(100, "First post", "7 Likes. Like"),
+            post(300, "Second post", "4 Likes. Like"),
+        ],
+        ..button("Home / X", [10, 80, 1200, 700], true)
+    }];
+    c.capture_once().unwrap();
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    (c, brain, h)
+}
+
+fn post_command(c: &mut Client<MemTransport>, brain: &mut Brain, verb: &str) -> Value {
+    brain.say(ev::AX_QUERY, json!({"query_id":"q", "terms":["like"],"controls":true}));
+    c.pump(T).unwrap();
+    let result = brain.expect(ev::AX_RESULT);
+    let table = result["table"].as_str().unwrap();
+    let button = result["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| matches!(e["role"].as_str(), Some("button" | "link")) && e["y"] == 450)
+        .unwrap();
+    let n = &button["n"];
+    json!({"cmd_id":"post", "line":format!("{verb} #{n}"), "frame_seq":1, "element":{"table":table,"n":n}})
+}
+
+#[test]
+fn web_controls_bind_links_and_buttons_to_the_requested_row() {
+    for role in ["row", "aria_row", "cell", "aria_cell", "group"] {
+        for changed in [false, true] {
+            let (mut c, mut brain, h) = feed(Mode::Drive);
+            {
+                let page = &mut h.tree.borrow_mut()[0];
+                page.title = Some("Invoices".into());
+                for (index, row) in page.children.iter_mut().enumerate() {
+                    row.role = role.into();
+                    row.children[0].title = Some(format!("Invoice {index}"));
+                    row.children[1].title = Some("Download".into());
+                    row.children[1].role = "link".into();
+                }
+            }
+            let press = post_command(&mut c, &mut brain, "press");
+            if changed {
+                h.tree.borrow_mut()[0].children[1].children[0].title = Some("Different invoice".into());
+            }
+            let result = command(&mut brain, &mut c, json!([press]));
+            let allowed = !changed && role != "group";
+            assert_eq!(result[0]["ok"], allowed, "{role}: {result:?}");
+            assert_eq!(h.acted.borrow().len(), usize::from(allowed));
+            assert!(h.posted.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_unique_standalone_web_button_is_valid_only_on_the_same_page() {
+    for changed in [false, true] {
+        let (mut c, mut brain, h) = feed(Mode::Drive);
+        h.tree.borrow_mut()[0].children = vec![button("Save", [420, 450, 80, 28], true)];
+        let press = post_command(&mut c, &mut brain, "press");
+        if changed {
+            h.tree.borrow_mut()[0].title = Some("Different screen".into());
+        }
+        let result = command(&mut brain, &mut c, json!([press]));
+        assert_eq!(result[0]["ok"], !changed);
+        assert_eq!(h.acted.borrow().len(), usize::from(!changed));
+        assert!(h.posted.borrow().is_empty());
+    }
+}
+
+#[test]
+fn an_article_press_is_native_and_single_use() {
+    for mode in [Mode::Drive, Mode::DryRun] {
+        let (mut c, mut brain, h) = feed(mode);
+        let press = post_command(&mut c, &mut brain, "press");
+        // A counter in the unrelated post changed while the gate decided.
+        h.tree.borrow_mut()[0].children[0].children[1].title = Some("8 Likes. Like".into());
+        brain.say("computer.label.updated", json!({"label":"Working"}));
+        c.pump(T).unwrap();
+        let results = command(&mut brain, &mut c, json!([press, press]));
+        assert_eq!(results[0]["ok"], true, "{results:?}");
+        assert_eq!(results[1]["error"], "target_changed");
+        assert_eq!(*h.ax_reads.borrow(), [APP, APP]);
+        assert!(h.posted.borrow().is_empty());
+        if mode == Mode::Drive {
+            assert_eq!(*h.acted.borrow(), [("4 Likes. Like".into(), AxAction::Press)]);
+        } else {
+            assert!(h.acted.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
+fn no_press_on_a_changed_post_even_with_an_identical_button() {
+    for reason in [
+        "body",
+        "swapped",
+        "button",
+        "overlay",
+        "outside",
+        "reused_pid",
+        "new_query",
+        "focus",
+        "no_consent",
+    ] {
+        let (mut c, mut brain, h) = feed(Mode::Drive);
+        let press = post_command(&mut c, &mut brain, if reason == "focus" { "focus" } else { "press" });
+        {
+            let page = &mut h.tree.borrow_mut()[0];
+            let post = &mut page.children[1];
+            match reason {
+                "body" => post.children[0].title = Some("Replacement post".into()),
+                "swapped" => post.children[1].title = Some("5 Likes. Unlike".into()),
+                "button" => post.children[1].enabled = false,
+                "overlay" => page.children.push(button("Like", [421, 150 + 300, 80, 28], true)),
+                "outside" => {
+                    // The button still overlaps the post, but is no longer its child.
+                    let moved = post.children.pop().unwrap();
+                    page.children.push(moved);
+                }
+                "reused_pid" => *h.front.borrow_mut() = Some(TargetBinding { start_time: 2, ..APP }),
+                "no_consent" => c.cfg.drive_consent = false,
+                _ => {}
+            }
+        }
+        if reason == "new_query" {
+            brain.say(ev::AX_QUERY, json!({"query_id":"plain"}));
+            c.pump(T).unwrap();
+            assert!(brain.expect(ev::AX_RESULT).get("table").is_none());
+        }
+        let results = command(&mut brain, &mut c, json!([press]));
+        assert_eq!(results[0]["ok"], false, "{reason}: {results:?}");
+        assert!(h.acted.borrow().is_empty() && h.posted.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_takeover_during_the_post_recheck_acks_only_the_interruption() {
+    let (mut c, mut brain, h) = feed(Mode::Drive);
+    let press = post_command(&mut c, &mut brain, "press");
+    c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
+    brain.say(ev::COMMANDS, json!({"cmds":[press]}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect(ev::INPUT_NACK)["cmd_ids"], json!(["post"]));
+    assert_eq!(brain.expect(ev::COMMAND_RESULTS)["results"][0]["ok"], false);
+    assert!(brain.idle());
+    assert!(h.acted.borrow().is_empty() && h.posted.borrow().is_empty());
+}
+
 #[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);

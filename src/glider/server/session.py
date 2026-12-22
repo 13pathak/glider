@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, web_targets
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -40,6 +40,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
+from . import routines
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 
 # How the safety check runs, the app's choice (session.create `safety_check`):
@@ -57,7 +58,6 @@ LIVE_TARGETS = 8
 LIVE_TARGET_S = 3.0
 SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline", "smooth", "never_ask")
 FAST_DECIDER = "openai:gpt-6-luna"
-from . import routines
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -1176,6 +1176,8 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+            if self.web_controls(mode or self.mode) and (request := web_targets.request(text)):
+                return self.start_instant(text, request, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1366,6 +1368,7 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "target_changed": "the page or item changed before I could press the control",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
@@ -1411,9 +1414,25 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Glider needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
-                await b.raw(lines)
+                if isinstance(intent, web_targets.Request):
+                    try:
+                        target = await self.find_control(intent, self.pointer_px(frame))
+                    except web_targets.NoDocument:
+                        if intent.x_only or intent.label == "like":
+                            raise
+                        # A desktop control can share a web button's name. Retain
+                        # the usual task path when there is no browser document.
+                        self.require_key(self.cfg.provider)
+                        if scripted(self.cfg.provider) and not self.scripted_ok(self.mode):
+                            raise DryRunOnly() from None
+                        status = "desktop"
+                        return await self.plan(self.brain(decider=decider, planning=True), t)
+                    lines = [] if target.liked else [target.line]
+                    await self.press_control(b, target)
+                else:
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1454,7 +1473,7 @@ class Session:
             status = "error"
             await self.task_crashed(t, exc)
         finally:
-            if self.telemetry:
+            if self.telemetry and status != "desktop":
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
@@ -1565,6 +1584,7 @@ class Session:
                     elements=elements,
                     ring=self.ring,
                     ax_search=self.ax_query if "ax.search" in self.capabilities else None,
+                    control_query=self.find_control if self.web_controls(self.mode) else None,
                 )
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                 await agent.start()
@@ -1627,11 +1647,56 @@ class Session:
                 return el
         return None
 
-    async def ax_query(self, terms: list[str] | None = None):
+    def web_controls(self, mode):
+        return (
+            not self.local
+            and mode in ("drive", "dry-run")
+            and resolve_platform(self.platform) == "windows"
+            and {"ax.query", "ax.search", "ax.controls"} <= self.capabilities
+        )
+
+    async def web_page(self, terms):
+        reply = await self.ax_query(terms, snapshot=True)
+        frame = self.ring.newest()
+        if not reply or frame is None or self.frame_hold(frame):
+            raise instant.InstantError("I couldn't get a current view of the page.")
+        return web_targets.Page(reply, frame)
+
+    async def find_control(self, request, pointer=None):
+        page = await self.web_page(request.terms)
+        return page.select(request, pointer)
+
+    async def press_control(self, b, target):
+        """One gated native press. A delayed Like update never warrants a retry."""
+        if target.liked:
+            await self.emit("say", text=web_targets.ALREADY)
+            b.confirmed.append(web_targets.ALREADY + " (ok)")
+            return b.confirmed
+        result = await b.raw([target.line], control_table=target.table)
+        if self.mode == "dry-run" or target.request.label != "like" or not b.timings:
+            return result
+        last = b.timings[-1].extra
+        if last.get("error") or last.get("verdict") not in ("allow", "confirm") or last.get("skipped"):
+            return result
+        for delay in (0.08, 0.24):
+            await asyncio.sleep(delay)
+            try:
+                now = await self.find_control(target.request, target.point)
+            except instant.InstantError:
+                break
+            if now.identity != target.identity:
+                break
+            if now.liked:
+                return result
+        raise instant.InstantError(web_targets.UNVERIFIED)
+
+    async def ax_query(self, terms: list[str] | None = None, *, snapshot=False):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
         key = "ax_" + uuid.uuid4().hex
         hints = {"terms": terms} if terms and "ax.search" in self.capabilities else {}
+        if snapshot and "ax.controls" in self.capabilities:
+            hints["controls"] = True
         reply = await self.request(key, "ax.query", 2.0, query_id=key, **hints)
         if not reply:
             return None
@@ -1640,6 +1705,8 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
+        if snapshot:
+            return reply
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
 
     async def refresh_guard(self):
@@ -1680,7 +1747,7 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
-    async def live_act(self, lines):
+    async def live_act(self, lines, *, control=None):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
 
         Takes the one acting turn before the first await. Otherwise a typed
@@ -1703,6 +1770,8 @@ class Session:
             b = None
             try:
                 b = self.brain()
+                if control is not None:
+                    return await self.press_control(b, control)
                 return await b.raw(lines)
             finally:
                 if self.telemetry is not None:

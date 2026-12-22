@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from .. import instant, web_targets
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
@@ -166,6 +167,8 @@ class Found:
     # check names the control a click lands on with it when the client sends
     # no element table (Drive across apps).
     element: dict | None = None
+    control: web_targets.Target | None = None
+    desktop_request: web_targets.Request | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -194,7 +197,7 @@ CLIENT_ROLES = {
 # Text boxes a click puts the caret in. A combo box is left out: its right
 # end is usually the drop-down arrow.
 FIELD_ROLES = {"AXTextField", "AXTextArea", "AXSearchField"}
-PASSIVE_ROLES = {"AXStaticText", "AXImage", "AXGroup", "group", "document", "AXWebArea"}
+PASSIVE_ROLES = {"AXStaticText", "AXImage", "AXGroup", "group", "article", "document", "AXWebArea"}
 
 
 def _inside(o: dict, x: float, y: float) -> bool:
@@ -340,6 +343,9 @@ def match_ax(
     `view`: the visible (top, bottom) of the screen in the candidates'
     pixels, for picking among a control repeated in every item of a feed
     when the app shows no page to measure."""
+    request = web_targets.request(target, live=True)
+    if request and request.label == "like" and not web_targets.PLAIN_ITEM.fullmatch(request.scope):
+        return None  # "Like for @bob" needs the item's context, not name similarity
     toks = [SYNONYMS.get(t, t) for t in words(target)]
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
@@ -496,7 +502,9 @@ class Resolver:
         elements: ElementStore | None = None,
         ring: FrameRing | None = None,
         ax_search: AxSearch | None = None,
+        control_query=None,
     ):
+        self.control_query = control_query
         self.ax_query = ax_query
         self.ax_search = ax_search
         self.elements = elements
@@ -606,6 +614,32 @@ class Resolver:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
         t0 = time.perf_counter()
+        request = web_targets.request(target, live=True)
+        desktop_request = None
+        if request and self.control_query:
+            try:
+                control = await self.control_query(request)
+            except web_targets.NoDocument:
+                if request.x_only or request.label == "like":
+                    self.stats["miss"] += 1
+                    return None
+                if not request.scope:
+                    desktop_request = request
+                    target = f"{request.label} {request.role}".strip()
+            except instant.InstantError:
+                self.stats["miss"] += 1
+                return None  # never send an ambiguous web target to a pixel guesser
+            else:
+                self.stats["ax"] += 1
+                el = control.table.elements[control.number]
+                return Found(
+                    *control.point,
+                    describe(el),
+                    "ax",
+                    (time.perf_counter() - t0) * 1000,
+                    role=el["role"],
+                    control=control,
+                )
         deadline = t0 + wait_s
         cands: list[dict] | None = None
         shown = self.frame()
@@ -631,12 +665,41 @@ class Resolver:
             m = match_ax(target, cands, view=view) if cands != last else None
             if m:
                 c, s = m
+                if (
+                    role_of(c) in ("AXButton", "AXLink")
+                    and not c.get("layer")
+                    and not any(w in ORDINALS for w in words(target))
+                ):
+                    outside = outside_page(cands, words(target))
+                    if any(
+                        other is not c
+                        and id(other) not in outside
+                        and role_of(other) == role_of(c)
+                        and web_targets.name(c)
+                        and web_targets.name(other) == web_targets.name(c)
+                        and other.get("w", 0) > 0
+                        and other.get("h", 0) > 0
+                        for other in cands
+                    ):
+                        self.stats["miss"] += 1
+                        return None
                 self.stats["ax"] += 1
-                return self._found(c, "ax", t0, s, cands)
+                found = self._found(c, "ax", t0, s, cands)
+                if (
+                    desktop_request
+                    and web_targets.name(c) == desktop_request.label
+                    and role_of(c) in ("AXButton", "AXLink")
+                    and not any(o.get("role") in ("document", "AXWebArea") for o in cands)
+                ):
+                    found.desktop_request = desktop_request
+                return found
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
+        if request and request.label == "like":
+            self.stats["miss"] += 1
+            return None  # a Like nobody could name is never guessed from the choice or the pixels
         # Both fallbacks at once, so a miss costs the slower of them, not
         # their sum (8 to 15 s in a run of 21 Dec 2026): the text-only choice
         # over the AX table answers first and wins when it picks; the

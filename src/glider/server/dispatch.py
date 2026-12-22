@@ -8,7 +8,7 @@ from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
-from .. import draw
+from .. import draw, instant
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -650,6 +650,13 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
+        # Keep the foreground document local. Only a button the planner points
+        # at can become a native press; unrelated page data stays out of prompts.
+        s = self.executor.s
+        self.web_page = None
+        if s.web_controls(s.mode):
+            with suppress(instant.InstantError):
+                self.web_page = await s.web_page(["address", "like", "unlike"])
         result = await super()._turn(turn)
         await self.report_updates()
         return result
@@ -659,13 +666,17 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, control_table=None):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        # A one-shot control table has its own id space, distinct from the
+        # periodic private app table and any subsequent query.
+        table = control_table
+        if table is None and self.elements:
+            table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")

@@ -41,6 +41,28 @@ OpenRouter or a model on your own machine.
 - **Follow along.** Glider’s orange pointer shows where it acts. Reopen
   the window to see progress under **Activity** or click **Stop**.
 
+### Picking a button on a web page
+
+In the Windows source build, keep the page in front and name the visible
+button and its item. Try “Click Download for Invoice 24”, “Click Add to
+cart on the second row”, “Like the second post”, or “Like @bob's post”.
+Glider matches these direct requests locally using the browser's Windows
+accessibility controls. It counts visible items, including disabled and
+already-liked ones. When two items fit, give a more specific label or a
+position. On a feed, a quote such as “Like the post about morning trains”
+needs to match the visible text.
+
+The Windows client checks the foreground app, document, item and button
+again after the safety check, then invokes the control once. If the post
+already shows a liked state, Glider leaves it alone. If it cannot verify
+the new state, check the page before trying again.
+
+This requires a matching brain and client. Direct requests use English
+action phrases. The browser must expose named buttons or links and, for
+item-specific requests, article, row, list item or cell boundaries. Some
+custom interfaces and canvases lack these details. More complex tasks can
+still use screenshot coordinates where no named control is available.
+
 ## Install
 
 The redesigned Drive-only tray is available in source builds. The original
