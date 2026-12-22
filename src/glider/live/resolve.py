@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable
 
 from .. import instant, web_targets
@@ -124,6 +124,8 @@ SYNONYMS = {"heart": "like", "retweet": "repost", "tweet": "post"}
 # control's name has them too, dropped when nothing fits every word (a Like
 # button's name never says "post").
 ITEM_WORDS = {"post", "comment", "reply", "message", "video", "photo", "story", "reel", "article", "result"}
+# Of those, what a page's own links are called: "the budget 2027 story".
+CONTENT_WORDS = {"post", "video", "photo", "story", "reel", "article", "result"}
 # Below this fit with every word, a target's item words are dropped.
 ITEM_WORD_FIT = 0.75
 # A repeated control (one per post in a feed) sits in this many items or more.
@@ -492,12 +494,33 @@ def clear_item(group: list[dict], view: tuple[float, float] | None) -> dict | No
     return ordered[shown.index(best)] if best > 0 and best >= web_targets.CLEAR_ITEM * second else None
 
 
+def where(c: dict, candidates: list[dict]) -> str:
+    """What tells `c` from others with its name: the nearest other name in its
+    own row, else just above it ("" when there is none)."""
+
+    def named(o: dict) -> bool:
+        return o is not c and bool(visible_name(o)) and visible_name(o) != visible_name(c) and o.get("w", 0) > 0
+
+    x, y, w, h = (c.get(k, 0) for k in ("x", "y", "w", "h"))
+    others = [
+        o for o in candidates if named(o) and role_of(o) not in PAGE_ROLES and not _inside(o, x + w / 2, y + h / 2)
+    ]
+    # Buttons sit beside each other: a row's text or link says which row it is.
+    text = [o for o in others if role_of(o) in ("AXStaticText", "AXLink", "AXCell", "AXRow", "row", "cell")]
+    row = [o for o in text if min(y + h, o["y"] + o["h"]) - max(y, o["y"]) > 0.5 * min(h, o["h"])]
+    if row:
+        return visible_name(min(row, key=lambda o: abs(o["x"] - x)))[:60]
+    above = [o for o in text if o["y"] + o["h"] <= y + h / 2 and o["x"] < x + w + 400 and o["x"] + o["w"] > x - 400]
+    return visible_name(max(above, key=lambda o: o["y"] + o["h"]))[:60] if above else ""
+
+
 @dataclass
 class Match:
     el: dict
     score: float
     rivals: list[dict]  # other controls that fit as well
     twins: bool = False  # the rivals are the same control in other items
+    more: list[dict] = field(default_factory=list)  # with twins: others that nearly fit
 
     def unasked_risk(self, target: str) -> bool:
         """Its name says something risky that was not asked for: "account"
@@ -568,7 +591,11 @@ def best_match(
         scored = [(s, c) for s, c in scored if s >= threshold]
         # What the user names is almost always on the page: the browser's own
         # controls count only when nothing on the page fits.
-        return [sc for sc in scored if id(sc[1]) not in chrome] or scored
+        scored = [sc for sc in scored if id(sc[1]) not in chrome] or scored
+        # "Toggle Contents": a word like "toggle" at the front is part of the
+        # name when a control has it there.
+        front = [t for t in w.said[:-1] if t in KIND_WORDS]
+        return [sc for sc in scored if front and set(front) <= set(name_words(sc[1]))] or scored
 
     scored = score_all(want)
     if not scored:
@@ -578,8 +605,15 @@ def best_match(
         # never "Send feedback".
         core = [t for t in want.need if t not in ITEM_WORDS]
         if core and core != want.need:
+            # A headline says more than the user does: a link with two or more
+            # of the words is "the ... story".
+            headline = len(core) > 1 and any(t in CONTENT_WORDS for t in want.need)
             want = Wanted([t for t in want.said if t not in ITEM_WORDS], core, want.roles, want.ordinal)
-            scored = [(s, c) for s, c in score_all(want) if name_fit(want.said, c) == 1.0]
+            scored = [
+                (s, c)
+                for s, c in score_all(want)
+                if name_fit(want.said, c) == 1.0 or headline and role_of(c) == "AXLink"
+            ]
     if not scored:
         return None
     best = max(s for s, _ in scored)
@@ -604,14 +638,17 @@ def best_match(
             # the item on screen, not the topmost, whose post has mostly
             # scrolled away above it.
             seen = page_view(candidates, view)
-            clear = clear_item(same, seen)
+            # Links with the same words ("4 hours ago", "Read more") lead to
+            # different places and need not come one per item: ask.
+            clear = clear_item(same, seen) if role_of(c) != "AXLink" else None
             if clear is not None:
                 return Match(clear, s, [])
             if seen is not None:
                 c = item_view(same, seen)
             others = [x for x in same if x is not c and not _overlaps(x, c)]
             if others:
-                return Match(c, s, others, twins=True)
+                near = [x for sx, x in scored if s - sx < CLOSE and not any(x is o for o in same)]
+                return Match(c, s, others, twins=True, more=[] if named_exactly(want, c) else near)
         exact, whole = named_exactly(want, c), name_fit(want.said, c) == 1.0
         rivals = [
             x
@@ -733,6 +770,13 @@ GROUND_TIMEOUT_S = 7.0
 # that finished loading after the first.
 EARLY_CALLS = 2
 LIMITED = "The screenshot lookup is over the API key's limit. Name the target as it is written on screen"
+# A match below this has the words but is the wrong kind of thing (a paragraph
+# that mentions them): the screenshot decides, and it is only offered.
+WEAK = 0.6
+# Controls listed for the model to pick from when none is certain.
+MAX_OPTIONS = 6
+# A control close enough to be worth listing after a miss has half the words.
+NEAR_ENOUGH = 0.5
 # A close call is clicked only when the choice question is this sure.
 SURE = 0.6
 
@@ -780,10 +824,22 @@ class Resolver:
         self._why: dict[str, str] = {}
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
         self.limited = False  # the last lookup's grounder was refused for quota (HTTP 429)
+        # After a miss: why, in one fixed word for the run log, and the real
+        # controls it could be, each with what is around it.
+        self.kind = ""
+        self.options: list[tuple[Found, str]] = []
 
-    def _miss(self, target: str, why: str = "") -> None:
+    def _offer(self, target: str, els: list[dict], cands: list[dict], kind: str, why: str) -> None:
+        """Miss, and list `els` for the model that heard the user: it picks
+        one of the controls there are, not another description of one."""
+        els = sorted(els, key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))[:MAX_OPTIONS]
+        self.options = [(replace(self._found(c, "ax", 0.0, 0.8, cands), ms=0.0), where(c, cands)) for c in els]
+        return self._miss(target, why, kind)
+
+    def _miss(self, target: str, why: str = "", kind: str = "") -> None:
         """Nothing to click. `why` (for the model, never the run log) is read
         once with `why_missed`."""
+        self.kind = kind
         self.stats["miss"] += 1
         if len(self._why) >= 16:
             self._why.clear()
@@ -935,7 +991,7 @@ class Resolver:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
         early = _Early()
-        self.limited = False
+        self.limited, self.kind, self.options = False, "", []
         try:
             return await self._find(target, wait_s, early)
         finally:
@@ -961,17 +1017,23 @@ class Resolver:
         t0 = time.perf_counter()
         request = web_targets.request(target, live=True)
         desktop_request = None
+        scoped = False  # "Download for Invoice 24": a name alone does not say which
         if request and self.control_query:
             try:
                 control = await self.control_query(request)
             except web_targets.NoDocument:
                 if request.x_only or request.label == "like":
-                    return self._miss(target)
+                    return self._miss(target, kind="like")
                 if not request.scope:
                     desktop_request = request
                     target = f"{request.label} {request.role}".strip()
             except instant.InstantError as e:
-                return self._miss(target, str(e))  # never send an ambiguous web target to a pixel guesser
+                if request.x_only or request.label == "like":
+                    return self._miss(target, str(e), "like")  # never guess whose Like
+                # No button is called exactly that ("subscribe" for "Subscribe
+                # now"): look for it as for any other target. On 22 Dec 2026
+                # stopping here failed 17 of 23 clicks.
+                scoped = bool(request.scope)
             else:
                 self.stats["ax"] += 1
                 el = control.table.elements[control.number]
@@ -1006,22 +1068,29 @@ class Resolver:
             if request and request.label == "like":
                 like = like_match(request, cands, view)
                 if isinstance(like, str):
-                    return self._miss(target, like)
+                    return self._miss(target, like, "like")
                 if like is not None:
                     self.stats["ax"] += 1
                     return self._found(like, "ax", t0, 1.0, cands)
+            elif scoped and cands != last and (m := self._in_scope(request, cands, view)):
+                if len(m) == 1:
+                    self.stats["ax"] += 1
+                    return self._found(m[0], "ax", t0, 0.9, cands)
+                return self._offer(target, m, cands, "twins", f"{len(m)} controls have that name")
             # A retry still reads the live tree. Only skip scoring the same
             # miss twice within this one lookup, never cache a click point.
-            elif cands != last and (m := best_match(target, cands, view=view)):
+            elif cands != last and (m := best_match(target, cands, view=view)) and m.score >= WEAK:
+                fits = [m.el, *m.rivals]
                 if m.twins:
                     # The same name twice: no name or model can tell them apart.
-                    return self._miss(target, f"{1 + len(m.rivals)} controls have that name. Ask which one")
+                    why = f"{len(fits)} controls have that name" if not m.more else "Several controls fit"
+                    return self._offer(target, [*fits, *m.more], cands, "twins", why)
                 c, via, s = m.el, "ax", m.score
                 if m.rivals or m.unasked_risk(target):
-                    c = await self._choose(target, [m.el, *m.rivals], sure=SURE)
+                    c = await self._choose(target, fits, sure=SURE)
                     if c is None:
-                        close = list(dict.fromkeys(short_name(x) for x in [m.el, *m.rivals][:3]))
-                        return self._miss(target, "It could be " + " or ".join(close) + ". Ask which one")
+                        close = list(dict.fromkeys(short_name(x) for x in fits[:3]))
+                        return self._offer(target, fits, cands, "close", "It could be " + " or ".join(close))
                     via, s = "ax+choice", 0.8
                 found = self._found(c, via, t0, s, cands)
                 if via != "ax" and (found := await self._still_there(found, target)) is None:
@@ -1043,13 +1112,15 @@ class Resolver:
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
         if request and request.label == "like":
             # A Like nobody could name is never guessed from the choice or the pixels.
-            return self._miss(target)
+            return self._miss(target, kind="like")
         # Both fallbacks at once, so a miss costs the slower of them, not
         # their sum (8 to 15 s in a run of 21 Dec 2026): the text-only choice
         # over the AX table answers first and wins when it picks; the
         # grounder's point on the frame is used only when it does not.
         frame = self.frame()
-        choose = asyncio.ensure_future(self._choose(target, cands)) if cands and self.chooser is not None else None
+        # The choice reads names only: it cannot tell which row "Download" is in.
+        ask = cands and self.chooser is not None and not scoped
+        choose = asyncio.ensure_future(self._choose(target, cands)) if ask else None
         if early.task is not None and early.changes == self.ring.changes:
             frame, ground = early.frame, early.task
         else:
@@ -1062,6 +1133,8 @@ class Resolver:
         try:
             if choose is not None:
                 c = await choose
+                if c is not None and (twins := self._twins(c, cands)) and wanted(target, cands).ordinal is None:
+                    return self._offer(target, twins, cands, "twins", f"{len(twins)} controls have that name")
                 if c is not None:
                     found = await self._still_there(self._found(c, "ax+choice", t0, 0.8, cands), target)
                     self.stats["ax_choice"] += found is not None
@@ -1074,7 +1147,9 @@ class Resolver:
                 if c is not None:
                     if Match(c, 0.7, []).unasked_risk(target):
                         # A guess from pixels never presses "Delete" unasked.
-                        return self._miss(target, f"The closest is {short_name(c)}. Ask before clicking it")
+                        return self._offer(target, [c], now or [], "risky", f"The closest is {short_name(c)}")
+                    if scoped and (twins := self._twins(c, now or [])):
+                        return self._offer(target, twins, now or [], "twins", f"{len(twins)} controls have that name")
                     pt = click_point(c, now)
                 self.stats["grounder"] += 1
                 return Found(
@@ -1092,4 +1167,26 @@ class Resolver:
             for task in (choose, ground):
                 if task is not None and not task.done():
                     task.cancel()
-        return self._miss(target, LIMITED if self.limited else "")
+        near = closeness(target, cands) if cands else {}
+        close = sorted((c for c in cands or [] if near[id(c)] >= NEAR_ENOUGH), key=lambda c: -near[id(c)])
+        why, kind = (LIMITED, "limit") if self.limited else ("", "")
+        return self._offer(target, close[:4], cands, kind, why) if close else self._miss(target, why, kind)
+
+    def _in_scope(self, request: web_targets.Request, cands: list[dict], view) -> list[dict]:
+        """ "Download for Invoice 24": of several controls with that name, the
+        one whose row says "Invoice 24"; all of them when no single one does."""
+        m = best_match(f"{request.label} {request.role}".strip(), cands, view=view)
+        fits = [m.el, *m.rivals] if m else []
+        said = {w for w in words(request.scope) if w not in STOP and w not in ITEM_WORDS}
+        if len(fits) < 2 or not said or said & ORDINALS.keys():
+            return []
+        there = [c for c in fits if said <= set(words(where(c, cands)))]
+        return there if len(there) == 1 else fits
+
+    def _twins(self, c: dict, cands: list[dict]) -> list[dict]:
+        """Every control with this one's role and name, itself included, when
+        there are others."""
+        key = (role_of(c), visible_name(c))
+        same = [x for x in cands if (role_of(x), visible_name(x)) == key and x.get("w", 0) > 0 and x.get("h", 0) > 0]
+        apart = [x for x in same if x is c or not _overlaps(x, c)]
+        return apart if len(apart) > 1 else []

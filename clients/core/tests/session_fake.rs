@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use glider_client_core::backend::{AxAction, Input};
+use glider_client_core::backend::{AxAction, Input, TextSpots};
 use glider_client_core::fakes::{self, FakeHandles};
 use glider_client_core::media;
 use glider_client_core::plan::PlannedEvent;
@@ -394,6 +394,51 @@ fn search_reaches_past_the_cutoff_without_changing_regular_tables_or_reusing_coo
     for (i, row) in reply["elements"].as_array().unwrap().iter().enumerate() {
         assert_eq!(row["title"], format!("Tab {i}"));
         assert_eq!(row["n"], i + 1);
+    }
+}
+
+#[test]
+fn a_text_query_answers_with_places_and_only_drive_drops_the_selection() {
+    for (mode, drops) in [(Mode::Drive, true), (Mode::DryRun, false)] {
+        let (mut c, mut brain, h) = session(mode, false);
+        *h.front.borrow_mut() = Some(APP);
+        h.tree
+            .borrow_mut()
+            .push(button("Secret name", [600, 300, 80, 30], true));
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let ask = |brain: &mut Brain, c: &mut Client<MemTransport>| {
+            brain.say(
+                ev::AX_QUERY,
+                json!({"query_id": "t", "text": "fixed rate", "deselect": true}),
+            );
+            c.pump(T).unwrap();
+            brain.expect(ev::AX_RESULT)
+        };
+        // An app that cannot tell: no `spots`, so not the same as "nowhere".
+        let reply = ask(&mut brain, &mut c);
+        assert!(
+            reply.get("spots").is_none() && reply["elements"] == json!([]),
+            "{reply}"
+        );
+        *h.text.borrow_mut() = Some(TextSpots {
+            spots: vec![vec![[10, 20, 30, 12], [5, 40, 60, 12]]],
+            selected: true,
+        });
+        let reply = ask(&mut brain, &mut c);
+        assert_eq!(reply["spots"], json!([[[10, 20, 30, 12], [5, 40, 60, 12]]]));
+        assert_eq!((&reply["selected"], &reply["elements"]), (&json!(true), &json!([])));
+        assert!(!reply.to_string().contains("fixed"), "places only, never the words");
+        assert_eq!(h.text_asked.borrow().last(), Some(&("fixed rate".to_string(), drops)));
+        // Glider's own window in front: nothing is read.
+        *h.front.borrow_mut() = Some(TargetBinding {
+            pid: std::process::id(),
+            start_time: 1,
+        });
+        let asked = h.text_asked.borrow().len();
+        assert!(ask(&mut brain, &mut c).get("spots").is_none());
+        assert_eq!(h.text_asked.borrow().len(), asked);
     }
 }
 

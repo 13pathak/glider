@@ -97,7 +97,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "ax.search", "ax.controls"];
+pub const CAPABILITIES: [&str; 5] = ["ax.query", "ax.elements", "ax.search", "ax.controls", "ax.text"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -335,6 +335,13 @@ pub struct AxResult {
     pub elements: Vec<AxElement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
+    /// Answers a query's `text`: each place it shows, as one rectangle per
+    /// line of it (frame pixels). Never the text. Absent: cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spots: Option<Vec<Vec<[i64; 4]>>>,
+    /// Whether the page's selection is exactly that text now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
 }
 
 // ------------------------------------------------------------------ brain -> client
@@ -441,6 +448,13 @@ pub struct AxQuery {
     pub app: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terms: Vec<String>,
+    /// Find this text on the page in front instead of listing controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// With `text`: drop the page's selection first (Drive mode only), so a
+    /// drag over it selects anew instead of moving what was selected.
+    #[serde(default)]
+    pub deselect: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

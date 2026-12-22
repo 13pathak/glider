@@ -120,7 +120,8 @@ def test_a_close_call_is_asked_not_guessed():
     for chooser in (Chooser("Save draft", 0.45), Chooser("nothing"), None):
         f, r = find("save button", SAVES, chooser, grounder)
         why = r.why_missed("save button")
-        assert f is None and "Save draft" in why and "Save template" in why and "Ask which one" in why
+        assert f is None and "Save draft" in why and "Save template" in why and r.kind == "close"
+        assert [o.label for o, _ in r.options] == ["button 'Save draft'", "button 'Save template'"]
     assert grounder.calls == 0
     # An exact name is no close call.
     f, _ = find("save", [*SAVES, el("button", "Save", 100, 400)])

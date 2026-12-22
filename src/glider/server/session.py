@@ -1709,6 +1709,20 @@ class Session:
             return reply
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
 
+    def selects_text(self) -> bool:
+        """Whether text can be selected by dragging over it: only where the
+        client says where text is, and only when it really acts."""
+        return self.mode == "drive" and not self.local and "ax.text" in self.capabilities
+
+    async def text_spots(self, text: str, *, deselect=False) -> tuple[list, bool] | None:
+        """(each place `text` shows, as a rectangle per line in frame px;
+        whether it is what is selected now). None: the app cannot tell."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 2.0, query_id=key, text=text, deselect=deselect)
+        if not reply or not isinstance(reply.get("spots"), list):
+            return None
+        return [s for s in reply["spots"] if s], reply.get("selected") is True
+
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard
         keeps dropping frames until they arrive."""
@@ -1747,8 +1761,10 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
-    async def live_act(self, lines, *, control=None):
+    async def live_act(self, lines, *, control=None, text_drag=None):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
+        `text_drag`: the (x1, y1, x2, y2) of a drag that only selects text
+        the client just found there (gate.text_drag).
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
@@ -1770,6 +1786,7 @@ class Session:
             b = None
             try:
                 b = self.brain()
+                b.gate.text_drag = text_drag
                 if control is not None:
                     return await self.press_control(b, control)
                 return await b.raw(lines)

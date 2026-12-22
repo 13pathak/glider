@@ -469,6 +469,28 @@ Checked live on the user's desktop:
       then waits up to its 2.5 s timeout.
     - Not done: `gemini-decision-2` as the safety model. It answers in 0.8 s
       but scored an unnamed Delete 0.13 and Pay 0.35 (asking starts at 0.6).
+12. **Clicks and selections (22 Dec, evening).** The first session with the
+    strict web lookup (`web_targets`, item 11's build) failed 17 of 23 clicks
+    at once: it wants a button's whole label, and the user's words replaced
+    the model's on every retry.
+    - A click that is not a Like now falls back to the name matcher.
+      `Resolver._in_scope` takes "Download for Invoice 24" by its row.
+    - Unsure (same name twice, close names, a miss): nothing is clicked and
+      the real controls are listed to Live as refs, each with what is beside
+      it (`Resolver.options`, `where`). `miss:twins`, `miss:close`,
+      `miss:like`, `miss:risky` in the log's finds say why.
+    - `select "words"` drags over them with the mouse, so a page's or an
+      extension's pop-up for a selection shows. The client finds them
+      (`ax.query` `text`, capability `ax.text`, `text.rs`) and sends places,
+      never text. Chromium's own FindText starts late by a character for each
+      paragraph before it, so the visible lines are searched instead. A drag
+      that begins on a link goes from the end back, and none starts or ends on
+      a button: down and up on it is a click. Those, and words inside a link,
+      use the browser's Find as before. The selection is read back.
+    - Checked on real layouts (six public sites, about 690 requests in
+      words a person would use): run `browser_probe` by hand for the drag.
+    - Not explained: Live sent 73 extra scrolls after 20 real ones. A made-up
+      voice did not reproduce it; other replies to the tool call made it worse.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

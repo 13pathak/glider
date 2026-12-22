@@ -383,7 +383,7 @@ impl WinInput {
         };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(
-            events,
+            &keys::pace_drag(events),
             screen,
             &layout_fn(layout),
             &mut self.held,
@@ -536,5 +536,79 @@ mod browser_probe {
         let clicked = background(&click(button_y), target);
         std::thread::sleep(std::time::Duration::from_millis(700));
         println!("click: {clicked:?} -> title: {}", title(found));
+    }
+
+    /// A browser window whose title starts with GliderSel, in front: finds
+    /// words on its page, drags over them with the real pointer (as a Live
+    /// `select` does), and reads the selection back. The page's title says
+    /// what its own mouseup handler saw, as a pop-up extension would. Moves
+    /// the pointer for a second. Run by hand with GLIDER_SEL="words|more words":
+    /// `cargo test -p glider-windows --lib select_by_dragging -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn select_by_dragging_on_a_real_page() {
+        use glider_client_core::backend::{Accessibility, Input};
+        use glider_client_core::lines::Line;
+        use glider_client_core::plan::{Mapping, plan};
+
+        super::super::init().unwrap();
+        let mut input = WinInput::default();
+        // SAFETY: a plain read.
+        let front = unsafe { GetForegroundWindow() };
+        assert!(
+            title(front).starts_with("GliderSel"),
+            "bring the test page to the front"
+        );
+        let target = input.frontmost().unwrap();
+        let mut ax = super::super::ax::WinAx::new(false).unwrap();
+        // SAFETY: system metrics are plain reads.
+        let (w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let region = [0.0, 0.0, w as f64, h as f64];
+        let frame = [w as u32 * 2 / 3, h as u32 * 2 / 3]; // a scaled frame, as a large screen sends
+        let mut before = POINT::default();
+        // SAFETY: writes the cursor position.
+        unsafe { GetCursorPos(&mut before) }.unwrap();
+        for words in std::env::var("GLIDER_SEL").unwrap().split('|') {
+            // "<words": from just past the end back to the start, as `select`
+            // does for words that begin on a link.
+            let (back, words) = (words.starts_with('<'), words.trim_start_matches('<'));
+            let t = std::time::Instant::now();
+            // The first question only turns the browser's accessibility on.
+            let found = (0..6)
+                .find_map(|_| {
+                    let found = ax.find_text(target, region, frame, words, true).unwrap();
+                    if found.is_none() {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    found
+                })
+                .expect("a page");
+            println!("{words:?}: {} ms, {:?}", t.elapsed().as_millis(), found.spots);
+            let Some(spot) = found.spots.last() else { continue };
+            let (a, z) = (spot[0], spot[spot.len() - 1]);
+            let start = (a[0] + 1, a[1] + a[3] / 2);
+            let end = (z[0] + z[2], z[1] + z[3] / 2);
+            let (x1, y1, x2, y2) = if back {
+                (end.0 + 1, end.1, start.0, start.1)
+            } else {
+                (start.0, start.1, end.0 - 1, end.1)
+            };
+            let line = Line::Drag { x1, y1, x2, y2 };
+            let map = Mapping { region, frame };
+            input.post(&plan(&line, &map).unwrap(), Mode::Drive, None).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            let after = ax.find_text(target, region, frame, words, false).unwrap().unwrap();
+            println!("  selected: {}, page saw: {}", after.selected, title(front));
+        }
+        let back = PlannedEvent::MouseMove {
+            x: before.x as f64,
+            y: before.y as f64,
+        };
+        input.post(&[back], Mode::Drive, None).unwrap();
     }
 }

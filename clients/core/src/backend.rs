@@ -41,6 +41,14 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// Where a text shows (`Accessibility::find_text`): places, not words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TextSpots {
+    /// Each place, as one rectangle per line of it.
+    pub spots: Vec<Vec<[i64; 4]>>,
+    pub selected: bool,
+}
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -49,6 +57,19 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// Where `wanted` shows on the target's page or document, in frame pixels,
+    /// and whether it is what is selected there. `deselect` first drops the
+    /// selection. None when this system or app cannot tell.
+    fn find_text(
+        &mut self,
+        _target: TargetBinding,
+        _region: [f64; 4],
+        _frame: [u32; 2],
+        _wanted: &str,
+        _deselect: bool,
+    ) -> Result<Option<TextSpots>, String> {
+        Ok(None)
+    }
     /// What Space or Return would press in the target now (`client.state`
     /// `ax_focus`): role and name, never a value. None when it cannot be
     /// named; the safety gate then asks before typing a space or a line break.

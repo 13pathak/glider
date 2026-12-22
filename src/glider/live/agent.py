@@ -32,7 +32,9 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quo
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from .resolve import Found, Resolver, looks_like_browser
+from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
+from .resolve import _inside as on_control
+from .resolve import words as resolve_words
 
 LIVE_PROMPT = f"""You are Glider, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -42,7 +44,7 @@ Tools:
 - act(lines): run Glider command lines in order, one per item:
     click @"target"    double @"target"    rightclick @"target"    move @"target"    scroll down    scroll up 2
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-    select "exact words on the page"
+    select "exact words on the page"    (drags over them; add 2 for the second place they show: select "rate" 2)
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it, so never call find before act: it only makes the user wait. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   To select or highlight text on a web page, use select "the exact words" (as they appear, any case); never double-click or press shift+arrows to select.
@@ -62,6 +64,8 @@ In a browser use its keys, never toolbar clicks: {"ctrl" if sys.platform != "dar
 Close a pop-up, menu or compose box with press escape (or its close button); never press ctrl+w or ctrl+f4 unless the user asks to close a tab: they close the whole tab.
 
 An act that returns ok is done, even if the screen takes a moment to show it: never send the same act again unless the user asks.
+
+When act is not sure which control you mean it clicks nothing and lists the real ones, e.g. @t7 button "Reply" (Ann). If the user's words settle it, act again with that ref: click @t7. If not, ask which one. Never pick just any.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -93,7 +97,9 @@ NEW_TAB_TARGET = re.compile(
 )
 CLICK_TARGET = re.compile(r'^click\s+@"([^"]+)"\s*$', re.I)
 # `select "variable-rate mortgages"`: select that text on the page.
-SELECT_TEXT = re.compile(r"""^select\s+(?:the\s+)?(?:text\s+)?@?(?:"([^"\n]{1,200})"|'([^'\n]{1,200})')\s*$""", re.I)
+SELECT_TEXT = re.compile(
+    r"""^select\s+(?:the\s+)?(?:text\s+)?@?(?:"([^"\n]{1,200})"|'([^'\n]{1,200})')(?:\s+#?([1-9]))?\s*[.]?$""", re.I
+)
 FIND_OPEN_MS = 1300
 SELECT_NOT_BROWSER = (
     "select works on a web page in a browser only: here, say what to select instead of guessing with double-clicks"
@@ -104,6 +110,14 @@ MOD_KEY = "ctrl" if sys.platform != "darwin" else "cmd"
 # often about to appear. On a still screen one look is enough.
 FIND_WAIT_S = 1.5
 STILL_S = 0.8
+# A page shows a selection a moment after the button goes up.
+SELECTED_WAIT_S = (0.06, 0.12, 0.25)
+TEXT_READY_S = (0.4, 0.8)
+# Controls a mouse button that goes down and up on them presses.
+PRESSED = frozenset(BUTTON_ROLES - {"AXLink"} | {"AXComboBox", "AXSlider"})
+# After this many misses for one request, trying again has not helped.
+MISSES_LIMIT = 3
+GIVE_UP = "Stop trying: tell the user what you could not find, then wait."
 # The lookups a tool call made (tier and ms only), for its live_tool log.
 _FINDS: contextvars.ContextVar[list | None] = contextvars.ContextVar("live_finds", default=None)
 
@@ -506,6 +520,8 @@ class LiveAgent:
         # and never runs a second time.
         self._answered: dict[str, dict] = {}
         self._last_act: _LastAct | None = None
+        self._misses = 0  # lookups that found nothing since the user last spoke
+        self._offered: set[str] = set()  # refs listed for the user's latest request
         self._sent_frame_t: float | None = None
         # What the user said since they last started speaking (all fragments),
         # and whether a page scroll already ran for it.
@@ -732,6 +748,8 @@ class LiveAgent:
                 self.user_text = ""
                 self._heard = ""
                 self._scrolled = False
+                self._misses = 0
+                self._offered = set()
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
@@ -938,7 +956,28 @@ class LiveAgent:
     def _not_found(self, target: str, what: str = "") -> str:
         why = getattr(self.resolver, "why_missed", lambda _: "")(target).rstrip(".")
         what = what or f"could not find {target!r} on screen"
-        return f"{what}. {why}." if why else what
+        self._misses += 1
+        options = self._options()
+        parts = [what, why, options]
+        if not options and "Ask which" not in why and getattr(self.resolver, "kind", "") == "like":
+            parts.append("Ask which one")
+        if self._misses >= MISSES_LIMIT:
+            parts.append(GIVE_UP.rstrip("."))
+        text = ". ".join(p.rstrip(".") for p in parts if p)
+        return text + "." if text != what else what
+
+    def _options(self) -> str:
+        """The controls the last lookup could have meant, as refs. They go to
+        the model only, never to the run log."""
+        listed = []
+        for found, near in getattr(self.resolver, "options", None) or []:
+            found.target = found.target or found.label
+            key = self._ref(found)
+            self._offered.add(key)
+            listed.append(f"@{key} {found.label}" + (f" ({near})" if near else ""))
+        if not listed:
+            return ""
+        return "Click one of these by its ref if the user's words settle it, else ask which one: " + "; ".join(listed)
 
     async def tool_find(self, target: str = "") -> dict:
         f = await self._find(target, wait_s=0.6)
@@ -976,12 +1015,35 @@ class LiveAgent:
             f.target = target
         finds = _FINDS.get()
         if finds is not None:
-            missed = "miss:limit" if getattr(self.resolver, "limited", False) else "miss"
+            kind = getattr(self.resolver, "kind", "")
+            missed = f"miss:{kind}" if kind else "miss"
             # How sure it was (numbers only) tells a wrong click from a right one later.
             finds.append(
                 [f.via if f else missed, round((time.perf_counter() - t0) * 1000), *([round(f.score, 2)] if f else [])]
             )
         return f
+
+    async def _find_named(self, asked: str, desc: str, spoken: web_targets.Request) -> Found | None:
+        """The user's words named no control ("the story on inflation"): the
+        model's own. A match counts only when its name has some of what the
+        user said to tell it apart; "Download" for an invoice that is not
+        there is listed, never clicked."""
+        r = self.resolver
+        listed = getattr(r, "options", None)
+        f = await self._find(desc)
+        if f is None:
+            if not r.options:
+                r.options = listed or []
+            else:
+                r.why_missed(desc)
+            return None
+        told = {w for w in resolve_words(spoken.scope) if w not in STOP}
+        if f.element is not None and told & set(resolve_words(visible_name(f.element))):
+            return f
+        if f.element is None and f.control is None:
+            return f  # the screenshot was asked for the model's full description
+        r.options = [(f, "")]
+        return None
 
     async def _nearby(self, x: int, y: int) -> str:
         """The named controls closest to a point Live gave as coordinates, so
@@ -1027,6 +1089,8 @@ class LiveAgent:
         selects = {
             i: m.group(1) or m.group(2) for i, line in enumerate(batch) if (m := SELECT_TEXT.match(line.strip()))
         }
+        if self._drags_text():
+            selects = {}  # the line stays: `_select` drags over the words
         query = getattr(self.resolver, "ax_query", None)
         if not new_tab and not selects:
             return batch
@@ -1060,6 +1124,124 @@ class LiveAgent:
                 out.append(line)
         return tuple(out)
 
+    def _drags_text(self) -> bool:
+        can = getattr(self.s, "selects_text", None)
+        return can is not None and can() is True
+
+    async def _select(self, line: str, words: str, nth: int | None) -> str:
+        """Select words on the page as the user does: press at the first
+        letter, move to the last, let go. A page or an extension that offers
+        something for a selection ("Ask AI") waits for that; the selection
+        Find leaves shows none of it (22 Dec 2026). Returns the line's status."""
+        s = self.s
+        failed = lambda why: f"{line} (error: {why})"  # noqa: E731
+        found = await s.text_spots(words, deselect=True)
+        for wait in TEXT_READY_S:
+            if found is not None:
+                break
+            # A browser starts to say where its text is when it is first asked.
+            await asyncio.sleep(wait)
+            found = await s.text_spots(words, deselect=True)
+        if found is not None and not found[0]:
+            # Not on the part that shows: Find scrolls to it.
+            if (moved := await self._find_on_page(words)) is not None:
+                return moved
+            found = await s.text_spots(words, deselect=True)
+        if found is None:
+            return failed("this app does not say where its text is; say what to click instead")
+        spots = found[0]
+        if not spots:
+            return failed("those words are not on the page as written; read them off the screen again")
+        if len(spots) > 1 and nth is None:
+            return failed(
+                f"those words show {len(spots)} times; add which one, top to bottom ({line} 2), or select more words"
+            )
+        if nth is not None and nth > len(spots):
+            return failed(f"those words show only {len(spots)} times")
+        first, last = spots[(nth or 1) - 1][0], spots[(nth or 1) - 1][-1]
+        frame = s.ring.newest()
+        if frame is None:
+            return failed("no screen frame")
+        fit = lambda x, y: (min(max(int(x), 0), frame.width - 1), min(max(int(y), 0), frame.height - 1))  # noqa: E731
+        # Just inside the first letter's left edge and the last one's right.
+        start = fit(first[0] + 1, first[1] + first[3] // 2)
+        end = fit(last[0] + last[2] - 1, last[1] + last[3] // 2)
+        # Or back, from beside the last letter: a press on a link drags the link.
+        back = (*fit(last[0] + last[2] + 1, end[1]), *start)
+        ways = await self._safe_drags(words, [(*start, *end), back])
+        for again, drag in enumerate(ways):
+            if again:
+                # What the last selection popped up ("Ask AI") can lie over
+                # these words and take the mouse. It has moved now.
+                await s.text_spots(words, deselect=True)
+            out = await s.live_act(["drag " + " ".join(map(str, drag))], text_drag=drag)
+            status = out[-1] if out else "no result"
+            if act_failed(status):
+                return status
+            for wait in SELECTED_WAIT_S:
+                await asyncio.sleep(wait)
+                now = await s.text_spots(words)
+                if now is not None and now[1]:
+                    return f"{line} (ok)"
+        if len(spots) > 1:
+            return failed("could not drag over that one")  # Find would select the first
+        # Part of a link's text, a button: Find selects it, without the
+        # mouse, so whatever waits for one does not show.
+        if (stopped := await self._find_on_page(words)) is not None:
+            return stopped
+        now = await s.text_spots(words)
+        if now is not None and now[1]:
+            return f"{line} (ok, but with the browser's Find, not the mouse)"
+        return failed("dragging over them selected something else (a link or a button, perhaps)")
+
+    async def _safe_drags(self, words: str, ways: list[tuple]) -> list[tuple]:
+        """The ways to drag that press nothing. A press on a link drags the
+        link; down and up on one button is a click on it, and a page's words
+        include its buttons' ("Delete"). None when the controls are unknown."""
+        r = self.resolver
+        terms = list(dict.fromkeys(resolve_words(words)))[:8]
+        for wait in (0.25, 0.0):
+            try:
+                cands = await r.ax_search(terms) if terms and getattr(r, "ax_search", None) else await r.ax_query()
+            except Exception:
+                cands = None
+            if cands is None:
+                return []
+
+            def on(roles: frozenset, x: int, y: int, rows=cands) -> dict | None:
+                return next((c for c in rows if role_of(c) in roles and on_control(c, x, y)), None)
+
+            safe = [w for w in ways if not on(PRESSED | {"AXLink"}, *w[:2]) and not on(PRESSED, *w[2:])]
+            over = on(PRESSED, *ways[0][:2]) or on(PRESSED, *ways[0][2:])
+            if safe or over is None or not wait:
+                return safe
+            # What the last selection popped up may go now that it is dropped.
+            await asyncio.sleep(wait)
+        return []
+
+    async def _find_on_page(self, words: str) -> str | None:
+        """Scroll to words with the browser's Find. None when it ran."""
+        try:
+            cands = await self.resolver.ax_query()
+        except Exception:
+            cands = None
+        if not cands or not looks_like_browser(cands):
+            return None  # nothing to scroll with: the caller looks once more
+        for key in (
+            f"press {MOD_KEY}+f",
+            f"wait {FIND_OPEN_MS}",
+            f"type {quote(words)}",
+            "wait 400",
+            "press escape",
+            "wait 150",
+        ):
+            out = await self.s.live_act([key])
+            status = out[-1] if out else "no result"
+            if act_failed(status):
+                return status
+        self._moved_t = self.s.clock.now()
+        return None
+
     def _page_scroll(self, line: str) -> str | None:
         """`scroll down 2` -> a scroll at the middle of the newest frame."""
         m = PAGE_SCROLL.match(line)
@@ -1088,6 +1270,10 @@ class LiveAgent:
         matched = None
         found: set[tuple[int, int]] = set()  # points looked up for this line
         spoken = web_targets.request(self.user_text) if getattr(self.resolver, "control_query", None) else None
+        if spoken and not spoken.scope and spoken.label != "like":
+            # Just a name ("click subscribe"): the model, which sees the screen,
+            # names it better than a transcript that comes in late and in pieces.
+            spoken = None
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
@@ -1098,19 +1284,25 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
-                    # The model sometimes drops a qualifier or supplies its own
-                    # ordinal. The user's words take precedence on a direct click.
+                    # The model sometimes drops a qualifier ("the second post")
+                    # or supplies its own: then the user's words count.
                     asked = self.user_text if spoken and verb == "click" else desc
                     f = await self._find(asked)
+                    if f is None and asked != desc and spoken.label != "like":
+                        f = await self._find_named(asked, desc, spoken)
                     if f is None:
                         return None, self._not_found(asked) if asked == desc else self._not_found(
                             asked, f"could not find {desc!r} on screen"
                         )
                     self._ref(f)
+                    if spoken and spoken.label != "like" and asked == self.user_text:
+                        spoken = None  # found by the user's own words, its row included
                 else:
                     f, err = await self._ref_now(m.group(3))
                     if f is None:
                         return None, err
+                    if m.group(3) in self._offered and spoken and spoken.label != "like":
+                        spoken = None  # listed for this very request, to pick from
                 found.add((f.x, f.y))
                 if f.element is not None and hasattr(self.s, "note_live_target"):
                     # Read from the screen for this line: the safety check may name it.
@@ -1195,6 +1387,16 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
+                    if (m := SELECT_TEXT.match(line.strip())) and self._drags_text():
+                        status = await self._select(
+                            line.strip(), m.group(1) or m.group(2), int(m.group(3) or 0) or None
+                        )
+                        done.append(status)
+                        self.last_act_t = self.s.clock.now()
+                        if act_failed(status):
+                            self.denials += act_denied(status)
+                            return {"ok": False, "done": done, "error": status}
+                        continue
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}

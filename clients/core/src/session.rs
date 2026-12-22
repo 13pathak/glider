@@ -58,6 +58,8 @@ impl ClientConfig {
 
 /// `start` with an owner token, when the brain did not prove it holds it.
 /// Starts the log line of a stop the brain could not be told about.
+/// The longest text a query may look for, in bytes.
+const MAX_TEXT_QUERY: usize = 2000;
 pub const BRAIN_NOT_TOLD: &str = "stopped, but the brain was not told: ";
 
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
@@ -523,6 +525,7 @@ impl<T: Transport> Client<T> {
         capabilities.push(CAPABILITIES[2].to_string()); // query hints for crowded windows
         if self.cfg.platform.as_deref() == Some("windows") && matches!(self.cfg.mode, Mode::Drive | Mode::DryRun) {
             capabilities.push(CAPABILITIES[3].to_string());
+            capabilities.push(CAPABILITIES[4].to_string()); // selecting text by dragging over it
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -855,6 +858,35 @@ impl<T: Transport> Client<T> {
                     Some(t) => (Some(t), true),
                     None => (front(), false),
                 };
+                if let Some(wanted) = q.text.as_deref() {
+                    // Dropping the selection is the one thing a query may do,
+                    // and only where Glider may act.
+                    let deselect = q.deselect && self.cfg.mode == Mode::Drive && !self.stopped;
+                    let mapping = self.frames.back().map(|(_, m)| *m);
+                    let found = match (target, mapping) {
+                        (Some(t), Some(m)) if !wanted.trim().is_empty() && wanted.len() <= MAX_TEXT_QUERY => {
+                            // An app that cannot be read answers like one that cannot tell.
+                            self.b
+                                .ax
+                                .find_text(t, m.region, m.frame, wanted, deselect)
+                                .unwrap_or(None)
+                        }
+                        _ => None,
+                    };
+                    self.send(
+                        ev::AX_RESULT,
+                        &AxResult {
+                            query_id: q.query_id.clone(),
+                            table: None,
+                            app: None,
+                            elements: Vec::new(),
+                            frame: mapping.map(|m| m.frame),
+                            selected: found.as_ref().map(|f| f.selected),
+                            spots: found.map(|f| f.spots),
+                        },
+                    )?;
+                    return Ok(());
+                }
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
                         Ok(tree) => {
@@ -895,6 +927,8 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        spots: None,
+                        selected: None,
                     },
                 )?;
             }

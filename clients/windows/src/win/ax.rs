@@ -13,20 +13,23 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use glider_client_core::backend::{Accessibility, AxAction};
+use glider_client_core::backend::{Accessibility, AxAction, TextSpots};
 use glider_client_core::privacy::{AxNode, TargetBinding};
 use glider_client_core::protocol::AxElement;
 use glider_client_core::protocol::brain::AxFocus;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AriaRolePropertyId,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
+    UIA_AriaRolePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
     UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
@@ -34,7 +37,7 @@ use windows::core::BSTR;
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
-use crate::winlist;
+use crate::{text, winlist};
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
 const _: () = {
@@ -55,6 +58,11 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+
+/// Bounds of one text lookup: lines of the page read, places reported.
+const MAX_LINES: i32 = 400;
+const MAX_LINE_CHARS: i32 = 2000;
+const MAX_SPOTS: usize = 8;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -171,6 +179,78 @@ impl WinAx {
         }
     }
 
+    /// The page or document in the window in front, when it is the target's
+    /// and can say where its text is.
+    fn front_text(&self, target: TargetBinding) -> Option<(isize, IUIAutomationTextPattern)> {
+        // SAFETY: plain reads of the foreground window and its UIA tree; a
+        // failure means "cannot tell".
+        unsafe {
+            let front = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+            if front.0.is_null() || super::input::ours(front) {
+                return None;
+            }
+            // A Store app is read from its CoreWindow, as in `tree`.
+            let (pid, root) = probe::owner_of(front);
+            if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
+                return None;
+            }
+            let is = |id, v: windows::Win32::System::Variant::VARIANT| self.uia.CreatePropertyCondition(id, &v).ok();
+            let page = self
+                .uia
+                .CreateAndCondition(
+                    &is(UIA_ControlTypePropertyId, UIA_DocumentControlTypeId.0.into())?,
+                    &is(UIA_IsTextPatternAvailablePropertyId, true.into())?,
+                )
+                .ok()?;
+            let e = self
+                .uia
+                .ElementFromHandle(probe::hwnd(root))
+                .and_then(|w| w.FindFirst(TreeScope_Subtree, &page))
+                .ok()?;
+            if e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) || e.CurrentProcessId().ok()? as u32 != pid {
+                return None;
+            }
+            let p = e
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            Some((front.0 as isize, p))
+        }
+    }
+
+    /// A range's rectangles on screen, one per piece of a line.
+    fn range_rects(&self, range: &IUIAutomationTextRange) -> Vec<[i64; 4]> {
+        // SAFETY: UIA allocates the array and the RECTs copied out of it;
+        // both are freed here.
+        unsafe {
+            let Ok(array) = range.GetBoundingRectangles() else {
+                return Vec::new();
+            };
+            let mut rects = std::ptr::null_mut();
+            let n = self.uia.SafeArrayToRectNativeArray(array, &mut rects).unwrap_or(0);
+            let out = if rects.is_null() || n <= 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(rects, n as usize)
+                    .iter()
+                    .map(|r| {
+                        [
+                            r.left as i64,
+                            r.top as i64,
+                            (r.right - r.left) as i64,
+                            (r.bottom - r.top) as i64,
+                        ]
+                    })
+                    .filter(|r| r[2] > 1 && r[3] > 1)
+                    .collect()
+            };
+            CoTaskMemFree(Some(rects as *const _));
+            if !array.is_null() {
+                let _ = SafeArrayDestroy(array);
+            }
+            out
+        }
+    }
+
     fn patterns(e: &IUIAutomationElement) -> Patterns {
         // SAFETY: pattern queries on a live element; failures mean "not supported".
         unsafe {
@@ -254,6 +334,85 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    /// Reads only the lines the page shows now: what is scrolled away is not
+    /// found, and nothing read is kept or sent.
+    fn find_text(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+        wanted: &str,
+        deselect: bool,
+    ) -> Result<Option<TextSpots>, String> {
+        let Some((front, page)) = self.front_text(target) else {
+            return Ok(None);
+        };
+        // SAFETY: calls on ranges of this thread's UIA client.
+        unsafe {
+            let selection = page.GetSelection().and_then(|s| s.GetElement(0)).ok();
+            let selected = selection
+                .as_ref()
+                .and_then(|s| s.GetText(wanted.len() as i32 * 2 + 64).ok())
+                .is_some_and(|s| text::same(&s.to_string(), wanted));
+            let Ok(shown) = page.GetVisibleRanges() else {
+                return Ok(None);
+            };
+            let ranges: Vec<IUIAutomationTextRange> = (0..shown.Length().unwrap_or(0).min(MAX_LINES))
+                .filter_map(|i| shown.GetElement(i).ok())
+                .collect();
+            let lines: Vec<String> = ranges
+                .iter()
+                .map(|r| r.GetText(MAX_LINE_CHARS).map(|t| t.to_string()).unwrap_or_default())
+                .collect();
+            let at = |(line, ch): (usize, usize)| -> Option<IUIAutomationTextRange> {
+                let r = ranges[line].Clone().ok()?;
+                if ch > 0 {
+                    r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, ch as i32)
+                        .ok()?;
+                }
+                Some(r)
+            };
+            let spots: Vec<Vec<[i64; 4]>> = text::find(&lines, wanted, MAX_SPOTS)
+                .into_iter()
+                .filter_map(|s| {
+                    let (range, end) = (at(s.start)?, at(s.end)?);
+                    range
+                        .MoveEndpointByRange(TextPatternRangeEndpoint_End, &end, TextPatternRangeEndpoint_Start)
+                        .ok()?;
+                    // The app may count characters otherwise (an emoji): a
+                    // place that does not read as the words is not one.
+                    let read = range.GetText(wanted.len() as i32 * 2 + 64).ok()?.to_string();
+                    if !text::same(&read, wanted) {
+                        return None;
+                    }
+                    let rects = self.range_rects(&range);
+                    // Under another window: a drag there would act on that one.
+                    let seen = |r: &[i64; 4]| {
+                        let mid = POINT {
+                            x: (r[0] + r[2] / 2) as i32,
+                            y: (r[1] + r[3] / 2) as i32,
+                        };
+                        GetAncestor(WindowFromPoint(mid), GA_ROOT).0 as isize == front
+                    };
+                    (!rects.is_empty() && rects.iter().all(seen)).then(|| {
+                        rects
+                            .iter()
+                            .map(|r| uia::frame_rect(r.map(|v| v as f64), region, frame))
+                            .collect()
+                    })
+                })
+                .collect();
+            if deselect
+                && let Some(s) = selection
+                && s.MoveEndpointByRange(TextPatternRangeEndpoint_End, &s, TextPatternRangeEndpoint_Start)
+                    .is_ok()
+            {
+                let _ = s.Select();
+            }
+            Ok(Some(TextSpots { spots, selected }))
+        }
     }
 
     /// The control background keys go to (`input::focus_window`: the

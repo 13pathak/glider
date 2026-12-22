@@ -218,6 +218,51 @@ pub fn pace_typing(events: &[PlannedEvent]) -> (Vec<PlannedEvent>, Vec<bool>) {
     (out, gap)
 }
 
+/// A drag as a hand makes it: Chromium starts a text selection (and a page
+/// its pop-up for one) from moves while the button is down, and a button that
+/// goes up in the same instant can read as a click. Other events are unchanged.
+pub fn pace_drag(events: &[PlannedEvent]) -> Vec<PlannedEvent> {
+    use PlannedEvent::*;
+    const STEPS: i32 = 6;
+    let mut out = Vec::with_capacity(events.len());
+    let mut i = 0;
+    while i < events.len() {
+        if let [
+            MouseMove { x: x1, y: y1 },
+            MouseDown { button },
+            MouseMove { x: x2, y: y2 },
+            MouseUp { button: up },
+            ..,
+        ] = &events[i..]
+            && button == up
+        {
+            out.extend([
+                events[i].clone(),
+                Sleep { ms: 20 },
+                events[i + 1].clone(),
+                Sleep { ms: 20 },
+            ]);
+            for step in 1..=STEPS {
+                let k = f64::from(step) / f64::from(STEPS);
+                let at = |a: f64, b: f64| if step == STEPS { b } else { a + (b - a) * k };
+                out.extend([
+                    MouseMove {
+                        x: at(*x1, *x2),
+                        y: at(*y1, *y2),
+                    },
+                    Sleep { ms: 12 },
+                ]);
+            }
+            out.extend([Sleep { ms: 20 }, events[i + 3].clone()]);
+            i += 4;
+        } else {
+            out.push(events[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
 /// What drive mode checks before each typed character after the first
 /// (#939 review): a 2,000-character line types for seconds, and Esc twice,
 /// a takeover, held modifiers and the window in front are otherwise only
@@ -684,6 +729,30 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_moves_as_a_hand_does_and_nothing_else_changes() {
+        use PlannedEvent::*;
+        use glider_client_core::lines::Button;
+        let button = Button::Left;
+        let click = [MouseMove { x: 5.0, y: 5.0 }, MouseDown { button }, MouseUp { button }];
+        assert_eq!(pace_drag(&click), click);
+        let drag = [
+            MouseMove { x: 10.0, y: 20.0 },
+            MouseDown { button },
+            MouseMove { x: 110.0, y: 80.0 },
+            MouseUp { button },
+        ];
+        let out = pace_drag(&drag);
+        let at: Vec<usize> = (0..out.len()).filter(|&i| !matches!(out[i], Sleep { .. })).collect();
+        assert_eq!((&out[at[0]], &out[at[1]]), (&drag[0], &drag[1]));
+        // It ends exactly where it should, and lets go once, after a pause.
+        assert_eq!((&out[at[at.len() - 2]], out.last()), (&drag[2], Some(&drag[3])));
+        assert!(matches!(out[out.len() - 2], Sleep { .. }));
+        assert!(at.len() > 6, "moves in between");
+        let slept: u64 = out.iter().map(|e| if let Sleep { ms } = e { *ms } else { 0 }).sum();
+        assert!(slept < 200, "{slept} ms");
+    }
 
     #[test]
     fn a_refusal_names_the_app_in_the_way() {

@@ -1653,6 +1653,9 @@ class SafetyGate:
         # The app's "smooth" safety check (see SMOOTH_ACTION_ROLES): off
         # unless the session that started the brain asks for it.
         self.smooth = False
+        # The one drag (x1, y1, x2, y2) that runs over words the client found
+        # at those points a moment ago, to select them; None otherwise.
+        self.text_drag: tuple[int, int, int, int] | None = None
         # The app's "never ask" safety check: the user chose never to be
         # asked, so nothing is scored and nothing asks; what the rules deny
         # (dangerous shell text, another agent with its checks off) is still
@@ -1876,7 +1879,11 @@ class SafetyGate:
     def smooth_allow(self, cmd: Command, under: str, targets: Sequence[dict], held: Iterable[str]) -> str | None:
         """Smooth: a click or press on named controls, none risky, in no
         dialog, with nothing held, needs no risk score. Unnamed targets (an
-        icon only the screenshot shows) still go to the decider."""
+        icon only the screenshot shows) still go to the decider. So does any
+        drag but the one that selects words the client just found there."""
+        if cmd.verb == "drag" and self.text_drag is not None and not self.held_keys(held) and not self.mouse_held(held):
+            at = tuple(cmd.args.get(k) for k in ("x1", "y1", "x2", "y2"))
+            return "selects text on the page" if at == self.text_drag else None
         if cmd.verb not in ("click", "double", "el_press") or self.held_keys(held) or self.mouse_held(held):
             return None
         els = self._elements(cmd, targets)

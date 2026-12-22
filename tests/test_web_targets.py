@@ -190,9 +190,9 @@ def test_live_desktop_exact_button_survives_a_missing_web_document():
             agent.user_text = "click Search button"
             assert await agent._resolve_line('click @"Search button"') == ("click 1200 568", None)
             assert await agent._resolve_line("click @t1") == ("click 1200 568", None)
-            assert (await agent._resolve_line("click 1200 568"))[1]
             agent.user_text = "click Search button for Invoice 24"
             assert (await agent._resolve_line("click @t1"))[1]
+            assert (await agent._resolve_line("click 1200 568"))[1]
         finally:
             await s.live_stop()
 

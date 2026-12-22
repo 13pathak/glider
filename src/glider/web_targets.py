@@ -103,7 +103,8 @@ def request(text: str, *, live: bool = False) -> Request | None:
             or re.search(r"\b(?:it|here|there|that|this|tab|bar|field|box|menu|icon|folder|file|window)$", label)
         ):
             return None
-    if m := re.fullmatch(rf"({_ORDINAL}) (.+)", label):
+    # "17 comments" is a link's name; "17th comments" would be the 17th one.
+    if (m := re.fullmatch(rf"({_ORDINAL}) (.+)", label)) and not m[1].isdigit():
         if scope:
             return None
         scope, label = m[1] + " item", m[2]
