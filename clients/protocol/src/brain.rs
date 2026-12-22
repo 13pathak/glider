@@ -552,6 +552,7 @@ pub enum InkShape {
     Line,
     Text,
     Clear,
+    Numbers,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

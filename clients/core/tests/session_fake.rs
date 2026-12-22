@@ -398,6 +398,46 @@ fn search_reaches_past_the_cutoff_without_changing_regular_tables_or_reusing_coo
 }
 
 #[test]
+fn numbers_go_to_the_screen_and_everything_clickable_is_listed_for_them() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = shown.clone();
+    c.set_pointer(Box::new(move |e| {
+        if let glider_client_core::session::PointerEvent::Numbers(m) = e {
+            sink.borrow_mut().push(m);
+        }
+    }));
+    *h.front.borrow_mut() = Some(APP);
+    for i in 0..200 {
+        h.tree
+            .borrow_mut()
+            .push(button(&format!("B{i}"), [i * 5, 10, 4, 10], true));
+    }
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.say("ax.query", json!({"query_id": "n", "clickable": true}));
+    c.pump(T).unwrap();
+    let rows = brain.expect("ax.result")["elements"].as_array().unwrap().len();
+    assert_eq!(rows, 200, "past the usual table's 150");
+    let marks = json!([
+        [1, 0, 0, 1280, 800],
+        [2, 10, 10, 20],
+        ["x", 1, 1, 1, 1],
+        [0, 1, 1, 1, 1]
+    ]);
+    brain.say("ink.draw", json!({"shape": "numbers", "params": {"marks": marks}}));
+    brain.say("ink.draw", json!({"shape": "numbers", "params": {"marks": []}}));
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    let shown = shown.borrow();
+    assert_eq!(shown.len(), 2);
+    // One good row, on the whole of what the frame shows; then none.
+    assert_eq!((shown[0].len(), shown[0][0].n), (1, 1));
+    assert!(shown[0][0].w > 0.0 && shown[1].is_empty());
+}
+
+#[test]
 fn a_text_query_answers_with_places_and_only_drive_drops_the_selection() {
     for (mode, drops) in [(Mode::Drive, true), (Mode::DryRun, false)] {
         let (mut c, mut brain, h) = session(mode, false);

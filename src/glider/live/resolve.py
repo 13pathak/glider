@@ -215,6 +215,12 @@ def _inside(o: dict, x: float, y: float) -> bool:
     return o.get("x", 0) <= x < o.get("x", 0) + o.get("w", 0) and o.get("y", 0) <= y < o.get("y", 0) + o.get("h", 0)
 
 
+# A link this tall (frame pixels) has two lines or more, or is a padded one
+# that a click anywhere in presses. On 19 such links of eight sites the box's
+# middle hit 9, its lower left corner all 19 (22 Dec 2026).
+WRAPPED_H = 26
+
+
 def click_point(c: dict, others: list[dict] | None = None) -> tuple[int, int]:
     """Where to click `c`: its centre, unless a smaller control sits there
     (a link or chip inside a text box, a button on a tile): then the first
@@ -227,6 +233,10 @@ def click_point(c: dict, others: list[dict] | None = None) -> tuple[int, int]:
     spots = [(cx, cy), (x + w - ix, cy), (x + ix, cy), (cx, y + iy), (cx, y + h - iy)]
     if role_of(c) in FIELD_ROLES and c.get("value"):
         spots.insert(0, (x + w - ix, cy))
+    if role_of(c) == "AXLink" and h >= WRAPPED_H and w > 1.5 * h and len(visible_name(c)) >= 8:
+        # A link that wraps in a paragraph: the middle of its box is often the
+        # text beside it, its last line always starts at the box's left.
+        spots.insert(0, (x + min(10.0, w / 8), y + h - min(10.0, h / 4)))
     area = w * h
     inner = [
         o
@@ -766,6 +776,7 @@ AX_POLL_S = 0.25
 # model can name the target otherwise instead of waiting.
 CHOOSE_TIMEOUT_S = 3.0
 GROUND_TIMEOUT_S = 7.0
+GROUND_WITH_OPTIONS_S = 1.5
 # Calls one lookup may make before its wait is over: the second is for a page
 # that finished loading after the first.
 EARLY_CALLS = 2
@@ -828,12 +839,26 @@ class Resolver:
         # controls it could be, each with what is around it.
         self.kind = ""
         self.options: list[tuple[Found, str]] = []
+        self.likes: list[tuple[Found, str]] = []  # the Like buttons a "like" could mean
+
+    def _listed(self, els: list[dict], cands: list[dict]) -> list[tuple[Found, str]]:
+        return [(replace(self._found(c, "ax", 0.0, 0.8, cands), ms=0.0), where(c, cands)) for c in els]
+
+    async def _like_miss(self, target: str, why: str = "", cands: list[dict] | None = None) -> None:
+        """Whose Like is never guessed; the ones that show are listed, for the
+        user to pick one by its number."""
+        cands = cands if cands is not None else await self._read() or []
+        outside = outside_page(cands, [])
+        els = [c for c in cands if web_targets.reaction(c) == "like" and id(c) not in outside and c.get("w", 0) > 0]
+        els.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
+        self.likes = self._listed(els[:MAX_OPTIONS], cands)
+        return self._miss(target, why, "like")
 
     def _offer(self, target: str, els: list[dict], cands: list[dict], kind: str, why: str) -> None:
         """Miss, and list `els` for the model that heard the user: it picks
         one of the controls there are, not another description of one."""
         els = sorted(els, key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))[:MAX_OPTIONS]
-        self.options = [(replace(self._found(c, "ax", 0.0, 0.8, cands), ms=0.0), where(c, cands)) for c in els]
+        self.options = self._listed(els, cands)
         return self._miss(target, why, kind)
 
     def _miss(self, target: str, why: str = "", kind: str = "") -> None:
@@ -991,7 +1016,7 @@ class Resolver:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
         early = _Early()
-        self.limited, self.kind, self.options = False, "", []
+        self.limited, self.kind, self.options, self.likes = False, "", [], []
         try:
             return await self._find(target, wait_s, early)
         finally:
@@ -1023,13 +1048,13 @@ class Resolver:
                 control = await self.control_query(request)
             except web_targets.NoDocument:
                 if request.x_only or request.label == "like":
-                    return self._miss(target, kind="like")
+                    return await self._like_miss(target)
                 if not request.scope:
                     desktop_request = request
                     target = f"{request.label} {request.role}".strip()
             except instant.InstantError as e:
                 if request.x_only or request.label == "like":
-                    return self._miss(target, str(e), "like")  # never guess whose Like
+                    return await self._like_miss(target, str(e))  # never guess whose Like
                 # No button is called exactly that ("subscribe" for "Subscribe
                 # now"): look for it as for any other target. On 22 Dec 2026
                 # stopping here failed 17 of 23 clicks.
@@ -1068,7 +1093,7 @@ class Resolver:
             if request and request.label == "like":
                 like = like_match(request, cands, view)
                 if isinstance(like, str):
-                    return self._miss(target, like, "like")
+                    return await self._like_miss(target, like, cands)
                 if like is not None:
                     self.stats["ax"] += 1
                     return self._found(like, "ax", t0, 1.0, cands)
@@ -1112,7 +1137,7 @@ class Resolver:
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
         if request and request.label == "like":
             # A Like nobody could name is never guessed from the choice or the pixels.
-            return self._miss(target, kind="like")
+            return await self._like_miss(target, "", cands)
         # Both fallbacks at once, so a miss costs the slower of them, not
         # their sum (8 to 15 s in a run of 21 Dec 2026): the text-only choice
         # over the AX table answers first and wins when it picks; the
@@ -1139,7 +1164,15 @@ class Resolver:
                     found = await self._still_there(self._found(c, "ax+choice", t0, 0.8, cands), target)
                     self.stats["ax_choice"] += found is not None
                     return found
-            pt = await ground if ground is not None else None
+            near = closeness(target, cands) if cands else {}
+            close = sorted((c for c in cands or [] if near[id(c)] >= NEAR_ENOUGH), key=lambda c: -near[id(c)])
+            if ground is not None and close:
+                # Controls that nearly fit can be offered now: the user picks
+                # one sooner than the screenshot model answers (5 to 8 s).
+                await asyncio.wait([ground], timeout=GROUND_WITH_OPTIONS_S)
+                pt = ground.result() if ground.done() else None
+            else:
+                pt = await ground if ground is not None else None
             if pt:
                 # The answer took seconds: read the controls as they are now.
                 now = await self._read() if cands else None
@@ -1167,8 +1200,6 @@ class Resolver:
             for task in (choose, ground):
                 if task is not None and not task.done():
                     task.cancel()
-        near = closeness(target, cands) if cands else {}
-        close = sorted((c for c in cands or [] if near[id(c)] >= NEAR_ENOUGH), key=lambda c: -near[id(c)])
         why, kind = (LIMITED, "limit") if self.limited else ("", "")
         return self._offer(target, close[:4], cands, kind, why) if close else self._miss(target, why, kind)
 

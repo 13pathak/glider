@@ -362,9 +362,8 @@ Checked live on the user's desktop:
      fresh focus report, so it asks ("focused element is unknown"): safe,
      by design.
    Known limits:
-   - The bundled brain has no local speech (onnx-asr is not in
-     `scripts/brain-lock-windows.txt`): voice in an installed tray needs a
-     hosted speech service named in the config.
+   - The bundled brain had no local speech until 22 Dec (item 13); the speech
+     model is still a separate download.
    - Nothing starts at sign-in (the user's call).
    - A running tray locks its exe during an upgrade or uninstall (Windows
      asks to close it).
@@ -491,6 +490,32 @@ Checked live on the user's desktop:
       words a person would use): run `browser_probe` by hand for the drag.
     - Not explained: Live sent 73 extra scrolls after 20 real ones. A made-up
       voice did not reproduce it; other replies to the tool call made it worse.
+13. **Numbers (22 Dec, night; the user's go-ahead).** "Show numbers" puts a
+    number on everything a click does something to; the user says one.
+    - Brain: `live/numbers.py` (words to numbers, the `Board`), drawn by
+      `ink.draw` shape `numbers` (capability `numbers`), listed by `ax.query`
+      `clickable`. Client: `numbers.rs`, `win/numbers.rs`, one click-through
+      window that capture leaves out, so the model never sees the numbers.
+    - 30, 40 ... 90 are never labels: "fifty" is taken for 15.
+    - When a click is not sure, the few controls it could mean get numbers
+      (Likes too, which the model may not pick itself).
+    - `live/ear.py` hears numbers here with the downloaded Parakeet model
+      (some 790 MB while Live is on, about 0.1 s an utterance). On 101 made-up
+      clips, 35 of them in an Indian accent: 99 right, 2 missed, none wrong.
+      Windows' own recognizer got 15 of the 35. What the ear has done, the
+      model's call a second later does not do again (`_ear_was_first`).
+    - No Live model to reach (no network, a key over its limit): Live starts
+      as `offline:numbers`; numbers, `click` and a name, instant commands.
+    - The MSI's lock now has the `local-stt` packages (about 120 MB
+      installed). The speech model itself is still a separate download:
+      `glider speech-model install parakeet:v3`.
+    - **Never ask's guardrail** (`live/said.py`, Live only): a click on a
+      Send, Delete or Pay button, a Return in a chat box or the Delete key
+      needs the user's own words; else a 1 goes on the control. A number
+      heard for such a control is confirmed the same way.
+    - `select` failed 4 of 4 in the user's test: Chromium's GetVisibleRanges
+      answers nothing on real pages. The text and link elements are read
+      instead (`WinAx::shown_text`), and words in another order are found.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

@@ -97,7 +97,14 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 5] = ["ax.query", "ax.elements", "ax.search", "ax.controls", "ax.text"];
+pub const CAPABILITIES: [&str; 6] = [
+    "ax.query",
+    "ax.elements",
+    "ax.search",
+    "ax.controls",
+    "ax.text",
+    "numbers",
+];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -455,6 +462,9 @@ pub struct AxQuery {
     /// drag over it selects anew instead of moving what was selected.
     #[serde(default)]
     pub deselect: bool,
+    /// Everything that can be clicked, for "show numbers", and nothing else.
+    #[serde(default)]
+    pub clickable: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

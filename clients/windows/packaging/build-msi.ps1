@@ -239,6 +239,8 @@ if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import glider, sys; print('brain', glider.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; print('on-device speech ok')"
+if ($LASTEXITCODE -ne 0) { throw "the bundled on-device speech does not load" }
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
 # The launchers: glider.cmd (the Start menu entry) starts the brain through

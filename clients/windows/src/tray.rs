@@ -75,7 +75,8 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
         "Never ask (can send, delete or pay without approval)",
         "never_ask",
         "Safety check: NEVER ASK. Glider will not ask you before anything, not even posting, sending, \
-         deleting or paying, and nothing checks its steps. Only commands that wipe a disk or similar are \
+         deleting or paying, and no model checks its steps. In Live, a Send, Delete or Pay button you did \
+         not ask for gets a number instead of a click: say it, or not. Only commands that wipe a disk or similar are \
          still refused. Pick Smooth again to be asked before what cannot be undone.",
     ),
 ];

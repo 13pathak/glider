@@ -162,6 +162,11 @@ Live turns itself off after 4 hours.
 
 ## Safety
 
+- **Say "show numbers".** In Live, every button, link and field gets a
+  number: say "seven" to click number 7, "right click seven", or "hide
+  numbers". When Glider is not sure which button you mean, it numbers just
+  those. Numbers are heard on your PC when a speech model is downloaded
+  (`glider speech-model install parakeet:v3`), and then work without internet.
 - **Press Esc twice to stop.** Glider releases any keys it holds. Moving
   the mouse or typing lets you take over.
 - **Drive permission.** The tray asks "Let Glider drive?" before your first
@@ -176,7 +181,7 @@ Live turns itself off after 4 hours.
   | Quick typing | like Careful, but plain typing into a named box of the Private app is checked instantly |
   | Fast model | every risky step, checked by OpenAI's decision model (needs `OPENAI_API_KEY`) |
   | Offline | only the offline rules: instant, weaker |
-  | Never ask | nothing: Glider posts, sends, deletes and pays on its own. Only disk-wiping and similar commands are still refused |
+  | Never ask | nothing: Glider posts, sends, deletes and pays on its own. In Live, a Send, Delete or Pay button you did not ask for gets a number to say instead of a click. Disk-wiping and similar commands are still refused |
 
 - **Allow / No prompts** show over your apps with a 10 s countdown. No answer
   is a no, Esc is a no, and Allow ignores clicks in its first 0.7 s.

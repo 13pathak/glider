@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.search", "ax.controls", "ax.text", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.search", "ax.controls", "ax.text", "numbers", "live", "voice.out", "draw", "draw.visible", "routines"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -466,12 +466,12 @@
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
       "type": "object", "required": ["shape", "params"], "additionalProperties": false,
       "properties": {
-        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear"]},
+        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "numbers"], "description": "numbers: only with the numbers capability. params.marks is [[number, x, y, w, h], ...] in frame pixels, all the numbers on screen from now on (none: they go). The client shows them where clicks pass through and screen capture does not see them."},
         "params": {"type": "object"},
         "color": {"type": "string"},
         "ttl_ms": {"type": "integer", "minimum": 0}
       },
-      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}]
+      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}, {"shape": "numbers", "params": {"marks": [[1, 700, 130, 68, 28], [2, 700, 170, 68, 28]]}}]
     },
     "Say": {
       "x-events": ["say"], "x-direction": "brain-to-client", "x-swift": "SayEvent",
@@ -547,9 +547,10 @@
           "type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 64}
         },
         "text": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Only with ax.text. Find this text in the page or document in front instead of listing controls. The words are compared: case, punctuation and hyphens do not count."},
-        "deselect": {"type": "boolean", "description": "Only with `text`, and only in drive mode: drop the page's selection first, so that dragging over the text selects it anew."}
+        "deselect": {"type": "boolean", "description": "Only with `text`, and only in drive mode: drop the page's selection first, so that dragging over the text selects it anew."},
+        "clickable": {"type": "boolean", "description": "Only with numbers. Everything in the app that can be clicked, up to 300 elements, instead of the usual table."}
       },
-      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "terms": ["save", "draft"]}, {"query_id": "ax_3", "text": "variable-rate mortgages", "deselect": true}]
+      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "terms": ["save", "draft"]}, {"query_id": "ax_3", "text": "variable-rate mortgages", "deselect": true}, {"query_id": "ax_4", "clickable": true}]
     }
   }
 }

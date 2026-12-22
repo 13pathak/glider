@@ -13,7 +13,7 @@ from glider import web_targets as web
 from glider.capture.ring import FrameRing
 from glider.commands import parse_line
 from glider.live.agent import GIVE_UP
-from glider.live.resolve import Resolver, where
+from glider.live.resolve import Resolver, click_point, where
 from glider.safety.gate import SafetyGate
 from glider.types import Frame
 
@@ -26,8 +26,8 @@ BAR = el("field", "Address and search bar", 200, 50, 600, value="https://news.ex
 NEWS = [
     el("document", "News", 0, 100, 1280, 700),
     BAR,
-    el("link", "Budget 2027: what changes for small firms", 100, 200, 500),
-    el("link", "Rain warning for the coast this weekend", 100, 300, 500),
+    el("link", "Budget 2027: what changes for small firms", 100, 203, 500, 24),
+    el("link", "Rain warning for the coast this weekend", 100, 303, 500, 24),
     el("text", "Weekend letters", 100, 350, 300),
     el("button", "Subscribe now", 1000, 120, 120),
 ]
@@ -92,6 +92,7 @@ def test_like_and_unknown_posts_stay_strict():
     r = resolver([*NEWS, el("button", "3 Likes. Like", 100, 400), el("button", "9 Likes. Like", 100, 600)], g, chooser)
     for said in ("like the post by @bob", "like the fifth post", "click the like button on x.com"):
         assert asyncio.run(r.find(said, wait_s=0)) is None and r.kind == "like" and not r.options
+        assert [f.label for f, _ in r.likes] == ["button '3 Likes. Like'", "button '9 Likes. Like'"]
     assert not g.asked and not chooser.decide.called
 
 
@@ -136,6 +137,15 @@ def test_links_with_the_same_words_are_offered_and_numbers_are_part_of_a_name():
     assert [w for _, w in r.options] == ["163 comments", "6 comments"] or len(r.options) == 2
     f = asyncio.run(r.find("click the 2nd comments link", wait_s=0))
     assert f is not None and f.y == 237
+
+
+def test_a_link_over_two_lines_is_clicked_on_its_own_words():
+    # "... in [civil law / jurisdictions] known also as": the box spans both
+    # lines, and its middle is the text between the two parts.
+    assert click_point(el("link", "civil law jurisdictions", 264, 398, 444, 46)) == (274, 434)
+    assert click_point(el("link", "Mortgage law", 680, 212, 95, 20)) == (727, 222)  # one line
+    assert click_point(el("button", "A tall button", 100, 100, 200, 60)) == (200, 130)
+    assert click_point(el("link", "Logo", 10, 10, 120, 50)) == (70, 35)
 
 
 def test_where_names_the_row_then_what_is_above():
@@ -379,7 +389,21 @@ def test_words_further_down_are_scrolled_to_then_dragged_over():
         lines = [line for line, _ in s.ran]
         assert lines[0].endswith("+f") and 'type "hidden phrase"' in lines and lines[-1].startswith("drag ")
 
-    selecting([([], False), ([SPOT], True), ([SPOT], True)], check)
+    asked = selecting([([], False), ([SPOT], True), ([SPOT], False), ([SPOT], True)], check)
+    assert [d for _, d in asked] == [True, False, True, False]
+
+
+def test_what_find_selected_is_kept_when_the_words_cannot_be_placed():
+    """22 Dec 2026, 4 of 4: Find had selected the words, then asking where
+    they were dropped the selection and the select failed."""
+
+    async def check(s, agent):
+        out = await agent.tool_act(['select "variable-rate mortgages"'])
+        assert out["ok"] and "Find" in out["done"][0]
+        assert not any(line.startswith("drag") for line, _ in s.ran)
+
+    asked = selecting([([], False), ([], True)], check)
+    assert [d for _, d in asked] == [True, False]
 
 
 def test_words_not_on_the_page_are_not_selected():

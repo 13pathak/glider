@@ -54,6 +54,10 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 #   step checks) keep the configured decider: the offline one cannot see
 #   the screen and would answer them at random.
 # Only the app that started the brain picks anything but careful.
+OFFLINE_LIVE = "offline:numbers"
+OFFLINE_NOTE = (
+    "Live's model cannot be reached. “Show numbers”, “click” and a name, and commands like “scroll down” work"
+)
 LIVE_TARGETS = 8
 LIVE_TARGET_S = 3.0
 SAFETY_CHECKS = ("careful", "quick_typing", "fast_model", "offline", "smooth", "never_ask")
@@ -1562,6 +1566,9 @@ class Session:
                 except ValueError:
                     continue
             candidates.append(alt)
+        if self.shows_numbers() and local_speech.downloaded() and scripted(spec) is False:
+            # No model to reach: numbers and simple commands, heard here.
+            candidates.append(OFFLINE_LIVE)
         first_reason = ""
         for n, candidate in enumerate(candidates):
             backend = None
@@ -1576,6 +1583,8 @@ class Session:
                 ax = self.ax_query if "ax.query" in self.capabilities else None
                 decider = get_decider(self.decider_name(), cfg)
                 elements = self.elements if self.target_app and not self.local else None
+                if candidate == OFFLINE_LIVE:
+                    grounder = decider = None  # both ask a model
                 resolver = Resolver(
                     ax,
                     grounder,
@@ -1604,11 +1613,13 @@ class Session:
                 await self.emit("live.state", on=False, provider=name, error=first_reason)
                 raise LiveStartError(first_reason) from None
         if n:
-            log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
+            log(f"Live: {redact(spec)} did not connect; using {backend.name}")
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        if backend.name == OFFLINE_LIVE:
+            await self.emit("say", text=f"{OFFLINE_NOTE} ({first_reason[:120]})")
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
@@ -1722,6 +1733,17 @@ class Session:
         if not reply or not isinstance(reply.get("spots"), list):
             return None
         return [s for s in reply["spots"] if s], reply.get("selected") is True
+
+    def shows_numbers(self) -> bool:
+        """Whether the client can put numbers on screen ("show numbers")."""
+        return "numbers" in self.capabilities and not self.local
+
+    async def clickable(self) -> list[dict] | None:
+        """Everything in the app in front (or the target app) that a click
+        does something to, in frame px. None: no answer."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 2.0, query_id=key, clickable=True)
+        return [e for e in reply.get("elements", []) if isinstance(e, dict)] if reply else None
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

@@ -50,7 +50,28 @@ pub struct Span {
     pub end: (usize, usize),
 }
 
-/// Every place `wanted` shows in `lines` (in reading order), at most `max`.
+/// A word without its plural "s", as the brain's matcher counts them.
+fn stem(word: &str) -> &str {
+    match word.strip_suffix('s') {
+        Some(w) if w.chars().count() > 2 && !w.ends_with('s') => w,
+        _ => word,
+    }
+}
+
+/// The same words said in another order or number: "variable mortgage rates"
+/// for "variable-rate mortgages". One or two words must be said as they are.
+fn alike<'a>(a: impl Iterator<Item = &'a str>, b: impl Iterator<Item = &'a str>) -> bool {
+    let sorted = |i: &mut dyn Iterator<Item = &'a str>| {
+        let mut v: Vec<&str> = i.map(stem).collect();
+        v.sort_unstable();
+        v
+    };
+    let (a, b) = (sorted(&mut { a }), sorted(&mut { b }));
+    a.len() > 2 && a == b
+}
+
+/// Every place `wanted` shows in `lines` (in reading order), at most `max`:
+/// where it is said word for word, else where the same words are.
 pub fn find(lines: &[String], wanted: &str, max: usize) -> Vec<Span> {
     let wanted: Vec<String> = words(wanted).into_iter().map(|w| w.0).collect();
     if wanted.is_empty() {
@@ -61,17 +82,32 @@ pub fn find(lines: &[String], wanted: &str, max: usize) -> Vec<Span> {
         .enumerate()
         .flat_map(|(line, text)| words(text).into_iter().map(move |(w, s, e)| (w, line, s, e)))
         .collect();
+    let exact = |here: &[(String, usize, usize, usize)]| here.iter().zip(&wanted).all(|(a, b)| a.0 == *b);
+    let loose = |here: &[(String, usize, usize, usize)]| {
+        alike(here.iter().map(|w| w.0.as_str()), wanted.iter().map(String::as_str))
+    };
+    let found = places(&all, wanted.len(), max, &exact);
+    if found.is_empty() {
+        places(&all, wanted.len(), max, &loose)
+    } else {
+        found
+    }
+}
+
+type Word = (String, usize, usize, usize);
+
+fn places(all: &[Word], len: usize, max: usize, fits: &dyn Fn(&[Word]) -> bool) -> Vec<Span> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i + wanted.len() <= all.len() && out.len() < max {
-        let here = &all[i..i + wanted.len()];
-        if here.iter().zip(&wanted).all(|(a, b)| a.0 == *b) {
+    while i + len <= all.len() && out.len() < max {
+        let here = &all[i..i + len];
+        if fits(here) {
             let last = &here[here.len() - 1];
             out.push(Span {
                 start: (here[0].1, here[0].2),
                 end: (last.1, last.3),
             });
-            i += wanted.len();
+            i += len;
         } else {
             i += 1;
         }
@@ -82,7 +118,8 @@ pub fn find(lines: &[String], wanted: &str, max: usize) -> Vec<Span> {
 /// Whether two pieces of text are the same words.
 pub fn same(a: &str, b: &str) -> bool {
     let (a, b) = (words(a), words(b));
-    !a.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0)
+    let exact = a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0);
+    !a.is_empty() && (exact || alike(a.iter().map(|w| w.0.as_str()), b.iter().map(|w| w.0.as_str())))
 }
 
 #[cfg(test)]
@@ -135,6 +172,24 @@ mod tests {
         for said in ["mortgage", "variable mortgages", "lend", "", "...", "not here"] {
             assert!(find(&page, said, 8).is_empty(), "{said}");
         }
+    }
+
+    #[test]
+    fn words_said_in_another_order_are_found_when_nothing_else_fits() {
+        let page = lines(&[
+            "owner-occupiers on ",
+            "variable-rate mortgages.",
+            "A rate for mortgages, variable.",
+        ]);
+        assert_eq!(find(&page, "variable mortgage rates", 8).len(), 1);
+        assert_eq!(
+            cut(&page, find(&page, "variable mortgage rates", 8)[0]),
+            "variable-rate mortgages"
+        );
+        assert!(same("variable-rate mortgages", "variable mortgage rates"));
+        // Two words are too few to be sure of, and no word may be missing.
+        assert!(find(&page, "mortgages rate", 8).is_empty());
+        assert!(find(&page, "variable interest rates", 8).is_empty());
     }
 
     #[test]

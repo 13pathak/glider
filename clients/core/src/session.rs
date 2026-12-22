@@ -123,10 +123,46 @@ pub enum PointerEvent {
     Shape(Shape),
     /// `clear`: every shape goes.
     ClearShapes,
+    /// "Show numbers": all the numbers on screen from now on (none: they go).
+    Numbers(Vec<NumberMark>),
     /// What Glider says: a `say` line, or Live's finished spoken answer.
     Said(String),
     /// What Live heard the user say (a finished transcript).
     Heard(String),
+}
+
+/// A control's number and where the control is, in global points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberMark {
+    pub n: u32,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The most numbers one `ink.draw` may show.
+const MAX_NUMBERS: usize = 300;
+
+/// `params.marks` of the brain's numbers; a row that is not one is left out.
+fn number_marks(ink: &brain::InkDraw, m: &Mapping) -> Vec<NumberMark> {
+    let rows = ink.params.get("marks").and_then(serde_json::Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .take(MAX_NUMBERS)
+        .filter_map(|r| {
+            let v: Vec<f64> = r.as_array()?.iter().filter_map(serde_json::Value::as_f64).collect();
+            let [n, x, y, w, h] = v[..] else { return None };
+            let ((x0, y0), (x1, y1)) = (global(m, x, y), global(m, x + w, y + h));
+            (1.0..1000.0).contains(&n).then_some(NumberMark {
+                n: n as u32,
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            })
+        })
+        .collect()
 }
 
 /// A shape on screen, in global points.
@@ -227,6 +263,7 @@ pub fn ink_event(ink: &brain::InkDraw, m: &Mapping) -> Option<PointerEvent> {
     let life = ink.ttl_ms.map(|ms| ms as f64 / 1000.0);
     let kind = match ink.shape {
         InkShape::Clear => return Some(PointerEvent::ClearShapes),
+        InkShape::Numbers => return Some(PointerEvent::Numbers(number_marks(ink, m))),
         InkShape::Circle | InkShape::Rect => {
             let (x, y, w, h) = (num("x")?, num("y")?, num("w")?, num("h")?);
             if w <= 0.0 || h <= 0.0 {
@@ -526,6 +563,9 @@ impl<T: Transport> Client<T> {
         if self.cfg.platform.as_deref() == Some("windows") && matches!(self.cfg.mode, Mode::Drive | Mode::DryRun) {
             capabilities.push(CAPABILITIES[3].to_string());
             capabilities.push(CAPABILITIES[4].to_string()); // selecting text by dragging over it
+        }
+        if self.pointer.is_some() {
+            capabilities.push(CAPABILITIES[5].to_string()); // something here can show them
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -890,7 +930,11 @@ impl<T: Transport> Client<T> {
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
                         Ok(tree) => {
-                            let (rows, _) = privacy::query_table(&tree, target, m.frame, &q.terms, q.controls);
+                            let rows = if q.clickable {
+                                privacy::clickable(&tree, target, m.frame)
+                            } else {
+                                privacy::query_table(&tree, target, m.frame, &q.terms, q.controls).0
+                            };
                             if self.cfg.platform.as_deref() == Some("windows")
                                 && matches!(self.cfg.mode, Mode::Drive | Mode::DryRun)
                                 && q.controls

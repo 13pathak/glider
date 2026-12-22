@@ -27,6 +27,7 @@ pub mod frame;
 pub mod hooks;
 pub mod ink;
 pub mod keys;
+pub mod numbers;
 pub mod pointer;
 pub mod text;
 pub mod tray;

@@ -21,16 +21,17 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
-    UIA_AriaRolePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElementArray,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    TreeScope_Subtree, UIA_AriaRolePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId,
+    UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
 use windows::core::BSTR;
@@ -59,10 +60,41 @@ const _: () = {
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
 
-/// Bounds of one text lookup: lines of the page read, places reported.
-const MAX_LINES: i32 = 400;
-const MAX_LINE_CHARS: i32 = 2000;
+/// Bounds of one text lookup: pieces of the page read, places reported.
+const MAX_PIECES: i32 = 3000;
 const MAX_SPOTS: usize = 8;
+
+/// (words, element) of each; a link whose own text follows it is left out.
+unsafe fn cache_pieces(all: &IUIAutomationElementArray) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
+    let mut out: Vec<(String, IUIAutomationElement)> = Vec::new();
+    // SAFETY: cached reads on elements of this thread's UIA client.
+    unsafe {
+        for i in 0..all.Length()?.min(MAX_PIECES) {
+            let e = all.GetElement(i)?;
+            let name = e.CachedName()?.to_string();
+            if let Some((link, l)) = out.last()
+                && l.CachedControlType()? == UIA_HyperlinkControlTypeId
+                && !name.trim().is_empty()
+                && link.starts_with(name.trim())
+            {
+                out.pop();
+            }
+            out.push((name, e));
+        }
+    }
+    Ok(out)
+}
+
+/// The window in front. A test on a desktop of its own, where none is, names
+/// it by its title in GLIDER_FRONT.
+fn front_window() -> windows::Win32::Foundation::HWND {
+    #[cfg(test)]
+    if let Ok(title) = std::env::var("GLIDER_FRONT") {
+        return tests::titled(&title).unwrap_or_default();
+    }
+    // SAFETY: a plain read.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+}
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -181,11 +213,11 @@ impl WinAx {
 
     /// The page or document in the window in front, when it is the target's
     /// and can say where its text is.
-    fn front_text(&self, target: TargetBinding) -> Option<(isize, IUIAutomationTextPattern)> {
+    fn front_text(&self, target: TargetBinding) -> Option<(isize, IUIAutomationElement, IUIAutomationTextPattern)> {
         // SAFETY: plain reads of the foreground window and its UIA tree; a
         // failure means "cannot tell".
         unsafe {
-            let front = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+            let front = front_window();
             if front.0.is_null() || super::input::ours(front) {
                 return None;
             }
@@ -213,7 +245,30 @@ impl WinAx {
             let p = e
                 .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                 .ok()?;
-            Some((front.0 as isize, p))
+            Some((front.0 as isize, e, p))
+        }
+    }
+
+    /// The pieces of text the page shows now, in reading order, each with
+    /// its element. Chromium's own GetVisibleRanges answers nothing on most
+    /// real pages (and takes a second to), so the text elements are read.
+    fn shown_text(&self, root: &IUIAutomationElement) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
+        // SAFETY: reads through this thread's UIA client.
+        unsafe {
+            let cache = self.uia.CreateCacheRequest()?;
+            cache.AddProperty(UIA_NamePropertyId)?;
+            cache.AddProperty(UIA_ControlTypePropertyId)?;
+            let is = |id, v: windows::Win32::System::Variant::VARIANT| self.uia.CreatePropertyCondition(id, &v);
+            // A link is often a leaf: its words are its name, not a text in it.
+            let words = self.uia.CreateOrCondition(
+                &is(UIA_ControlTypePropertyId, UIA_TextControlTypeId.0.into())?,
+                &is(UIA_ControlTypePropertyId, UIA_HyperlinkControlTypeId.0.into())?,
+            )?;
+            let shown = self
+                .uia
+                .CreateAndCondition(&words, &is(UIA_IsOffscreenPropertyId, false.into())?)?;
+            let all = root.FindAllBuildCache(TreeScope_Subtree, &shown, &cache)?;
+            cache_pieces(&all)
         }
     }
 
@@ -346,7 +401,7 @@ impl Accessibility for WinAx {
         wanted: &str,
         deselect: bool,
     ) -> Result<Option<TextSpots>, String> {
-        let Some((front, page)) = self.front_text(target) else {
+        let Some((front, root, page)) = self.front_text(target) else {
             return Ok(None);
         };
         // SAFETY: calls on ranges of this thread's UIA client.
@@ -356,18 +411,12 @@ impl Accessibility for WinAx {
                 .as_ref()
                 .and_then(|s| s.GetText(wanted.len() as i32 * 2 + 64).ok())
                 .is_some_and(|s| text::same(&s.to_string(), wanted));
-            let Ok(shown) = page.GetVisibleRanges() else {
+            let Ok(pieces) = self.shown_text(&root) else {
                 return Ok(None);
             };
-            let ranges: Vec<IUIAutomationTextRange> = (0..shown.Length().unwrap_or(0).min(MAX_LINES))
-                .filter_map(|i| shown.GetElement(i).ok())
-                .collect();
-            let lines: Vec<String> = ranges
-                .iter()
-                .map(|r| r.GetText(MAX_LINE_CHARS).map(|t| t.to_string()).unwrap_or_default())
-                .collect();
-            let at = |(line, ch): (usize, usize)| -> Option<IUIAutomationTextRange> {
-                let r = ranges[line].Clone().ok()?;
+            let lines: Vec<String> = pieces.iter().map(|p| p.0.clone()).collect();
+            let at = |(piece, ch): (usize, usize)| -> Option<IUIAutomationTextRange> {
+                let r = page.RangeFromChild(&pieces[piece].1).ok()?;
                 if ch > 0 {
                     r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, ch as i32)
                         .ok()?;
@@ -516,5 +565,72 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+
+    pub(super) fn titled(start: &str) -> Option<HWND> {
+        probe::windows().into_iter().map(|(h, _)| probe::hwnd(h)).find(|h| {
+            let mut buf = [0u16; 512];
+            // SAFETY: buf is valid for its length.
+            let n = unsafe { GetWindowTextW(*h, &mut buf) };
+            String::from_utf16_lossy(&buf[..n as usize]).starts_with(start)
+        })
+    }
+
+    /// Where words are on the page of the window GLIDER_FRONT names, without
+    /// touching the mouse: run on a desktop of its own, with GLIDER_SEL="a|b".
+    #[test]
+    #[ignore]
+    fn words_on_a_real_page() {
+        super::super::init().unwrap();
+        let mut ax = WinAx::new(false).unwrap();
+        let (mut target, mut hwnd) = (None, HWND::default());
+        for _ in 0..40 {
+            if let Some(h) = titled(&std::env::var("GLIDER_FRONT").unwrap()) {
+                let pid = probe::pid_of(h);
+                hwnd = h;
+                target = probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time });
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let target = target.expect("the page's window");
+        let (region, frame) = ([0.0, 0.0, 1920.0, 1200.0], [1920, 1200]);
+        for _ in 0..5 {
+            let _ = ax.find_text(target, region, frame, "x", false);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        println!("window {hwnd:?}");
+        for words in std::env::var("GLIDER_SEL").unwrap().split('|') {
+            let found = ax.find_text(target, region, frame, words, false).unwrap();
+            println!("{words:?}: {:?}", found.map(|f| f.spots));
+            let Some((_, root, page)) = ax.front_text(target) else {
+                continue;
+            };
+            let pieces = ax.shown_text(&root).unwrap();
+            let lines: Vec<String> = pieces.iter().map(|p| p.0.clone()).collect();
+            for s in text::find(&lines, words, 4) {
+                println!("  {s:?} in {:?} .. {:?}", lines[s.start.0], lines[s.end.0]);
+                // SAFETY: calls on ranges of this thread's UIA client.
+                unsafe {
+                    for i in [s.start.0, s.end.0] {
+                        let r = page.RangeFromChild(&pieces[i].1);
+                        println!(
+                            "    {:?} rects {:?}",
+                            r.as_ref().map(|r| r.GetText(60)),
+                            r.as_ref().map(|r| ax.range_rects(r))
+                        );
+                    }
+                }
+            }
+        }
+        let rows = glider_client_core::privacy::clickable(&ax.tree(target, region, frame).unwrap(), target, frame);
+        println!("{} clickable", rows.len());
     }
 }

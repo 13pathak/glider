@@ -555,10 +555,8 @@ mod browser_probe {
         let mut input = WinInput::default();
         // SAFETY: a plain read.
         let front = unsafe { GetForegroundWindow() };
-        assert!(
-            title(front).starts_with("GliderSel"),
-            "bring the test page to the front"
-        );
+        let page = std::env::var("GLIDER_SEL_PAGE").unwrap_or("GliderSel".into());
+        assert!(title(front).starts_with(&page), "bring the test page to the front");
         let target = input.frontmost().unwrap();
         let mut ax = super::super::ax::WinAx::new(false).unwrap();
         // SAFETY: system metrics are plain reads.
@@ -581,13 +579,16 @@ mod browser_probe {
             // The first question only turns the browser's accessibility on.
             let found = (0..6)
                 .find_map(|_| {
+                    let asked = std::time::Instant::now();
                     let found = ax.find_text(target, region, frame, words, true).unwrap();
+                    println!("  asked: {} ms, {}", asked.elapsed().as_millis(), found.is_some());
+                    let found = found.filter(|f| !f.spots.is_empty());
                     if found.is_none() {
                         std::thread::sleep(Duration::from_millis(400));
                     }
                     found
                 })
-                .expect("a page");
+                .unwrap_or_default();
             println!("{words:?}: {} ms, {:?}", t.elapsed().as_millis(), found.spots);
             let Some(spot) = found.spots.last() else { continue };
             let (a, z) = (spot[0], spot[spot.len() - 1]);

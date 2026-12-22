@@ -110,6 +110,7 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
         }
         // Without its class the pointer still works; it only draws no shapes.
         let _ = super::ink::init(instance);
+        let _ = super::numbers::init(instance);
         POINTER.with(|p| {
             *p.borrow_mut() = Some(Pointer {
                 hwnd,
@@ -165,6 +166,7 @@ pub fn show() {
 /// The task ended: the pointer goes away.
 pub fn hide() {
     super::ink::clear();
+    super::numbers::hide();
     with(|p| {
         p.shown = false;
         // SAFETY: this thread's window.
@@ -188,6 +190,11 @@ pub fn set_enabled(on: bool, running: bool) {
 
 /// What the session reported (from the worker, through the tray).
 pub fn event(e: PointerEvent) {
+    if let PointerEvent::Numbers(marks) = &e {
+        // Asked for by the user: shown with the pointer switched off too.
+        let at = marks.first().map(|m| (m.x, m.y)).unwrap_or_default();
+        return super::numbers::show(marks, scale_at(at));
+    }
     with(|p| {
         if !p.shown {
             return;
@@ -218,6 +225,7 @@ pub fn event(e: PointerEvent) {
                 super::ink::add(&shape, now, scale, p.hwnd);
             }
             PointerEvent::ClearShapes => super::ink::clear(),
+            PointerEvent::Numbers(_) => {}
             PointerEvent::Said(text) => {
                 p.bubble = Bubble::new(&text, BubbleKind::Said, now);
                 p.dirty = true;
@@ -560,6 +568,8 @@ mod tests {
             }
             // Shapes go under the pointer, and go with it.
             super::super::ink::tests::a_click_on_a_shape_goes_through_and_capture_leaves_it_out(hwnd);
+            hide();
+            super::super::numbers::tests::a_click_goes_through_a_number_and_capture_leaves_it_out();
             hide();
             assert!(!IsWindowVisible(hwnd).as_bool());
         }

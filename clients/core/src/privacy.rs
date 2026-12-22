@@ -471,6 +471,63 @@ pub(crate) fn query_table(
     (table, truncated)
 }
 
+/// The most controls "show numbers" gives a number.
+pub const MAX_CLICKABLE: usize = 300;
+
+/// Every control of the target that a click does something to, top to
+/// bottom, by the same privacy rules as the table. A row or cell counts only
+/// when nothing in it does: clicking it is clicking what it holds.
+pub fn clickable(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> Vec<AxElement> {
+    fn walk(n: &AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<AxElement>) {
+        if n.secure || n.owner != Some(binding) {
+            return; // the whole subtree
+        }
+        let before = out.len();
+        for c in &n.children {
+            walk(c, binding, frame, out);
+        }
+        let [x, y, w, h] = n.rect;
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        let seen = w > 2 && h > 2 && cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
+        let takes_clicks = match n.role.as_str() {
+            "button" | "field" | "link" | "tab" | "menuitem" | "checkbox" | "radio" | "combobox" | "slider" => true,
+            "row" | "cell" => out.len() == before,
+            _ => false,
+        };
+        if n.enabled && seen && takes_clicks {
+            out.push(AxElement {
+                role: n.role.clone(),
+                title: n.title.clone(),
+                label: n.label.clone(),
+                placeholder: n.placeholder.clone(),
+                id: n.id.clone(),
+                x,
+                y,
+                w,
+                h,
+                ..Default::default()
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for r in roots {
+        walk(r, binding, frame, &mut out);
+    }
+    out.sort_by_key(|e| (e.y, e.x));
+    // A link around a button, or a control read twice: one number for both.
+    let mut kept: Vec<AxElement> = Vec::new();
+    for e in out {
+        if !kept.iter().any(|k| (k.x, k.y, k.w, k.h) == (e.x, e.y, e.w, e.h)) {
+            kept.push(e);
+        }
+    }
+    kept.truncate(MAX_CLICKABLE);
+    for (i, e) in kept.iter_mut().enumerate() {
+        e.n = Some(i as u32 + 1);
+    }
+    kept
+}
+
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
 pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {
@@ -507,6 +564,61 @@ mod tests {
         fn start_time(&self, _pid: u32) -> Option<u64> {
             self.0
         }
+    }
+
+    #[test]
+    fn everything_clickable_is_listed_once_and_nothing_private() {
+        let node = |role: &str, title: &str, rect: [i64; 4], children: Vec<AxNode>| AxNode {
+            role: role.into(),
+            title: Some(title.into()),
+            enabled: true,
+            owner: Some(APP),
+            rect,
+            children,
+            ..Default::default()
+        };
+        let mut secret = node("field", "Password", [10, 300, 90, 20], vec![]);
+        secret.secure = true;
+        let mut off = node("button", "Greyed out", [10, 340, 90, 20], vec![]);
+        off.enabled = false;
+        let mut foreign = node("button", "Other app", [10, 360, 90, 20], vec![]);
+        foreign.owner = Some(OTHER);
+        let tree = [node(
+            "document",
+            "Page",
+            [0, 0, 800, 600],
+            vec![
+                node(
+                    "row",
+                    "Mail from Ann",
+                    [10, 100, 700, 30],
+                    vec![node("button", "Star", [600, 105, 20, 20], vec![])],
+                ),
+                node("row", "Plain row", [10, 140, 700, 30], vec![]),
+                node(
+                    "link",
+                    "Story",
+                    [10, 50, 200, 20],
+                    vec![node("button", "Story", [10, 50, 200, 20], vec![])],
+                ),
+                node("text", "Just text", [10, 200, 200, 20], vec![]),
+                node("button", "Scrolled away", [10, 900, 90, 20], vec![]),
+                secret,
+                off,
+                foreign,
+            ],
+        )];
+        let out = clickable(&tree, APP, [800, 600]);
+        let names: Vec<&str> = out.iter().filter_map(|e| e.title.as_deref()).collect();
+        assert_eq!(names, ["Story", "Star", "Plain row"]);
+        assert_eq!(out[2].n, Some(3));
+        let many = vec![node(
+            "group",
+            "",
+            [0, 0, 1, 1],
+            (0..400).map(|i| node("link", "x", [i, 10, 5, 5], vec![])).collect(),
+        )];
+        assert_eq!(clickable(&many, APP, [800, 600]).len(), MAX_CLICKABLE);
     }
 
     #[test]

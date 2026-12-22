@@ -1,0 +1,176 @@
+""" "Show numbers": every control gets a number, the user says one, that
+control is clicked. Which control has which number stays here: the model
+cannot see the numbers (screen capture leaves them out) and is not needed to
+read them.
+
+The numbers skip 30, 40 ... 90. "Fifteen" and "fifty" sound alike, so only
+one of them is ever on screen, and hearing "fifty" means 15.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Iterable
+
+from .resolve import Found
+
+ROUND = frozenset(range(30, 100, 10))
+MAX_NUMBER = 400
+
+_ONES = "one two three four five six seven eight nine".split()
+_TEENS = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+WORDS = {
+    **{w: i + 1 for i, w in enumerate(_ONES)},
+    **{w: i + 10 for i, w in enumerate(_TEENS)},
+    **{w: (i + 2) * 10 for i, w in enumerate(_TENS)},
+}
+# What speech recognizers write for a lone number (heard on test clips).
+# Only for a whole utterance, and only while numbers are on screen.
+_SOUNDS = {
+    "won": "one", "to": "two", "too": "two", "tree": "three", "free": "three", "for": "four", "fore": "four",
+    "sicks": "six", "ate": "eight", "eat": "eight", "nein": "nine", "fourty": "forty", "for tea": "forty",
+    "ate tea": "eighty",
+}  # fmt: skip
+
+
+def labels(count: int) -> list[int]:
+    """The first `count` numbers that sound like no other."""
+    out, n = [], 0
+    while len(out) < count:
+        n += 1
+        if n % 100 not in ROUND:
+            out.append(n)
+    return out
+
+
+@dataclass(frozen=True)
+class Command:
+    kind: str  # show | hide | pick
+    n: int = 0
+    verb: str = "click"
+
+
+_POLITE = re.compile(r"^(?:(?:please|glider|hey|ok|okay|um+|uh+|now)[ ,]+)+|[ ,]+(?:please|now)$")
+_SHOW = re.compile(
+    r"(?:(?:show|display|put|give|turn on|bring up)(?: me| up)?(?: the| all)* numbers|numbers(?: on)?|number everything)"
+    r"(?: (?:on|for|to) (?:the screen|this page|the page|everything|every button|it))?(?: again)?"
+)
+_HIDE = re.compile(r"(?:hide|remove|clear|close|turn off|take away)(?: the| all)* numbers|numbers off|no numbers")
+_DROP = re.compile(r"cancel|never ?mind|go away|none(?: of (?:them|these))?|no")
+_PICK = re.compile(
+    r"(?:(double[ -]?click|right[ -]?click|click|press|tap|open|select|choose|pick|say)(?: on)? )?"
+    r"(?:the )?(?:number |no\.? |option |#)?(.+)"
+)
+
+
+def value(text: str, *, spoken: bool = True) -> int | None:
+    """ "104", "one hundred and four", "twenty-one" -> the number, else None."""
+    t = " ".join(re.sub(r"[-,]", " ", text).split())
+    if re.fullmatch(r"\d{1,3}", t):
+        return int(t)
+    if spoken:
+        t = _SOUNDS.get(t, t)
+    parts = [w for w in t.split() if w != "and"]
+    total, parts = 0, parts
+    if "hundred" in parts:
+        i = parts.index("hundred")
+        head = parts[:i]
+        if head not in ([], ["a"]) and (len(head) != 1 or WORDS.get(head[0], 99) > 9):
+            return None
+        total = 100 * (WORDS.get(head[0], 1) if head else 1)
+        parts = parts[i + 1 :]
+        if not parts:
+            return total
+    v = [WORDS.get(w) for w in parts]
+    if None in v or not v:
+        return None
+    if len(v) == 1:
+        return total + v[0]
+    if len(v) == 2 and v[0] >= 20 and v[1] < 10:
+        return total + v[0] + v[1]
+    return None
+
+
+def meant(n: int) -> int:
+    """The number on screen that `n` was heard for: 50 is 15, 140 is 114."""
+    return n - n % 100 + 10 + n % 100 // 10 if n % 100 in ROUND else n
+
+
+def command(text: str, shown: bool = True) -> Command | None:
+    """What a whole utterance (or a line of the model's) asks of the numbers.
+    A number alone counts only while numbers are `shown`."""
+    t = re.sub(r"[.!?\"“”']+", " ", text.casefold())
+    t = " ".join(t.split()).strip(" ,")
+    if len(t) > 60:
+        return None
+    while (s := _POLITE.sub("", t).strip(" ,")) != t:
+        t = s
+    if _SHOW.fullmatch(t):
+        return Command("show")
+    if _HIDE.fullmatch(t) or shown and _DROP.fullmatch(t):
+        return Command("hide")
+    if not shown or not (m := _PICK.fullmatch(t)):
+        return None
+    n = value(m[2])
+    if n is None or not 0 < n <= MAX_NUMBER:
+        return None
+    verb = {"d": "double", "r": "rightclick"}.get((m[1] or "c")[0], "click")
+    return Command("pick", meant(n), verb)
+
+
+_LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3})", re.I)
+
+
+def line(text: str) -> Command | None:
+    """A line of the model's that is about the numbers: `show numbers`,
+    `hide numbers`, `click number 7`. `click 640 320` is a position and
+    `press 7` a key."""
+    t = " ".join(text.strip().strip(".").split())
+    if (cmd := command(t, shown=False)) is not None:
+        return cmd
+    if not (m := _LINE.fullmatch(t)):
+        return None
+    how = (m[1] or m[2] or "").lower()
+    return Command("pick", meant(int(m[3])), {"double": "double", "": "click"}.get(how, "rightclick"))
+
+
+@dataclass
+class Mark:
+    n: int
+    found: Found
+    near: str = ""  # what tells it from others with its name
+    at: float = 0.0  # when it was read, and the frames changed by then
+    changes: int = 0
+
+    @property
+    def rect(self) -> list[int] | None:
+        el = self.found.element
+        if el is None and self.found.control is not None:
+            el = self.found.control.table.elements[self.found.control.number]
+        return [int(el[k]) for k in ("x", "y", "w", "h")] if el else None
+
+
+@dataclass
+class Board:
+    """The numbers on screen now."""
+
+    marks: dict[int, Mark] = field(default_factory=dict)
+    everything: bool = False  # "show numbers", not the few a click could mean
+    # One control left to confirm: its name says send, delete or pay, and a
+    # number heard wrong must not do that.
+    confirm: bool = False
+    turns: int = 0  # how often the user had spoken when it was shown
+    verb: str = "click"
+    shown_at: float = 0.0
+    seen: int = 0  # frames changed when the marks were last checked
+
+    @classmethod
+    def of(cls, items: Iterable[tuple[Found, str]], now: float, changes: int, **kw) -> Board:
+        items = list(items)
+        marks = {n: Mark(n, f, near, now, changes) for n, (f, near) in zip(labels(len(items)), items)}
+        return cls(marks, shown_at=now, seen=changes, **kw)
+
+    def params(self) -> dict:
+        return {"marks": [[m.n, *m.rect] for m in self.marks.values() if m.rect]}

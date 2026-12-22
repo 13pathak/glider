@@ -388,6 +388,13 @@ def preload(spec: str) -> None:
         threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
 
 
+def release() -> None:
+    """Free the loaded model (some 800 MB); the next request loads it again."""
+    global _model
+    with _lock:
+        _model = None
+
+
 class LocalTranscription:
     def __init__(self, spec: str, language_hint: str = ""):
         self.name = spec
