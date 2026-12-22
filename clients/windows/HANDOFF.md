@@ -450,6 +450,25 @@ Checked live on the user's desktop:
       and paying included; only the rules' denials (dangerous shell text,
       another agent with its checks off) still refuse. Smooth stays the
       default; the choice is never saved.
+11. **Live delay (22 Dec).** Measured with made-up voice and screens: from the
+    end of speech to Gemini Live's first call is about 1.2 s, and no setting
+    moved it clearly (100 or 200 ms of silence, minimal thinking, ending the
+    turn ourselves, gemini-4-live), so none was changed. Glider's part of a
+    named click is about 70 ms. What was cut:
+    - A click written loosely (`click "Save"`, `click Save button`) runs
+      (`agent.named_click`); a refused line costs another call, about 1 s.
+      39 lines were refused from 20 to 22 Dec, but the log keeps only their
+      verbs, so how many were written this way is not known.
+    - A refused position asks for a name, not for `find` and then `act`.
+    - The screenshot lookup starts while a control may still appear, on a
+      screen that has settled (`Resolver._start_early`), at most twice. It
+      helps only right after an action or a change on screen: on a still
+      screen a lookup never waited.
+    - `miss:limit` in a `live_tool` event's finds: the API key was over its
+      limit (HTTP 429). Free Gemini keys hit it often, and the safety check
+      then waits up to its 2.5 s timeout.
+    - Not done: `gemini-decision-2` as the safety model. It answers in 0.8 s
+      but scored an unnamed Delete 0.13 and Pay 0.35 (asking starts at 0.6).
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.

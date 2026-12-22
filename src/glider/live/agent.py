@@ -43,12 +43,12 @@ Tools:
     click @"target"    double @"target"    rightclick @"target"    move @"target"    scroll down    scroll up 2
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
     select "exact words on the page"
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it, so never call find before act: it only makes the user wait. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   To select or highlight text on a web page, use select "the exact words" (as they appear, any case); never double-click or press shift+arrows to select.
   scroll down / scroll up (optionally a count: scroll down 3) scrolls the page in the middle of the screen at once, about half a screen each; only a separate panel needs a target: scroll @"the panel" 0 600 (pixels, positive is down).
   "Scroll a little" or "to the next post" is one scroll. Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
-- find(target): check whether an element exists and where; returns a ref like t1.
+- find(target): only to answer whether an element exists or where it is; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
 - draw(lines): draw on the user's screen to show where, never acting, one line per item:
@@ -223,7 +223,7 @@ TOOLS = [
     ),
     ToolSpec(
         "find",
-        "Locate a visible UI element by description. Returns a ref (t1, t2...) for act, or found=false.",
+        "Check whether a UI element is on screen. Not needed before act, which finds its own targets. Returns a ref (t1, t2...), or found=false.",
         {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
     ),
     ToolSpec(
@@ -284,6 +284,43 @@ def click_words(line: str) -> str:
     word = (m.group(1) or m.group(2)).lower()
     verb = {"right": "rightclick", "left": "click", "double": "double"}[word]
     return verb + line[m.end() :]
+
+
+# A click on one thing Live named without the exact `@"name"` form. Only the
+# writing is mended: the name is looked up like any other. A digit, `(`, `#`
+# or `[` starts a position or an element, which stay as they are.
+_NAMED_CLICK = re.compile(r"^\s*(click|double(?:click)?|rightclick|move)\s+(?:on\s+)?(.+?)\s*$", re.I)
+_QUOTED = re.compile(r"""^@?\s*(?:"((?:[^"\\]|\\.)+)"|'([^']+)')\s*[.,;]?$""")
+_BARE = re.compile(r"^(@?)([^\W\d_][^\"@\\]{0,79}?)[.,;]?$")
+# Words that name nothing, a position, or a second step: never a target.
+_NO_NAME = re.compile(
+    r"^(?:here|there|it|this|that|left|right|middle|mouse)$|=|\d+\s*[, ]\s*\d+|\bthen\b"
+    r"|\band\s+(?:press|type|click|scroll|wait)\b",
+    re.I,
+)
+_CURLY = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+
+
+def named_click(line: str) -> str:
+    """`click "Save"`, `click @Save button` or `click @"Save".` ->
+    `click @"Save"`: a refused line costs another call to the model, about a
+    second. Any other line is unchanged."""
+    m = _NAMED_CLICK.match(click_words(line))
+    if not m:
+        return line
+    verb, rest = m.group(1), m.group(2)
+    if re.fullmatch(r"@?t\d+[.,;]?", rest, re.I):
+        return f"{verb} @{rest.strip('@.,;').lower()}"
+    if re.match(r"@?t\d+\b", rest, re.I):
+        return line  # a ref and an option: `click @t1 right`
+    if q := _QUOTED.match(rest) or _QUOTED.match(rest.translate(_CURLY)):
+        name = re.sub(r"\\(.)", r"\1", q.group(1)).replace('"', "'") if q.group(1) else q.group(2)
+    elif (b := _BARE.match(rest)) and not _NO_NAME.search(b.group(2)):
+        name = b.group(2)
+    else:
+        return line
+    name = name.strip()
+    return f'{verb} @"{name}"' if name else line
 
 
 def pressed_keys(lines: list[str]) -> list[str]:
@@ -939,9 +976,10 @@ class LiveAgent:
             f.target = target
         finds = _FINDS.get()
         if finds is not None:
+            missed = "miss:limit" if getattr(self.resolver, "limited", False) else "miss"
             # How sure it was (numbers only) tells a wrong click from a right one later.
             finds.append(
-                [f.via if f else "miss", round((time.perf_counter() - t0) * 1000), *([round(f.score, 2)] if f else [])]
+                [f.via if f else missed, round((time.perf_counter() - t0) * 1000), *([round(f.score, 2)] if f else [])]
             )
         return f
 
@@ -1108,7 +1146,10 @@ class LiveAgent:
                 near = (x, y) in found or await self._near_ref(x, y)
                 if not near:
                     hint = await self._nearby(x, y)
-                    return None, f"{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates.{hint}"
+                    return (
+                        None,
+                        f'{line!r}: name the target, not raw coordinates: click @"its name" (act finds it, no find first).{hint}',
+                    )
         return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -1121,7 +1162,7 @@ class LiveAgent:
         # model retry the whole batch and repeat the part that already ran.
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
-        batch = tuple(lines)  # the checked batch, unchanged across awaits
+        batch = tuple(named_click(str(line)) for line in lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:

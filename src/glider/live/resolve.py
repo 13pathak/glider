@@ -729,8 +729,26 @@ AX_POLL_S = 0.25
 # model can name the target otherwise instead of waiting.
 CHOOSE_TIMEOUT_S = 3.0
 GROUND_TIMEOUT_S = 7.0
+# Calls one lookup may make before its wait is over: the second is for a page
+# that finished loading after the first.
+EARLY_CALLS = 2
+LIMITED = "The screenshot lookup is over the API key's limit. Name the target as it is written on screen"
 # A close call is clicked only when the choice question is this sure.
 SURE = 0.6
+
+
+class _Early:
+    """A grounder call made while `find` still waits for the control."""
+
+    task: asyncio.Task | None = None
+    frame: Frame | None = None
+    changes = -1  # ring.changes when it looked
+    calls = 0
+    seen = -1  # ring.changes at the last look that found nothing
+
+    def cancel(self) -> None:
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
 
 
 class Resolver:
@@ -761,6 +779,7 @@ class Resolver:
         self.max_choices = max_choices
         self._why: dict[str, str] = {}
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.limited = False  # the last lookup's grounder was refused for quota (HTTP 429)
 
     def _miss(self, target: str, why: str = "") -> None:
         """Nothing to click. `why` (for the model, never the run log) is read
@@ -833,7 +852,8 @@ class Resolver:
         try:
             async with asyncio.timeout(GROUND_TIMEOUT_S):
                 return await self.grounder.locate(target, frame)
-        except Exception:
+        except Exception as exc:
+            self.limited = self.limited or getattr(exc, "status", None) == 429
             return None
 
     async def _matching_table(self, target: str, previous: ElementTable | None) -> None:
@@ -914,6 +934,30 @@ class Resolver:
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
+        early = _Early()
+        self.limited = False
+        try:
+            return await self._find(target, wait_s, early)
+        finally:
+            early.cancel()
+
+    def _start_early(self, early: _Early, target: str) -> None:
+        """Ask the grounder during the wait for a control to appear: it takes
+        seconds, and its answer counts only while the screen stays as it was.
+        Asked at the second look that finds nothing on an unchanged screen:
+        a call for a screen still loading would be spent for nothing."""
+        if self.grounder is None or self.ring is None:
+            return
+        changes = self.ring.changes  # before the frame: a newer frame only costs a second call
+        frame = self.frame()
+        settled, early.seen = early.seen == changes, changes
+        if frame is not None and settled and early.changes != changes and early.calls < EARLY_CALLS:
+            early.cancel()
+            early.calls += 1
+            early.changes, early.frame = changes, frame
+            early.task = asyncio.ensure_future(self._ground(target, frame))
+
+    async def _find(self, target: str, wait_s: float, early: _Early) -> Found | None:
         t0 = time.perf_counter()
         request = web_targets.request(target, live=True)
         desktop_request = None
@@ -994,6 +1038,8 @@ class Resolver:
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
+            if not (request and request.label == "like"):
+                self._start_early(early, target)
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
         if request and request.label == "like":
             # A Like nobody could name is never guessed from the choice or the pixels.
@@ -1004,11 +1050,15 @@ class Resolver:
         # grounder's point on the frame is used only when it does not.
         frame = self.frame()
         choose = asyncio.ensure_future(self._choose(target, cands)) if cands and self.chooser is not None else None
-        ground = (
-            asyncio.ensure_future(self._ground(target, frame))
-            if self.grounder is not None and frame is not None
-            else None
-        )
+        if early.task is not None and early.changes == self.ring.changes:
+            frame, ground = early.frame, early.task
+        else:
+            early.cancel()  # it looked at a screen that is gone
+            ground = (
+                asyncio.ensure_future(self._ground(target, frame))
+                if self.grounder is not None and frame is not None
+                else None
+            )
         try:
             if choose is not None:
                 c = await choose
@@ -1042,4 +1092,4 @@ class Resolver:
             for task in (choose, ground):
                 if task is not None and not task.done():
                     task.cancel()
-        return self._miss(target)
+        return self._miss(target, LIMITED if self.limited else "")
