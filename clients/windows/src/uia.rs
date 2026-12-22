@@ -64,6 +64,8 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    /// Scrolled out of its list or page, or in a closed panel. Optional.
+    pub const IS_OFFSCREEN: i32 = 30022;
     pub const CLASS_NAME: i32 = 30012;
     /// WindowPattern.IsModal.
     pub const WINDOW_IS_MODAL: i32 = 30077;
@@ -152,7 +154,37 @@ pub struct UiaElement {
     pub is_dialog: bool,
     /// UIA_WindowIsModalPropertyId.
     pub is_modal: bool,
+    /// UIA_IsOffscreenPropertyId.
+    pub is_offscreen: bool,
+    /// Nobody can click it where it is (`hide_unseen`).
+    pub unseen: bool,
     pub children: Vec<UiaElement>,
+}
+
+/// Where a control nobody can click goes in the frame: outside it, so the
+/// table leaves it out. What is under it is judged by itself. Set in `to_ax`,
+/// after the rects are mapped: on a monitor left of the main one, -1 on the
+/// screen is a point in the frame.
+const NOWHERE: [i64; 4] = [-1, -1, 0, 0];
+
+/// Take the controls the user cannot see out of the table: those the app says
+/// are off screen, and those another window of the same app covers
+/// (`covered`, asked for the middle of a control in screen pixels). A click on
+/// one lands on whatever is shown there instead. Texts, groups and dialogs
+/// stay: they say what a control is about. Rects are still screen pixels.
+pub fn hide_unseen(e: &mut UiaElement, covered: &dyn Fn(i64, i64) -> bool) {
+    let [x, y, w, h] = e.rect;
+    e.unseen = match role(e.control_type) {
+        "button" | "field" | "link" | "tab" | "menuitem" | "checkbox" | "radio" | "combobox" | "slider" => {
+            e.is_offscreen || covered(x + w / 2, y + h / 2)
+        }
+        // Their middle can be covered while the rest is in use.
+        "row" | "cell" => e.is_offscreen,
+        _ => false,
+    };
+    for c in &mut e.children {
+        hide_unseen(c, covered);
+    }
 }
 
 fn non_empty(s: &str) -> Option<String> {
@@ -185,7 +217,7 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
             pid: e.process_id,
             start_time,
         }),
-        rect: e.rect,
+        rect: if e.unseen { NOWHERE } else { e.rect },
         dialog: !e.is_password && is_dialog(e),
         children: if e.is_password {
             Vec::new()
@@ -370,6 +402,42 @@ mod tests {
         // Document is a whole web page or document.
         assert_eq!(role(control::DOCUMENT), "document");
         assert_eq!(role(control::EDIT), "field");
+    }
+
+    #[test]
+    fn controls_nobody_can_see_are_left_out_but_what_explains_them_stays() {
+        let el = |control_type, rect, is_offscreen| UiaElement {
+            control_type,
+            rect,
+            is_offscreen,
+            ..Default::default()
+        };
+        let mut root = el(control::WINDOW, [0, 0, 800, 600], true);
+        root.children = vec![
+            el(control::BUTTON, [10, 10, 80, 20], false),
+            el(control::BUTTON, [10, 40, 80, 20], true),
+            el(control::BUTTON, [410, 40, 80, 20], false), // under the other window
+            el(control::TEXT, [410, 70, 80, 20], true),
+            el(control::LIST_ITEM, [380, 100, 200, 20], false),
+            el(control::LIST_ITEM, [10, 100, 200, 20], true),
+        ];
+        root.children[5].children = vec![el(control::BUTTON, [20, 100, 20, 20], false)];
+        hide_unseen(&mut root, &|x, _| x >= 400);
+        // The monitor is left of and above the main one, shown at a third.
+        fn map(e: &mut UiaElement) {
+            e.rect = frame_rect(
+                e.rect.map(|v| v as f64),
+                [-1920.0, -1080.0, 3840.0, 2160.0],
+                [1280, 720],
+            );
+            e.children.iter_mut().for_each(map);
+        }
+        map(&mut root);
+        let root = to_ax(&root, &|_| Some(99));
+        assert_eq!(root.rect, [640, 360, 267, 200]);
+        let hidden: Vec<bool> = root.children.iter().map(|c| c.rect == NOWHERE).collect();
+        assert_eq!(hidden, [false, true, true, false, false, true]);
+        assert_ne!(root.children[5].children[0].rect, NOWHERE);
     }
 
     #[test]

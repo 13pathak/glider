@@ -4,7 +4,7 @@
 import asyncio
 
 from glider.decide.base import Answer
-from glider.live.resolve import Resolver, click_point, match_ax
+from glider.live.resolve import Resolver, best_match, click_point, match_ax
 
 # The kind of table Brave on x.com gives on Windows: browser tabs and
 # toolbar first, then the page.
@@ -153,8 +153,8 @@ def test_search_terms_only_go_to_clients_that_advertise_support():
 def test_identical_misses_skip_scoring_but_changed_controls_are_checked(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
-    score = Mock(wraps=match_ax)
-    monkeypatch.setattr("glider.live.resolve.match_ax", score)
+    score = Mock(wraps=best_match)
+    monkeypatch.setattr("glider.live.resolve.best_match", score)
     query = AsyncMock(side_effect=[TOOLBAR, [dict(c) for c in TOOLBAR], TABLE])
     r = Resolver(query, None, lambda: None)
     r._wait_for_retry = AsyncMock()

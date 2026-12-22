@@ -66,6 +66,8 @@ An act that returns ok is done, even if the screen takes a moment to show it: ne
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
+# A found position with no control behind it is used this long at most.
+REF_FRESH_S = 10.0
 # `scroll down` / `scroll up 3`: the page under the middle of the screen,
 # with no target to find. One step is about half a screen.
 PAGE_SCROLL = re.compile(r"^scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?\s*$", re.I)
@@ -166,6 +168,7 @@ def fail_kind(error: object) -> str:
     low = e.lower()
     for key, kind in (
         ("skipped: interrupted", "interrupted"),
+        ("ask which one", "unclear"),
         ("could not find", "not_found"),
         ("unknown ref", "unknown_ref"),
         ("not raw coordinates", "raw_coordinates"),
@@ -455,6 +458,9 @@ class LiveAgent:
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
+        # When each ref was found: (clock, frames changed so far).
+        self._ref_at: dict[str, tuple[float, int]] = {}
+        self._moved_t: float | None = None  # last scroll or key press sent
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -851,13 +857,57 @@ class LiveAgent:
 
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"
-        self.refs[key] = found
+        self._keep_ref(key, found)
         return key
+
+    def _keep_ref(self, key: str, found: Found) -> None:
+        self.refs[key] = found
+        self._ref_at[key] = (self.s.clock.now(), self.s.ring.changes)
+
+    def _still(self, key: str) -> bool:
+        """Nothing was done and nothing changed on screen since the ref was found."""
+        at, changes = self._ref_at.get(key, (float("-inf"), -1))
+        return (
+            changes == self.s.ring.changes
+            and (self.last_act_t is None or self.last_act_t < at)
+            and self.s.clock.now() - at <= REF_FRESH_S
+        )
+
+    async def _ref_now(self, key: str) -> tuple[Found | None, str | None]:
+        """A ref's target where it is now, never where it was."""
+        f = self.refs.get(key)
+        if f is None:
+            return None, f"unknown ref {key}"
+        at, changes = self._ref_at.get(key, (float("-inf"), -1))
+        scrolled = self._moved_t is not None and self._moved_t >= at
+        if changes != self.s.ring.changes and (self.last_act_t is None or self.last_act_t < at):
+            scrolled = True  # the screen changed and not by our doing: the user may have scrolled
+        now = await self.resolver.again(f, still=self._still(key), scrolled=scrolled)
+        if now is None:
+            return None, self._not_found(f.target or f.label, f"@{key} is no longer where it was")
+        if now is not f:
+            self._keep_ref(key, now)
+        return now, None
+
+    async def _near_ref(self, x: int, y: int) -> bool:
+        """(x, y) is on something found earlier that is still there."""
+        close = lambda f: abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX  # noqa: E731
+        key = next((k for k, f in reversed(self.refs.items()) if f.control is None and close(f)), None)
+        if key is None:
+            return False
+        now, _ = await self._ref_now(key)
+        return now is not None and now.control is None and close(now)
+
+    def _not_found(self, target: str, what: str = "") -> str:
+        why = getattr(self.resolver, "why_missed", lambda _: "")(target).rstrip(".")
+        what = what or f"could not find {target!r} on screen"
+        return f"{what}. {why}." if why else what
 
     async def tool_find(self, target: str = "") -> dict:
         f = await self._find(target, wait_s=0.6)
         if f is None:
-            return {"ok": True, "found": False, "target": target}
+            why = getattr(self.resolver, "why_missed", lambda _: "")(target)
+            return {"ok": True, "found": False, "target": target, **({"why": why} if why else {})}
         await self.s.emit(
             "ink.draw",
             shape="circle",
@@ -885,9 +935,14 @@ class LiveAgent:
         t0 = time.perf_counter()
         wait = self._find_wait() if wait_s is None else min(wait_s, self._find_wait())
         f = await self.resolver.find(target, wait_s=wait)
+        if f is not None and not f.target:
+            f.target = target
         finds = _FINDS.get()
         if finds is not None:
-            finds.append([f.via if f else "miss", round((time.perf_counter() - t0) * 1000)])
+            # How sure it was (numbers only) tells a wrong click from a right one later.
+            finds.append(
+                [f.via if f else "miss", round((time.perf_counter() - t0) * 1000), *([round(f.score, 2)] if f else [])]
+            )
         return f
 
     async def _nearby(self, x: int, y: int) -> str:
@@ -993,6 +1048,7 @@ class LiveAgent:
         resolved = line
         control = None
         matched = None
+        found: set[tuple[int, int]] = set()  # points looked up for this line
         spoken = web_targets.request(self.user_text) if getattr(self.resolver, "control_query", None) else None
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
@@ -1006,16 +1062,20 @@ class LiveAgent:
                 if desc:
                     # The model sometimes drops a qualifier or supplies its own
                     # ordinal. The user's words take precedence on a direct click.
-                    f = await self._find(self.user_text if spoken and verb == "click" else desc)
+                    asked = self.user_text if spoken and verb == "click" else desc
+                    f = await self._find(asked)
                     if f is None:
-                        return None, f"could not find {desc!r} on screen"
+                        return None, self._not_found(asked) if asked == desc else self._not_found(
+                            asked, f"could not find {desc!r} on screen"
+                        )
                     self._ref(f)
                 else:
-                    f = self.refs.get(m.group(3))
+                    f, err = await self._ref_now(m.group(3))
                     if f is None:
-                        return None, f"unknown ref {m.group(3)}"
-                if desc and f.element is not None and hasattr(self.s, "note_live_target"):
-                    # Found for this line: the safety check may name it.
+                        return None, err
+                found.add((f.x, f.y))
+                if f.element is not None and hasattr(self.s, "note_live_target"):
+                    # Read from the screen for this line: the safety check may name it.
                     self.s.note_live_target(f.x, f.y, f.element)
                 if f.control is not None:
                     control = f.control
@@ -1045,10 +1105,7 @@ class LiveAgent:
                 else [(p.args["x"], p.args["y"])]
             )
             for x, y in pts:
-                near = any(
-                    f.control is None and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
-                    for f in self.refs.values()
-                )
+                near = (x, y) in found or await self._near_ref(x, y)
                 if not near:
                     hint = await self._nearby(x, y)
                     return None, f"{line!r}: use find(target) then its ref (e.g. @t1), not raw coordinates.{hint}"
@@ -1107,6 +1164,8 @@ class LiveAgent:
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
+                    if isinstance(resolved, str) and resolved.split(maxsplit=1)[0] in ("scroll", "press"):
+                        self._moved_t = self.last_act_t
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
@@ -1131,9 +1190,12 @@ class LiveAgent:
             line = line.strip()
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
-                f = await self._find(desc) if desc else self.refs.get(m.group(3))
+                if desc:
+                    f, err = await self._find(desc), None
+                else:
+                    f, err = await self._ref_now(m.group(3))
                 if f is None:
-                    return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
+                    return {"ok": False, "error": err or self._not_found(desc)}
                 if desc:
                     self._ref(f)
                 line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]

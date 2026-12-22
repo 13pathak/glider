@@ -22,7 +22,9 @@ _SITE = re.compile(r"(?:https://)?(?:www\.|mobile\.)?(?:x|twitter)\.com(?:/[^ ]*
 _ITEM = r"post|tweet|article|row|item|card|result|product"
 # A Like whose item needs no reading: none named, "this post", "second post".
 PLAIN_ITEM = re.compile(rf"(?:(?:this|that|it)(?: (?:{_ITEM}))?|(?:{_ORDINAL})(?: visible)? (?:{_ITEM}))?")
-_AMBIGUOUS = "Which item? Give its position, author or a few words from it."
+AMBIGUOUS = "Which item? Give its position, author or a few words from it."
+# One item is "the one on screen" when it shows this many times more than any other.
+CLEAR_ITEM = 1.5
 _UNAVAILABLE = "I couldn't verify that control. Bring the item and its button into view."
 UNVERIFIED = "I pressed Like once but couldn't verify the result. Please check the post."
 ALREADY = "That post is already liked."
@@ -159,16 +161,33 @@ class Item:
         return any(name(c) == who and abs(c["y"] - h["y"]) < h["h"] for c in links)
 
 
-def choose(scope: str, items: list[Item], pointer: tuple[int, int] | None) -> Item:
+def on_screen(items: list[Item], doc: dict) -> Item | None:
+    """The item the user is looking at: the one that shows most of itself in
+    the page, only when no other comes close."""
+    top, bottom = doc["y"], doc["y"] + doc["h"]
+    shown = [max(0, min(i.box["y"] + i.box["h"], bottom) - max(i.box["y"], top)) for i in items]
+    best, second = sorted(shown, reverse=True)[:2]
+    return items[shown.index(best)] if best >= CLEAR_ITEM * max(second, 1) else None
+
+
+def choose(scope: str, items: list[Item], pointer: tuple[int, int] | None, doc: dict | None = None) -> Item:
     """Count items, including disabled, missing and already-pressed actions."""
     if not items:
         raise InstantError(_UNAVAILABLE)
+    if (
+        doc
+        and len(items) > 1
+        and re.fullmatch(rf"(?:(?:this|that|it)(?: (?:{_ITEM}))?)?", scope)
+        and not (scope and pointer)
+        and (item := on_screen(items, doc))
+    ):
+        return item
     if m := re.fullmatch(rf"(?:({_ORDINAL})(?: visible)? (?:{_ITEM})|(?:{_ITEM}) (?:number )?#?({_ORDINAL}))", scope):
         if any(
             a.box["y"] + a.box["h"] > b.box["y"] + 1 and a.box["x"] + a.box["w"] > b.box["x"]
             for a, b in zip(items, items[1:])
         ):
-            raise InstantError(_AMBIGUOUS)
+            raise InstantError(AMBIGUOUS)
         word = m[1] or m[2]
         if word in ("last", "bottom"):
             return items[-1]
@@ -187,11 +206,11 @@ def choose(scope: str, items: list[Item], pointer: tuple[int, int] | None) -> It
         phrase = re.sub(rf"^(?:{_ITEM}) (?:about |saying |that says |with (?:the )?(?:text )?)?", "", scope)
         phrase = re.sub(rf" (?:{_ITEM})$", "", phrase).strip("\"'“”")
         if not phrase:
-            raise InstantError(_AMBIGUOUS)
+            raise InstantError(AMBIGUOUS)
         pattern = re.compile(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)")
         items = [i for i in items if any(pattern.search(t) for t in i.text)]
     if len(items) != 1:
-        raise InstantError(_AMBIGUOUS if items else "I couldn't find that item on the page.")
+        raise InstantError(AMBIGUOUS if items else "I couldn't find that item on the page.")
     return items[0]
 
 
@@ -258,18 +277,18 @@ class Page:
         identity = ()
         if scope or like:
             items = [Item(b, [c for c in self.page if contains(b, *center(c))]) for b in boxes]
-            item = choose(scope, items, pointer)
+            item = choose(scope, items, pointer, self.doc)
             controls = [c for c in controls if contains(item.box, *center(c))]
             identity = (tuple(self.addresses), item.box["x"], item.box["y"], item.text)
             if not item.text:
                 raise InstantError(_UNAVAILABLE)
         if len(controls) != 1:
-            raise InstantError(_AMBIGUOUS if controls else _UNAVAILABLE)
+            raise InstantError(AMBIGUOUS if controls else _UNAVAILABLE)
         c = controls[0]
         if (scope or like) and sum(contains(box, *center(c)) for box in boxes) != 1:
             # A quoted post or a nested list can make an outer label appear
             # to own the inner action. A rectangle alone cannot resolve that.
-            raise InstantError(_AMBIGUOUS)
+            raise InstantError(AMBIGUOUS)
         if c.get("enabled") is False:
             raise InstantError("That control is disabled.")
         n = next(n for n, el in self.table.elements.items() if el is c)

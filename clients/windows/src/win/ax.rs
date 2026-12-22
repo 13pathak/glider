@@ -17,6 +17,7 @@ use glider_client_core::backend::{Accessibility, AxAction};
 use glider_client_core::privacy::{AxNode, TargetBinding};
 use glider_client_core::protocol::AxElement;
 use glider_client_core::protocol::brain::AxFocus;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -24,10 +25,11 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AriaRolePropertyId,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
     UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
 use windows::core::BSTR;
 
 use super::probe;
@@ -47,6 +49,7 @@ const _: () = {
     assert!(UIA_ClassNamePropertyId.0 == property::CLASS_NAME);
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
+    assert!(UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -93,6 +96,7 @@ impl WinAx {
             }
             // Optional. An unavailable ARIA role leaves groups unchanged.
             let _ = cache.AddProperty(UIA_AriaRolePropertyId);
+            let _ = cache.AddProperty(UIA_IsOffscreenPropertyId);
             cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
@@ -131,6 +135,7 @@ impl WinAx {
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
+                is_offscreen: cached_bool(e, property::IS_OFFSCREEN),
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
                     r.left as i64,
@@ -218,7 +223,8 @@ impl Accessibility for WinAx {
             .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
-        for hwnd in winlist::ax_windows(&classes) {
+        let shown = winlist::ax_windows(&classes);
+        for &hwnd in &shown {
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
@@ -231,6 +237,18 @@ impl Accessibility for WinAx {
                 Err(_) => continue, // closed between the list and the read
             };
             let mut e = self.read(&root, false, 0)?;
+            // What a click there would reach. Another app's window does not
+            // count: in Background mode the target may be behind one.
+            let covered = |x: i64, y: i64| {
+                let at = POINT {
+                    x: x as i32,
+                    y: y as i32,
+                };
+                // SAFETY: plain window queries; a null window has no root.
+                let top = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }.0 as isize;
+                top != hwnd && shown.contains(&top)
+            };
+            uia::hide_unseen(&mut e, &|x, y| shown.len() > 1 && covered(x, y));
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
