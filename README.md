@@ -280,8 +280,7 @@ cargo test --manifest-path clients/Cargo.toml --workspace --exclude glider-linux
 ```
 
 [clients/windows/README.md](clients/windows/README.md) describes the Windows
-app in detail and [clients/windows/HANDOFF.md](clients/windows/HANDOFF.md)
-records what has been done and what is next.
+app in detail.
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rules that keep Glider safe to
 run on people's machines; report security problems privately
 ([SECURITY.md](SECURITY.md)).
