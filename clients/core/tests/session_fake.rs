@@ -299,8 +299,8 @@ fn the_pointer_hears_labels_and_where_each_action_lands() {
             }),
         ]
     );
-    // What Glider says, and Live's finished transcripts, go to the bubble;
-    // a transcript still being heard does not.
+    // What Glider says, Live's finished answers and when the user speaks are
+    // shown; what the user said is not.
     seen.borrow_mut().clear();
     brain.say("say", json!({"text": "Opening your notes"}));
     brain.say(
@@ -315,15 +315,19 @@ fn the_pointer_hears_labels_and_where_each_action_lands() {
         "live.transcript",
         json!({"role": "agent", "text": "Done.", "final": true}),
     );
-    for _ in 0..4 {
+    brain.say("live.activity", json!({"who": "user", "active": true}));
+    brain.say("live.activity", json!({"who": "agent", "active": true}));
+    brain.say("live.activity", json!({"who": "user", "active": false}));
+    for _ in 0..7 {
         c.pump(T).unwrap();
     }
     assert_eq!(
         *seen.borrow(),
         vec![
             PointerEvent::Said("Opening your notes".into()),
-            PointerEvent::Heard("open my notes".into()),
-            PointerEvent::Said("Done.".into()),
+            PointerEvent::Replied("Done.".into()),
+            PointerEvent::Hearing(true),
+            PointerEvent::Hearing(false),
         ]
     );
 }

@@ -34,7 +34,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quo
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import desktops, numbers, scroll
+from . import desktops, numbers, scroll, shot
 from .ear import Ear
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
@@ -45,6 +45,14 @@ from .said import name_of, unsaid, unsaid_key
 DESKTOP_HELP = (
     """
 Windows desktops ("switch desktop", "next desktop", "desktop 2") are not browser tabs: act(["desktop switch"]), act(["desktop next"]), act(["desktop previous"]) or act(["desktop 2"]), never ctrl+tab or win keys.
+"""
+    if sys.platform == "win32"
+    else ""
+)
+
+SHOT_HELP = (
+    """
+Screenshots: act(["screenshot"]) saves the whole screen. For a part of a page, act(['screenshot from cursor to "last words"']) or act(['screenshot from "first words" to "last words"']), with words as they stand on the screen ("from here" or "from there" is the cursor). They go to Pictures > Screenshots and to the clipboard, ready to paste. Never say you cannot take one, and take one only when asked.
 """
     if sys.platform == "win32"
     else ""
@@ -74,7 +82,7 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 In a browser use its keys, never toolbar clicks: {"ctrl" if sys.platform != "darwin" else "cmd"}+t new tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+l address bar, {"ctrl" if sys.platform != "darwin" else "cmd"}+r reload, {"alt+left" if sys.platform != "darwin" else "cmd+["} back, ctrl+tab / ctrl+shift+tab next / previous tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+shift+t reopen a closed tab. Extension buttons sit next to them and can be named anything.
-{DESKTOP_HELP}
+{DESKTOP_HELP}{SHOT_HELP}
 Close a pop-up, menu or compose box with press escape (or its close button); never press ctrl+w or ctrl+f4 unless the user asks to close a tab: they close the whole tab.
 
 An act that returns ok is done, even if the screen takes a moment to show it: never send the same act again unless the user asks.
@@ -152,6 +160,7 @@ OFFERED_S = 25.0
 # The model may call for words already done here this long after; it repeats
 # itself for seconds (seen 6 s after "hide numbers"). New speech ends this.
 EAR_FIRST_S = 12.0
+SHOT_SAVED = "Screenshot saved and copied"
 EAR_DID = "Already done: Glider heard the user itself and did it. End your turn without acting."
 # Words count toward "the user said so" for this long; their transcript is
 # waited for this many tenths of a second.
@@ -582,6 +591,7 @@ class LiveAgent:
         self._ear_did: float | None = None  # when it last did what the user said
         self._ear_text = ""
         self._last_desktop = float("-inf")  # when the model last switched one
+        self._last_shot = float("-inf")  # when the model last took a screenshot
         self._said: list[tuple[float, str]] = []  # what the user said lately
         self.offline = getattr(backend, "offline", False) is True
         self._misses = 0  # lookups that found nothing since the user last spoke
@@ -1294,6 +1304,61 @@ class LiveAgent:
             await asyncio.sleep(0.1)
         return f"{line} (error: Windows is still on desktop {(desktops.where() or at)[0]})"
 
+    async def _screenshot(self, ask: shot.Ask) -> str:
+        """Save the screen, or the part of it between two ends. The caller
+        holds the acting turn."""
+        s = self.s
+        failed = lambda why: f"{ask.line} (error: {why})"  # noqa: E731
+        frame = s.ring.newest()
+        display = s.display_rect(frame) if frame is not None and s.takes_shots() else None
+        if display is None:
+            return failed("screenshots work only while Glider sees the whole screen and may use it")
+        ends = None
+        if ask.end is not None:
+            wide, high = (display[2] - display[0]) / frame.width, (display[3] - display[1]) / frame.height
+            ends = []
+            for end in (ask.start, ask.end):
+                if end == shot.CURSOR:
+                    at = shot.cursor()
+                    if at is None or not (display[0] <= at[0] < display[2] and display[1] <= at[1] < display[3]):
+                        return failed("the mouse is not on this screen; say the first words instead")
+                    x, y = at[0] - display[0], at[1] - display[1]
+                    ends.append((x, y, x, y))
+                    continue
+                found = await self._text_ready(end)
+                if found is None:
+                    return failed("this app does not say where its text is; take the whole screen instead")
+                rects = [
+                    (
+                        round(spot[0][0] * wide),
+                        round(spot[0][1] * high),
+                        round((spot[-1][0] + spot[-1][2]) * wide),
+                        round((spot[-1][1] + spot[-1][3]) * high),
+                    )
+                    for spot in found[0]
+                ]
+                if not rects:
+                    return failed(f'"{end}" does not show on the screen now; both ends must')
+                # The last words: the first place below where it starts.
+                below = [r for r in rects if ends and r[3] > ends[0][1]]
+                ends.append((below or rects)[0])
+        try:
+            path = await asyncio.to_thread(shot.take, display, ends)
+        except Exception as exc:
+            return failed(f"the screenshot was not saved: {type(exc).__name__}")
+        return f"{ask.line} (ok, saved as {path.name} and copied)"
+
+    async def _text_ready(self, words: str):
+        """Where `words` show. A browser starts to say where its text is when
+        it is first asked."""
+        found = await self.s.text_spots(words)
+        for wait in TEXT_READY_S:
+            if found is not None:
+                break
+            await asyncio.sleep(wait)
+            found = await self.s.text_spots(words)
+        return found
+
     # ------------------------------------------------------------------- scroll
     async def _wheel(self, x: int, y: int, px: int) -> str | None:
         out = await self.s.live_act([f"scroll {x} {y} 0 {px}"])
@@ -1365,10 +1430,23 @@ class LiveAgent:
         ask = desktops.command(text) if cmd is None and s.platform == "windows" else None
         lately = self._last_way[1] if self._last_way and s.clock.now() - self._last_way[0] < SCROLL_ON_S else None
         way = scroll.command(text, lately) if cmd is None and ask is None else None
+        snap = shot.command(text) if cmd is None and ask is None and way is None and s.takes_shots() else None
         if self.offline:
             await s.emit("live.transcript", role="user", text=text[-400:], final=True)
-            if cmd is None and ask is None and way is None:
+            if cmd is None and ask is None and way is None and snap is None:
                 return await self._offline_command(text)
+        if snap is not None:
+            if self._last_shot > started:
+                return  # the model was quicker
+            self._ear_did = s.clock.now()
+            async with self.act_lock:
+                with s.live_turn() as held:
+                    status = await self._screenshot(snap) if held else "busy: another action is running"
+            ok = not act_failed(status)
+            self._ear_did = s.clock.now()
+            self._log_here("live_shot", ok, "ear", started, part=False)
+            await s.emit("say", text=SHOT_SAVED if ok else ear_says(status))
+            return
         if way is not None:
             if self._model_scrolled > started:
                 return  # the model was quicker
@@ -1824,7 +1902,7 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         # The checked batch, unchanged across awaits.
-        own = lambda line: numbers.line(line) or desktops.line(line)  # noqa: E731
+        own = lambda line: numbers.line(line) or desktops.line(line) or shot.line(line)  # noqa: E731
         batch = tuple(str(line) if own(str(line)) else named_click(str(line)) for line in lines)
         done: list[str] = []
         denials = self.denials
@@ -1874,6 +1952,16 @@ class LiveAgent:
                         self._log_here("live_desktop", not act_failed(status), "model", None)
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
+                        continue
+                    if (snap := shot.line(line)) and self.s.platform == "windows":
+                        status = await self._screenshot(snap)
+                        self._last_shot = self.s.clock.now()
+                        done.append(status)
+                        ok = not act_failed(status)
+                        self._log_here("live_shot", ok, "model", None, part=snap.end is not None)
+                        if not ok:
+                            return {"ok": False, "done": done, "error": status}
+                        await self.s.emit("say", text=SHOT_SAVED)
                         continue
                     if (m := PAGE_SCROLL.match(line.strip())) and m[1].lower() in ("up", "down"):
                         little = self._scroll_px == LITTLE_SCROLL_PX

@@ -1750,6 +1750,24 @@ class Session:
         the client says where posts are, and Glider really scrolls."""
         return self.shows_numbers() and self.platform == "windows" and self.mode == "drive"
 
+    def takes_shots(self) -> bool:
+        """Whether a screenshot can be saved (live/shot.py): on this computer,
+        where Glider really acts and the whole screen is shared."""
+        return self.platform == "windows" and self.mode == "drive" and not self.local and not self.private_capture
+
+    def display_rect(self, frame) -> tuple[int, int, int, int] | None:
+        """The display `frame` shows, in the screen's own pixels: left, top,
+        right, bottom. None for a frame of a part of it."""
+        d = self.displays.get(frame.meta.get("display"))
+        if not d or frame.meta.get("region"):
+            return None
+        try:
+            x, y = (round(float(v)) for v in d["origin"][:2])
+            w, h = round(float(d["width_pt"])), round(float(d["height_pt"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (x, y, x + w, y + h) if w > 0 and h > 0 else None
+
     async def areas(self, full: bool = False) -> list[dict] | None:
         """The page in front and the posts in it, in frame px; `full`: its
         controls too, which takes longer. None: no answer."""

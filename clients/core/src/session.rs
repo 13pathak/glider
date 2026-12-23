@@ -125,10 +125,12 @@ pub enum PointerEvent {
     ClearShapes,
     /// "Show numbers": all the numbers on screen from now on (none: they go).
     Numbers(Vec<NumberMark>),
-    /// What Glider says: a `say` line, or Live's finished spoken answer.
+    /// What Glider says: a `say` line, for the user to read.
     Said(String),
-    /// What Live heard the user say (a finished transcript).
-    Heard(String),
+    /// Live's finished spoken answer. Often only "On it": see the client.
+    Replied(String),
+    /// The user started (true) or stopped speaking to Live.
+    Hearing(bool),
 }
 
 /// A control's number and where the control is, in global points.
@@ -854,13 +856,10 @@ impl<T: Transport> Client<T> {
                 self.said.push(s.text.clone());
                 self.show(PointerEvent::Said(s.text.clone()));
             }
-            BrainEvent::LiveTranscript(t) if t.is_final == Some(true) => {
-                let text = t.text.clone();
-                self.show(match t.role {
-                    brain::Speaker::Agent => PointerEvent::Said(text),
-                    brain::Speaker::User => PointerEvent::Heard(text),
-                });
+            BrainEvent::LiveTranscript(t) if t.is_final == Some(true) && t.role == brain::Speaker::Agent => {
+                self.show(PointerEvent::Replied(t.text.clone()));
             }
+            BrainEvent::LiveActivity(a) if a.who == brain::Speaker::User => self.show(PointerEvent::Hearing(a.active)),
             BrainEvent::InkDraw(ink) => {
                 if let Some(e) = self.frames.back().and_then(|(_, m)| ink_event(ink, m)) {
                     self.show(e);

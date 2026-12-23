@@ -14,16 +14,15 @@ use glider_client_core::session::PointerEvent;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateCompatibleDC, CreateDIBSection, CreateFontW,
-    DIB_RGB_COLORS, DT_CALCRECT, DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    DeleteDC, DeleteObject, DrawTextW, FW_MEDIUM, FW_SEMIBOLD, GdiFlush, GetDC, GetTextExtentPoint32W, HBITMAP, HDC,
-    HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW,
+    FW_MEDIUM, GdiFlush, GetDC, HBITMAP, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-use crate::pointer::{self, Bubble, BubbleKind, Look, Motion, Pose, Scene};
+use crate::pointer::{self, Bubble, Look, Motion, Pose, Scene, Status, Symbol};
 
 const TIMER: usize = 1;
 /// About 60 frames a second while the pointer is shown.
@@ -36,7 +35,9 @@ thread_local! {
 struct Pointer {
     hwnd: HWND,
     motion: Motion,
-    look: Look,
+    status: Status,
+    /// The symbol now in the window, and its step.
+    symbol: (Symbol, u32),
     bubble: Option<Bubble>,
     /// The tray's "Show Glider's pointer" box.
     enabled: bool,
@@ -115,7 +116,8 @@ pub fn create(instance: windows::Win32::Foundation::HINSTANCE) -> Result<(), Str
             *p.borrow_mut() = Some(Pointer {
                 hwnd,
                 motion: Motion::new((0.0, 0.0)),
-                look: Look::Idle,
+                status: Status::new(),
+                symbol: (Symbol::None, 0),
                 bubble: None,
                 enabled: true,
                 shown: false,
@@ -140,7 +142,7 @@ pub fn show() {
         let cursor = cursor();
         let scale = scale_at(cursor);
         p.motion = Motion::new(pointer::rest_for(cursor, scale));
-        p.look = Look::Idle;
+        p.status = Status::new();
         p.bubble = None;
         p.shown = true;
         p.placed = None;
@@ -193,6 +195,7 @@ pub fn event(e: PointerEvent) {
     if let PointerEvent::Numbers(marks) = &e {
         // Asked for by the user: shown with the pointer switched off too.
         let at = marks.first().map(|m| (m.x, m.y)).unwrap_or_default();
+        with(|p| p.status.answered());
         return super::numbers::show(marks, scale_at(at));
     }
     with(|p| {
@@ -202,12 +205,9 @@ pub fn event(e: PointerEvent) {
         let now = p.now();
         match e {
             PointerEvent::Label(label) => {
-                let look = Look::of(&label);
-                if look != p.look {
-                    p.look = look;
-                    p.dirty = true;
-                }
+                p.status.look(Look::of(&label), now);
             }
+            PointerEvent::Hearing(active) => p.status.hearing(active, now),
             PointerEvent::Target { x, y, click } => {
                 let scale = scale_at((x, y));
                 p.motion.fly((x, y), now, scale, pointer::HOLD_S, click);
@@ -215,7 +215,7 @@ pub fn event(e: PointerEvent) {
             PointerEvent::Point { x, y, label } => {
                 let scale = scale_at((x, y));
                 p.motion.fly((x, y), now, scale, pointer::POINT_HOLD_S, false);
-                if let Some(b) = label.and_then(|l| Bubble::new(&l, BubbleKind::Said, now)) {
+                if let Some(b) = label.and_then(|l| Bubble::new(&l, now)) {
                     p.bubble = Some(b);
                     p.dirty = true;
                 }
@@ -227,12 +227,16 @@ pub fn event(e: PointerEvent) {
             PointerEvent::ClearShapes => super::ink::clear(),
             PointerEvent::Numbers(_) => {}
             PointerEvent::Said(text) => {
-                p.bubble = Bubble::new(&text, BubbleKind::Said, now);
+                p.status.answered();
+                p.bubble = Bubble::new(&text, now);
                 p.dirty = true;
             }
-            PointerEvent::Heard(text) => {
-                p.bubble = Bubble::new(&text, BubbleKind::Heard, now);
-                p.dirty = true;
+            PointerEvent::Replied(text) => {
+                p.status.answered();
+                if pointer::worth_reading(&text) {
+                    p.bubble = Bubble::new(&text, now);
+                    p.dirty = true;
+                }
             }
         }
     });
@@ -265,6 +269,10 @@ impl Pointer {
             self.dirty = true;
         }
         super::ink::tick(now);
+        let symbol = self.status.symbol(now);
+        if (symbol, symbol.step(now)) != self.symbol {
+            self.dirty = true;
+        }
         let still = self.motion.pose(now).at_rest() && self.motion.ripple(now).is_none();
         // The scale follows the monitor the tip is on; in flight the drop
         // leans and trails, and a ripple grows, so every frame is drawn.
@@ -287,7 +295,9 @@ impl Pointer {
         let pose = self.motion.pose(now);
         self.dirty = false;
         let ripple = self.motion.ripple(now);
-        self.drawn = draw(self.look, self.bubble.as_ref(), &pose, ripple, self.motion.tip, scale).ok();
+        let symbol = self.status.symbol(now);
+        self.symbol = (symbol, symbol.step(now));
+        self.drawn = draw(self.symbol, self.bubble.as_ref(), &pose, ripple, self.motion.tip, scale).ok();
         self.placed = None;
         self.place();
     }
@@ -333,7 +343,7 @@ const INK: windows::Win32::Foundation::COLORREF = windows::Win32::Foundation::CO
 /// The picture in a DIB the layered window shows: GDI measures and draws
 /// the text, `pointer::picture` everything else.
 fn draw(
-    look: Look,
+    (symbol, step): (Symbol, u32),
     bubble: Option<&Bubble>,
     pose: &Pose,
     ripple: Option<f64>,
@@ -349,19 +359,12 @@ fn draw(
             return Err("CreateCompatibleDC failed".into());
         }
         let at_rest = pose.at_rest();
-        let label_font = font(scale, 12.0, FW_SEMIBOLD.0 as i32);
         let bubble_font = font(scale, 13.5, FW_MEDIUM.0 as i32);
-        let old_font = SelectObject(dc, label_font.into());
-        let word: Vec<u16> = look.word().encode_utf16().collect();
-        let mut extent = SIZE::default();
-        if at_rest && !word.is_empty() {
-            let _ = GetTextExtentPoint32W(dc, &word, &mut extent);
-        }
+        let old_font = SelectObject(dc, bubble_font.into());
         let said: Vec<u16> = bubble.map(|b| b.text.encode_utf16().collect()).unwrap_or_default();
         let wrap = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
         let mut bubble_size = None;
-        if at_rest && let Some(b) = bubble {
-            SelectObject(dc, bubble_font.into());
+        if at_rest && bubble.is_some() {
             let mut r = RECT {
                 left: 0,
                 top: 0,
@@ -370,14 +373,14 @@ fn draw(
             };
             let mut text = said.clone();
             DrawTextW(dc, &mut text, &mut r, wrap | DT_CALCRECT);
-            bubble_size = Some((b.kind, r.right - r.left, r.bottom - r.top));
+            bubble_size = Some((r.right - r.left, r.bottom - r.top));
         }
         let pic = pointer::picture(
             &Scene {
-                look,
+                symbol,
+                step,
                 pose,
                 tip,
-                pill_text_width: extent.cx,
                 bubble: bubble_size,
                 ripple,
             },
@@ -397,7 +400,6 @@ fn draw(
         };
         let release_fonts = |dc: HDC| {
             SelectObject(dc, old_font);
-            let _ = DeleteObject(label_font.into());
             let _ = DeleteObject(bubble_font.into());
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -420,22 +422,9 @@ fn draw(
             right: r,
             bottom: b,
         };
-        if let Some(r) = pic.pill_text {
-            SelectObject(dc, label_font.into());
-            let mut text = word.clone();
-            DrawTextW(
-                dc,
-                &mut text,
-                &mut rect(r),
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-        }
         if let Some(r) = pic.bubble_text {
-            SelectObject(dc, bubble_font.into());
             let mut text = said.clone();
             DrawTextW(dc, &mut text, &mut rect(r), wrap);
-        }
-        if pic.pill_text.is_some() || pic.bubble_text.is_some() {
             let _ = GdiFlush();
             pointer::restore_alpha(pixels, &pic.opaque);
         }

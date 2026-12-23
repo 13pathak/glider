@@ -38,8 +38,32 @@ OpenRouter or a model on your own machine.
 - **Limit access.** By default Drive can work across apps. To restrict it
   to one app, open **Settings** and enter its executable name, such as
   `notepad.exe`. The footer shows the current scope.
-- **Follow along.** Glider’s orange pointer shows where it acts. Reopen
-  the window to see progress under **Activity** or click **Stop**.
+- **Follow along.** Glider has its own orange pointer. It shows where Glider
+  acts, and [the symbol in it](#what-the-pointer-shows) what it is doing.
+  Reopen the window to see everything that was said and done under
+  **Activity** or click **Stop**.
+
+### What the pointer shows
+
+<p align="center">
+  <img src="assets/pointer-symbols.png" width="760" alt="Glider's pointer in nine states: listening, hearing you, working it out, acting, needs you, paused, moving, clicked here, and something to read">
+</p>
+
+| You see | It means | What you can do |
+|---|---|---|
+| **Three short bars** | Live voice is on and Glider is listening. | Say what you want, such as "scroll down". |
+| **Bars that move** | It hears you. | Finish your sentence. |
+| **Three dots** | It is working out what you asked for, or looking for the button. | Wait a moment. |
+| **Lightning bolt** | It is clicking, typing, scrolling or pressing keys. | Watch. Press **Esc twice** to stop it. |
+| **Yellow, exclamation mark** | It needs your permission for the next step. | Choose **Allow** or **No**. |
+| **Yellow, two bars** | The task was stopped. | Ask for something new. |
+| **A trail of dots** | The pointer is moving to where it acts next. | |
+| **A ring at the tip** | It clicked there. | |
+| **Words beside it** | A question, a problem or an answer. | Read it, and answer if it asks. |
+
+The pointer is not your mouse: clicks go through it, and it is never in a
+screenshot. To hide it, open **Settings** and clear **Show Glider’s pointer
+and drawings**.
 
 ### Picking a button on a web page
 
@@ -152,6 +176,11 @@ sometimes too often:
   "scroll to the top" work too. Live scrolls on only when you ask ("keep
   scrolling", "till the end").
 - **Windows desktops.** "Switch desktop", "next desktop" or "desktop 2".
+- **Screenshots.** "Take a screenshot" saves the whole screen; "take a
+  screenshot from here to *the last words*" saves that part of a page, from
+  the mouse pointer down, as wide as its column. Both ends must be on the
+  screen. The picture goes to Pictures > Screenshots and the clipboard, not
+  to any service, and Glider's pointer and numbers are not in it.
 - **Browser keys, not toolbar clicks.** New tab is Ctrl+T, the address bar
   Ctrl+L, back Alt+Left; a click aimed at the new-tab button is turned into
   Ctrl+T, so it never lands on an extension.

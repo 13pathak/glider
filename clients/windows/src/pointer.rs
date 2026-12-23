@@ -1,7 +1,7 @@
 //! Glider's own on-screen pointer, the Windows port of the macOS
 //! companion ("the Drop", app/Sources/GliderClient/UI): an orange drop
-//! whose tip is where Glider acts, with a small label for the brain's
-//! state and a bubble for what Glider says (or, in Live, what it heard).
+//! whose tip is where Glider acts, with a white symbol in it for what Glider
+//! is doing and, only when there is something to read, a bubble.
 //! It flies to each action's spot on an arc that bows up the screen, leaning
 //! into the flight with a fading trail. It is independent of the user's own
 //! mouse: it appears beside it when a task starts, then stays where it last
@@ -36,15 +36,8 @@ const MAX_TILT: f64 = 40.0;
 const TRAIL_SAMPLES: usize = 12;
 const TRAIL_STEP_S: f64 = 0.022;
 
-/// The label pill, in points from the tip, to the right of the drop.
-const PILL: (f64, f64) = (28.0, 2.0);
-pub const PILL_H: f64 = 22.0;
-/// From the pill's left edge to the start of the text (dot and gaps).
-const PILL_TEXT_X: f64 = 22.0;
-const PILL_RIGHT_PAD: f64 = 10.0;
-const DOT: (f64, f64, f64) = (12.0, 11.0, 3.5); // x, y in the pill, radius
-/// The bubble, in points from the tip: below the pill.
-const BUBBLE: (f64, f64) = (28.0, 28.0);
+/// The bubble, in points from the tip: beside the drop.
+const BUBBLE: (f64, f64) = (28.0, 0.0);
 const BUBBLE_PAD: (f64, f64) = (10.0, 7.0);
 const BUBBLE_RADIUS: f64 = 10.0;
 /// The widest a bubble's text may be, in points.
@@ -54,7 +47,7 @@ const BUBBLE_MAX_CHARS: usize = 220;
 /// Room for the soft shadow around the shapes.
 const MARGIN: f64 = 4.0;
 
-/// What the drop shows, from the brain's `computer.label.updated` labels.
+/// What the brain is doing, from its `computer.label.updated` labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
     Idle,
@@ -76,49 +69,227 @@ impl Look {
             _ => Look::Idle,
         }
     }
+}
 
-    /// The label's text ("" shows no pill).
-    pub fn word(self) -> &'static str {
+/// The white symbol inside the drop: what Glider does now, without a word
+/// beside it that would cover the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Symbol {
+    None,
+    /// Three short bars: it listens.
+    Bars,
+    /// The bars move: it hears the user.
+    Hearing,
+    /// Three dots, one after the other larger: it works out what to do.
+    Dots,
+    /// A lightning bolt: it acts.
+    Bolt,
+    /// An exclamation mark in a yellow drop: it waits for the user.
+    Alert,
+    Pause,
+}
+
+impl Symbol {
+    /// The steps the symbol moves through, [`STEPS_PER_S`] a second.
+    fn steps(self) -> u32 {
         match self {
-            Look::Idle => "",
-            Look::Listening => "Listening",
-            Look::Thinking => "Thinking",
-            Look::Working => "Working",
-            Look::Waiting => "Waiting for you",
-            Look::Paused => "Paused",
+            Symbol::Hearing => 4,
+            Symbol::Dots => 3,
+            _ => 1,
         }
+    }
+
+    pub fn step(self, now: f64) -> u32 {
+        (now.max(0.0) * STEPS_PER_S) as u32 % self.steps()
     }
 
     /// The drop's gradient, light (top left) to deep (bottom right), as RGB:
     /// the macOS palette's canopy, or hold while it waits for the user.
     pub fn colours(self) -> [u32; 3] {
         match self {
-            Look::Waiting | Look::Paused => [0xF6C040, 0xF2A600, 0xD48A00],
+            Symbol::Alert | Symbol::Pause => [0xF6C040, 0xF2A600, 0xD48A00],
             _ => [0xFF8F61, 0xFF6233, 0xE34A1C],
         }
+    }
+
+    /// How far `p` is outside the symbol, in points from the circle's
+    /// centre (negative: inside).
+    fn distance(self, step: u32, p: (f64, f64)) -> f64 {
+        // An upright bar with round ends.
+        let bar = |x: f64, y: f64, half: f64, r: f64| (p.0 - x).hypot(((p.1 - y).abs() - half).max(0.0)) - r;
+        let dot = |x: f64, y: f64, r: f64| (p.0 - x).hypot(p.1 - y) - r;
+        match self {
+            Symbol::None => f64::INFINITY,
+            Symbol::Bars => bar(-3.6, 0.0, 0.9, 1.05)
+                .min(bar(0.0, 0.0, 2.6, 1.05))
+                .min(bar(3.6, 0.0, 0.9, 1.05)),
+            Symbol::Hearing => {
+                const HALF: [[f64; 3]; 4] = [[1.0, 4.4, 2.4], [3.2, 2.6, 4.0], [4.0, 4.2, 1.2], [2.2, 1.6, 3.4]];
+                let h = HALF[step as usize % 4];
+                bar(-3.6, 0.0, h[0], 1.05)
+                    .min(bar(0.0, 0.0, h[1], 1.05))
+                    .min(bar(3.6, 0.0, h[2], 1.05))
+            }
+            Symbol::Dots => {
+                let r = |n: u32| if n == step % 3 { 1.8 } else { 1.05 };
+                dot(-4.0, 0.0, r(0)).min(dot(0.0, 0.0, r(1))).min(dot(4.0, 0.0, r(2)))
+            }
+            Symbol::Bolt => polygon(&BOLT, p) - 0.3,
+            Symbol::Alert => bar(0.0, -1.7, 2.5, 1.25).min(dot(0.0, 4.4, 1.4)),
+            Symbol::Pause => bar(-2.3, 0.0, 2.9, 1.2).min(bar(2.3, 0.0, 2.9, 1.2)),
+        }
+    }
+}
+
+const STEPS_PER_S: f64 = 6.0;
+const BOLT: [(f64, f64); 6] = [
+    (1.6, -6.0),
+    (-3.6, 1.0),
+    (-0.5, 1.0),
+    (-1.6, 6.0),
+    (3.6, -1.2),
+    (0.5, -1.2),
+];
+
+/// The signed distance from `p` to a polygon's outline (negative inside).
+fn polygon(corners: &[(f64, f64)], p: (f64, f64)) -> f64 {
+    let mut nearest = f64::INFINITY;
+    let mut inside = false;
+    for (i, a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let (wx, wy) = (p.0 - a.0, p.1 - a.1);
+        let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+        nearest = nearest.min((wx - ex * t).hypot(wy - ey * t));
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < ex * (p.1 - a.1) / ey + a.0 {
+            inside = !inside;
+        }
+    }
+    if inside { -nearest } else { nearest }
+}
+
+/// An act can be over in 5 ms: the bolt shows this long at least.
+const ACTED_S: f64 = 0.7;
+/// After the user stopped speaking, the dots show until something happens,
+/// and this long at most (a noise asks for nothing).
+const THINKING_S: f64 = 8.0;
+/// Speech that never ends was not speech.
+const HEARING_S: f64 = 20.0;
+
+/// Which symbol shows, from what the session reports.
+#[derive(Debug, Clone, Copy)]
+pub struct Status {
+    look: Look,
+    hearing: Option<f64>,
+    /// When the user stopped speaking, until Glider did or said something.
+    asked: Option<f64>,
+    acted: Option<f64>,
+}
+
+impl Status {
+    pub fn new() -> Status {
+        Status {
+            look: Look::Idle,
+            hearing: None,
+            asked: None,
+            acted: None,
+        }
+    }
+
+    pub fn look(&mut self, look: Look, now: f64) {
+        if self.look == Look::Working && look != Look::Working {
+            self.acted = Some(now);
+            self.asked = None;
+        }
+        self.look = look;
+    }
+
+    pub fn hearing(&mut self, active: bool, now: f64) {
+        if active {
+            self.hearing = Some(now);
+            self.asked = None;
+        } else if self.hearing.take().is_some() {
+            self.asked = Some(now);
+        }
+    }
+
+    /// Glider answered, or showed what was asked for: nothing is pending.
+    pub fn answered(&mut self) {
+        self.asked = None;
+    }
+
+    pub fn symbol(&self, now: f64) -> Symbol {
+        let within = |since: Option<f64>, s: f64| since.is_some_and(|t| now - t < s);
+        match self.look {
+            Look::Waiting => Symbol::Alert,
+            Look::Paused => Symbol::Pause,
+            Look::Working => Symbol::Bolt,
+            _ if within(self.acted, ACTED_S) => Symbol::Bolt,
+            _ if within(self.hearing, HEARING_S) => Symbol::Hearing,
+            Look::Thinking => Symbol::Dots,
+            _ if within(self.asked, THINKING_S) => Symbol::Dots,
+            Look::Listening => Symbol::Bars,
+            Look::Idle => Symbol::None,
+        }
+    }
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Status::new()
     }
 }
 
 // ------------------------------------------------------------------ bubble
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BubbleKind {
-    /// What Glider says (a `say` line, Live's spoken answer).
-    Said,
-    /// What Live heard the user say.
-    Heard,
+/// Whether Live's spoken answer has to be read. Windows plays no voice, so a
+/// question, a refusal or an answer must show; "On it" and "Scrolling down
+/// for you..." say what the symbol shows, and only cover the page. When in
+/// doubt it shows; the tray's Activity box keeps every word.
+pub fn worth_reading(text: &str) -> bool {
+    let t = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = t
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    const PROBLEM: [&str; 16] = [
+        "not", "no", "cannot", "unable", "sorry", "which", "what", "where", "who", "error", "failed", "wrong", "busy",
+        "but", "only", "blocked",
+    ];
+    if t.contains('?') || words.iter().any(|w| w.ends_with("n't") || PROBLEM.contains(w)) {
+        return true;
+    }
+    const AGREED: [&str; 14] = [
+        "ok",
+        "okay",
+        "done",
+        "sure",
+        "right",
+        "got",
+        "understood",
+        "alright",
+        "all",
+        "great",
+        "yes",
+        "certainly",
+        "absolutely",
+        "perfect",
+    ];
+    let trails_off = t.ends_with("...") || t.ends_with('…');
+    let agrees = words.first().is_none_or(|w| AGREED.contains(w));
+    let figures = t.contains(|c: char| c.is_ascii_digit());
+    !(trails_off && words.len() <= 16 || agrees && !figures && words.len() <= 8)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bubble {
     pub text: String,
-    pub kind: BubbleKind,
     pub start: f64,
 }
 
 impl Bubble {
     /// None for empty text. Long text is cut with an ellipsis.
-    pub fn new(text: &str, kind: BubbleKind, now: f64) -> Option<Bubble> {
+    pub fn new(text: &str, now: f64) -> Option<Bubble> {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() {
             return None;
@@ -129,21 +300,14 @@ impl Bubble {
         } else {
             text
         };
-        Some(Bubble { text, kind, start: now })
+        Some(Bubble { text, start: now })
     }
 
-    /// Said: long enough to read (macOS: 3 s, plus a little per word); heard:
-    /// 6 s, unless something newer replaces it first.
+    /// Long enough to read (macOS: 3 s, plus a little per word).
     pub fn expired(&self, now: f64) -> bool {
-        let read = match self.kind {
-            BubbleKind::Said => {
-                let chars = self.text.chars().count() as f64;
-                let words = self.text.split(' ').count() as f64;
-                (0.022 * chars).min(0.9) + 3.0 + 0.04 * words + 0.4
-            }
-            BubbleKind::Heard => 6.0,
-        };
-        now > self.start + read
+        let chars = self.text.chars().count() as f64;
+        let words = self.text.split(' ').count() as f64;
+        now > self.start + (0.022 * chars).min(0.9) + 3.0 + 0.04 * words + 0.4
     }
 }
 
@@ -394,30 +558,26 @@ pub fn rest_for(cursor: (f64, f64), scale: f64) -> (f64, f64) {
 
 /// What one picture shows. Text is measured by GDI first: sizes in pixels.
 pub struct Scene<'a> {
-    pub look: Look,
+    pub symbol: Symbol,
+    /// The symbol's step (`Symbol::step`).
+    pub step: u32,
     pub pose: &'a Pose,
     /// The tip on screen (pixels): the trail's dots are placed from it.
     pub tip: (f64, f64),
-    /// The label word's width; 0 or a pose in flight: no pill.
-    pub pill_text_width: i32,
-    /// The bubble's kind and its wrapped text's width and height; shown
-    /// only at rest.
-    pub bubble: Option<(BubbleKind, i32, i32)>,
+    /// The bubble's wrapped text's width and height; shown only at rest.
+    pub bubble: Option<(i32, i32)>,
     /// The click ripple's progress, around the tip.
     pub ripple: Option<f64>,
 }
 
 /// The picture for a layered window: premultiplied BGRA, top-down rows.
-/// `opaque` marks the pill's and bubble's fully opaque pixels: GDI draws the
-/// text there and clears their alpha, which [`restore_alpha`] gives back.
+/// `opaque` marks the bubble's fully opaque pixels: GDI draws the text there and clears their alpha, which [`restore_alpha`] gives back.
 pub struct Picture {
     pub width: usize,
     pub height: usize,
     pub bgra: Vec<u8>,
     pub opaque: Vec<bool>,
-    /// Where the label's and the bubble's text go, in pixels: left, top,
-    /// right, bottom.
-    pub pill_text: Option<[i32; 4]>,
+    /// Where the bubble's text goes, in pixels: left, top, right, bottom.
     pub bubble_text: Option<[i32; 4]>,
     /// The tip, in pixels from the picture's top left.
     pub tip: (i32, i32),
@@ -476,29 +636,14 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
     for (c, r, _) in &dots {
         bounds = union(bounds, [c.0 - r, c.1 - r, c.0 + r, c.1 + r]);
     }
-    let pill = (resting && scene.pill_text_width > 0).then(|| RoundBox {
-        x: PILL.0,
-        y: PILL.1,
-        w: PILL_TEXT_X + scene.pill_text_width as f64 / scale + PILL_RIGHT_PAD,
-        h: PILL_H,
-        r: PILL_H / 2.0,
+    let bubble = scene.bubble.filter(|_| resting).map(|(w, h)| RoundBox {
+        x: BUBBLE.0,
+        y: BUBBLE.1,
+        w: w as f64 / scale + 2.0 * BUBBLE_PAD.0,
+        h: h as f64 / scale + 2.0 * BUBBLE_PAD.1,
+        r: BUBBLE_RADIUS,
     });
-    if let Some(b) = pill {
-        bounds = union(bounds, [b.x, b.y, b.x + b.w, b.y + b.h]);
-    }
-    let bubble = scene.bubble.filter(|_| resting).map(|(kind, w, h)| {
-        (
-            kind,
-            RoundBox {
-                x: BUBBLE.0,
-                y: BUBBLE.1,
-                w: w as f64 / scale + 2.0 * BUBBLE_PAD.0,
-                h: h as f64 / scale + 2.0 * BUBBLE_PAD.1,
-                r: BUBBLE_RADIUS,
-            },
-        )
-    });
-    if let Some((_, b)) = bubble {
+    if let Some(b) = bubble {
         bounds = union(bounds, [b.x, b.y, b.x + b.w, b.y + b.h]);
     }
     let ring = scene
@@ -525,7 +670,7 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
         opaque: vec![false; width * height],
     };
     let aa = 0.5 / scale; // half a pixel, in points
-    let [hi, mid, deep] = scene.look.colours();
+    let [hi, mid, deep] = scene.symbol.colours();
     // The drop in its own space: undo the lean and the size, about the tip.
     let (sin, cos) = pose.tilt.to_radians().sin_cos();
     let size = pose.size.max(0.01);
@@ -535,12 +680,12 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
     };
     let drop_d = move |p: (f64, f64)| drop_distance(to_drop(p)) * size;
 
-    // Shadows, 1 pt lower, under the drop and the boxes.
+    // Shadows, 1 pt lower, under the drop and the bubble.
     let shadow = |d: f64| 0.22 * (1.0 - smooth(d, 0.0, 2.5));
     c.paint(grow(drop_bounds, 3.0), |p| {
         Some(([0.0; 3], shadow(drop_d((p.0, p.1 - 1.0)))))
     });
-    for b in pill.iter().chain(bubble.iter().map(|(_, b)| b)) {
+    if let Some(b) = bubble {
         c.paint(grow([b.x, b.y, b.x + b.w, b.y + b.h], 3.0), |p| {
             Some(([0.0; 3], 0.6 * shadow(b.distance((p.0, p.1 - 1.0)))))
         });
@@ -571,28 +716,8 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
             },
         );
     }
-    let mut boxes: Vec<(RoundBox, u32)> = Vec::new();
-    if let Some(b) = pill {
-        boxes.push((b, 0xFFFFFF));
-    }
-    if let Some((kind, b)) = bubble {
-        boxes.push((b, if kind == BubbleKind::Said { 0xFFFFFF } else { 0xF2F3F5 }));
-    }
-    for (b, fill) in &boxes {
-        c.paint_box(*b, *fill, aa);
-    }
-    if let Some(b) = pill {
-        // The state dot, in the drop's colour.
-        let (dx, dy) = (b.x + DOT.0, b.y + DOT.1);
-        c.paint(
-            [dx - DOT.2 - 1.0, dy - DOT.2 - 1.0, dx + DOT.2 + 1.0, dy + DOT.2 + 1.0],
-            |p| {
-                let d = (p.0 - dx).hypot(p.1 - dy) - DOT.2;
-                let a = coverage(d, aa);
-                (a > 0.0).then_some((rgb(mid), a))
-            },
-        );
-        c.unmark([dx - DOT.2 - 1.0, dy - DOT.2 - 1.0, dx + DOT.2 + 1.0, dy + DOT.2 + 1.0]);
+    if let Some(b) = bubble {
+        c.paint_box(b, 0xFFFFFF, aa);
     }
     // The drop: a white rim, then the gradient body.
     c.paint(grow(drop_bounds, 2.0), |p| {
@@ -614,6 +739,15 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
         };
         Some((body, a))
     });
+    // The symbol, in white, leaning with the drop.
+    if scene.symbol != Symbol::None {
+        c.paint(drop_bounds, |p| {
+            let q = to_drop(p);
+            let d = scene.symbol.distance(scene.step, (q.0 - CENTRE.0, q.1 - CENTRE.1)) * size;
+            let a = coverage(d, aa);
+            (a > 0.0).then_some(([1.0; 3], a))
+        });
+    }
 
     let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
         [
@@ -623,10 +757,9 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
             (y1 * scale - origin.1).round() as i32,
         ]
     };
-    let pill_text = pill.map(|b| rect(b.x + PILL_TEXT_X, b.y, b.x + b.w - PILL_RIGHT_PAD / 2.0, b.y + b.h));
-    let bubble_text = bubble.map(|(_, b)| {
+    let bubble_text = bubble.map(|b| {
         let [l, t, _, _] = rect(b.x + BUBBLE_PAD.0, b.y + BUBBLE_PAD.1, 0.0, 0.0);
-        let (w, h) = scene.bubble.map(|(_, w, h)| (w, h)).unwrap_or((0, 0));
+        let (w, h) = scene.bubble.unwrap_or((0, 0));
         [l, t, l + w, t + h]
     });
     let mut bgra = vec![0u8; width * height * 4];
@@ -641,7 +774,6 @@ pub fn picture(scene: &Scene, scale: f64) -> Picture {
         height,
         bgra,
         opaque: c.opaque,
-        pill_text,
         bubble_text,
         tip: ((-origin.0) as i32, (-origin.1) as i32),
     }
@@ -695,13 +827,6 @@ impl Canvas {
             if inside >= 1.0 {
                 self.opaque[i] = true;
             }
-        }
-    }
-
-    /// Keep text off these pixels' alpha fix (the state dot).
-    fn unmark(&mut self, b: Bounds) {
-        for (i, _) in self.pixels(b) {
-            self.opaque[i] = false;
         }
     }
 }
@@ -780,12 +905,12 @@ fn over(px: &mut [f64; 4], colour: [f64; 3], alpha: f64) {
 mod tests {
     use super::*;
 
-    fn scene<'a>(look: Look, pose: &'a Pose, pill: i32, bubble: Option<(BubbleKind, i32, i32)>) -> Scene<'a> {
+    fn scene<'a>(symbol: Symbol, pose: &'a Pose, bubble: Option<(i32, i32)>) -> Scene<'a> {
         Scene {
-            look,
+            symbol,
+            step: 0,
             pose,
             tip: (500.0, 400.0),
-            pill_text_width: pill,
             bubble,
             ripple: None,
         }
@@ -800,12 +925,111 @@ mod tests {
     }
 
     #[test]
-    fn labels_map_to_looks_and_words() {
+    fn labels_map_to_looks() {
         assert_eq!(Look::of("Working"), Look::Working);
-        assert_eq!(Look::of("Waiting for you").word(), "Waiting for you");
+        assert_eq!(Look::of("Waiting for you"), Look::Waiting);
         assert_eq!(Look::of("something else"), Look::Idle);
-        assert_eq!(Look::Idle.word(), "");
-        assert_ne!(Look::Waiting.colours(), Look::Working.colours());
+        assert_ne!(Symbol::Alert.colours(), Symbol::Bolt.colours());
+    }
+
+    #[test]
+    fn the_symbol_follows_a_spoken_request() {
+        let mut s = Status::new();
+        assert_eq!(s.symbol(0.0), Symbol::None);
+        s.look(Look::Listening, 1.0);
+        assert_eq!(s.symbol(1.0), Symbol::Bars);
+        s.hearing(true, 2.0);
+        assert_eq!(s.symbol(2.5), Symbol::Hearing);
+        s.hearing(false, 3.0);
+        assert_eq!(s.symbol(3.1), Symbol::Dots, "it works out what to do");
+        // An act takes 5 ms: the bolt is still seen.
+        s.look(Look::Working, 4.0);
+        assert_eq!(s.symbol(4.0), Symbol::Bolt);
+        s.look(Look::Listening, 4.005);
+        assert_eq!(s.symbol(4.5), Symbol::Bolt);
+        assert_eq!(s.symbol(4.8), Symbol::Bars, "done, not thinking again");
+        // Answered without an act; a noise; speech that never ends.
+        s.hearing(true, 5.0);
+        s.hearing(false, 6.0);
+        s.answered();
+        assert_eq!(s.symbol(6.1), Symbol::Bars);
+        s.hearing(true, 7.0);
+        s.hearing(false, 8.0);
+        assert_eq!(s.symbol(15.9), Symbol::Dots);
+        assert_eq!(s.symbol(16.1), Symbol::Bars);
+        s.hearing(true, 20.0);
+        assert_eq!(s.symbol(41.0), Symbol::Bars);
+        // It waits for the user whatever else goes on.
+        s.look(Look::Waiting, 42.0);
+        assert_eq!(s.symbol(42.0), Symbol::Alert);
+        s.look(Look::Paused, 43.0);
+        assert_eq!(s.symbol(43.0), Symbol::Pause);
+    }
+
+    #[test]
+    fn only_words_that_must_be_read_are_shown() {
+        for quiet in [
+            "Going into full screen mode...",
+            "Got it, clicking right here...",
+            "Moving down the page…",
+            "Done.",
+            "Okay, opening it now.",
+            "Understood, let's go on.",
+            "",
+        ] {
+            assert!(!worth_reading(quiet), "{quiet}");
+        }
+        for shown in [
+            "I'm ready, where would you like me to click?",
+            "Which one, 4 or 7?",
+            "I can't do that here, but I can show you where it is.",
+            "I can\u{2019}t find it...",
+            "Sorry, that did not work...",
+            "It is half past five.",
+            "Right, it is 5:30.",
+            "The article says that two studies disagree about the dose.",
+        ] {
+            assert!(worth_reading(shown), "{shown}");
+        }
+    }
+
+    #[test]
+    fn every_symbol_is_its_own_and_stays_in_the_drop() {
+        let all = [
+            Symbol::Bars,
+            Symbol::Hearing,
+            Symbol::Dots,
+            Symbol::Bolt,
+            Symbol::Alert,
+            Symbol::Pause,
+        ];
+        let rest = Pose::rest();
+        let plain = picture(&scene(Symbol::None, &rest, None), 1.25);
+        let mut seen: Vec<Vec<u8>> = vec![plain.bgra.clone()];
+        for symbol in all {
+            for step in 0..symbol.steps() {
+                for a in 0..72 {
+                    let (sin, cos) = (a as f64 * 5.0).to_radians().sin_cos();
+                    assert!(
+                        symbol.distance(step, (8.0 * cos, 8.0 * sin)) > 0.5,
+                        "{symbol:?} {step} leaves the drop"
+                    );
+                }
+                let mut s = scene(symbol, &rest, None);
+                s.step = step;
+                let p = picture(&s, 1.25);
+                assert_eq!(
+                    (p.width, p.height),
+                    (plain.width, plain.height),
+                    "no more room than the drop"
+                );
+                assert!(!seen.contains(&p.bgra), "{symbol:?} {step} looks like another");
+                seen.push(p.bgra);
+            }
+        }
+        assert_eq!(Symbol::Dots.step(0.0), 0);
+        assert_eq!(Symbol::Dots.step(0.2), 1);
+        assert_eq!(Symbol::Bars.step(9.9), 0, "a still symbol costs no redraw");
     }
 
     #[test]
@@ -882,28 +1106,25 @@ mod tests {
     }
 
     #[test]
-    fn at_rest_the_picture_has_the_drop_the_pill_and_the_bubble() {
+    fn at_rest_the_picture_has_the_drop_and_the_bubble() {
         let rest = Pose::rest();
-        let p = picture(&scene(Look::Working, &rest, 60, None), 1.5);
+        let p = picture(&scene(Symbol::None, &rest, None), 1.5);
         assert_eq!(p.bgra.len(), p.width * p.height * 4);
         let centre = at(&p, 1.5, (13.0, 13.0));
         assert_eq!(centre[3], 255);
         assert!(centre[2] > 200 && centre[0] < 100, "orange: red high, blue low");
         assert_eq!(at(&p, 1.5, (-3.0, 24.0))[3], 0, "beside the drop's point: nothing");
-        let [l, t, r, b] = p.pill_text.unwrap();
-        assert!(l > p.tip.0 && r <= p.width as i32 && t >= 0 && b <= p.height as i32 && r - l >= 60);
-        assert!(p.opaque[((t + b) / 2) as usize * p.width + l as usize + 10]);
-        assert!(p.bubble_text.is_none());
-        // With a bubble: it sits below the pill and the picture grows.
-        let with = picture(&scene(Look::Working, &rest, 60, Some((BubbleKind::Said, 200, 40))), 1.5);
+        assert!(p.bubble_text.is_none() && p.opaque.iter().all(|o| !o));
+        assert!(
+            at(&picture(&scene(Symbol::Bars, &rest, None), 1.5), 1.5, (13.0, 13.0))[0] > 240,
+            "white bars"
+        );
+        // With a bubble: it sits beside the drop and the picture grows.
+        let with = picture(&scene(Symbol::Bars, &rest, Some((200, 40))), 1.5);
         let [bl, bt, br, bb] = with.bubble_text.unwrap();
-        assert!(bt > with.pill_text.unwrap()[3] && br - bl == 200 && bb - bt == 40);
-        assert!(with.height > p.height && bb <= with.height as i32);
+        assert!(bl > with.tip.0 + 37 && br - bl == 200 && bb - bt == 40);
+        assert!(with.width > p.width && bb <= with.height as i32);
         assert!(with.opaque[((bt + bb) / 2) as usize * with.width + (bl + 5) as usize]);
-        // No word: no pill.
-        let idle = picture(&scene(Look::Idle, &rest, 0, None), 1.0);
-        assert!(idle.pill_text.is_none() && idle.width < p.width);
-        assert!(idle.opaque.iter().all(|o| !o));
     }
 
     #[test]
@@ -913,18 +1134,15 @@ mod tests {
         let pose = f.pose(t);
         let tip = f.point_at(t);
         let s = Scene {
-            look: Look::Working,
+            symbol: Symbol::Bolt,
+            step: 0,
             pose: &pose,
             tip,
-            pill_text_width: 60,
-            bubble: Some((BubbleKind::Said, 100, 20)),
+            bubble: Some((100, 20)),
             ripple: None,
         };
         let p = picture(&s, 1.0);
-        assert!(
-            p.pill_text.is_none() && p.bubble_text.is_none(),
-            "no pill or bubble in flight"
-        );
+        assert!(p.bubble_text.is_none(), "no bubble in flight");
         // The tip is on the drop's outline whatever the lean.
         assert!(at(&p, 1.0, (1.5, 1.5))[3] > 0 || at(&p, 1.0, (0.5, 0.5))[3] > 0);
         // The newest trail dot is painted, behind the drop.
@@ -936,10 +1154,7 @@ mod tests {
     #[test]
     fn gdi_text_gets_its_alpha_back_only_in_the_boxes() {
         let rest = Pose::rest();
-        let p = picture(
-            &scene(Look::Listening, &rest, 50, Some((BubbleKind::Heard, 80, 18))),
-            1.0,
-        );
+        let p = picture(&scene(Symbol::Bars, &rest, Some((80, 18))), 1.0);
         let mut px = p.bgra.clone();
         for i in 0..p.opaque.len() {
             px[i * 4 + 3] = 0;
@@ -973,7 +1188,7 @@ mod tests {
         assert!(m.ripple(t + 0.59).is_some() && m.ripple(t + 0.61).is_none());
         // The ring is drawn around the tip, under the drop.
         let rest = Pose::rest();
-        let mut s = scene(Look::Working, &rest, 0, None);
+        let mut s = scene(Symbol::None, &rest, None);
         s.ripple = Some(0.5);
         let p = picture(&s, 1.0);
         let ring_r = 13.0 * (0.4 + 1.2 * 0.5);
@@ -983,14 +1198,14 @@ mod tests {
 
     #[test]
     fn bubbles_say_enough_then_go() {
-        assert!(Bubble::new("   ", BubbleKind::Said, 0.0).is_none());
-        let b = Bubble::new("  Opening   your  notes ", BubbleKind::Said, 10.0).unwrap();
+        assert!(Bubble::new("   ", 0.0).is_none());
+        let b = Bubble::new("  Opening   your  notes ", 10.0).unwrap();
         assert_eq!(b.text, "Opening your notes");
         assert!(!b.expired(13.0) && b.expired(15.0));
-        let long = Bubble::new(&"word ".repeat(100), BubbleKind::Heard, 0.0).unwrap();
+        let long = Bubble::new(&"word ".repeat(100), 0.0).unwrap();
         assert_eq!(long.text.chars().count(), BUBBLE_MAX_CHARS);
         assert!(long.text.ends_with('…'));
-        assert!(!long.expired(5.9) && long.expired(6.1));
+        assert!(!long.expired(5.0) && long.expired(9.0));
     }
 }
 
@@ -998,7 +1213,8 @@ mod tests {
 mod look_at {
     use super::*;
 
-    /// Writes the pictures as raw BGRA with their sizes, to look at by eye:
+    /// Writes the pictures as raw BGRA with their sizes, to look at by eye
+    /// (assets/pointer-symbols.png is made of them, at GLIDER_POINTER_SCALE=4):
     /// `cargo test -p glider-windows --lib look_at -- --ignored`.
     #[test]
     #[ignore]
@@ -1009,43 +1225,48 @@ mod look_at {
         let f = Flight::plan((100.0, 600.0), (900.0, 300.0), 0.0, 1.5);
         let t = f.duration * 0.45;
         let flying = f.pose(t);
+        let scale: f64 = std::env::var("GLIDER_POINTER_SCALE").map_or(1.5, |s| s.parse().unwrap());
+        let still = |symbol, step, bubble| Scene {
+            symbol,
+            step,
+            pose: &rest,
+            tip: (0.0, 0.0),
+            bubble,
+            ripple: None,
+        };
         let shots = [
+            ("1-bars", still(Symbol::Bars, 0, None)),
+            ("2-hearing", still(Symbol::Hearing, 0, None)),
+            ("2-hearing-b", still(Symbol::Hearing, 2, None)),
+            ("3-dots", still(Symbol::Dots, 0, None)),
+            ("4-bolt", still(Symbol::Bolt, 0, None)),
+            ("5-alert", still(Symbol::Alert, 0, None)),
+            ("6-pause", still(Symbol::Pause, 0, None)),
             (
-                "rest",
+                "7-bubble",
+                still(Symbol::Bars, 0, Some(((116.0 * scale) as i32, (18.0 * scale) as i32))),
+            ),
+            (
+                "9-clicked",
                 Scene {
-                    look: Look::Working,
-                    pose: &rest,
-                    tip: (0.0, 0.0),
-                    pill_text_width: 80,
-                    bubble: Some((BubbleKind::Said, 300, 40)),
-                    ripple: None,
+                    ripple: Some(0.35),
+                    ..still(Symbol::Bolt, 0, None)
                 },
             ),
             (
-                "waiting",
+                "8-flying",
                 Scene {
-                    look: Look::Waiting,
-                    pose: &rest,
-                    tip: (0.0, 0.0),
-                    pill_text_width: 150,
-                    bubble: None,
-                    ripple: Some(0.3),
-                },
-            ),
-            (
-                "flying",
-                Scene {
-                    look: Look::Working,
+                    symbol: Symbol::Bolt,
+                    step: 0,
                     pose: &flying,
                     tip: f.point_at(t),
-                    pill_text_width: 80,
                     bubble: None,
                     ripple: None,
                 },
             ),
         ];
         for (name, scene) in shots {
-            let p = picture(&scene, 1.5);
+            let p = picture(&scene, scale);
             std::fs::write(format!("{dir}/{name}-{}x{}.bgra", p.width, p.height), &p.bgra).unwrap();
         }
         use glider_client_core::session::{Shape, ShapeKind};

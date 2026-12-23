@@ -540,6 +540,20 @@ Checked live on the user's desktop:
       ctrl+tab for it. Windows' registry says which desktop shows, so a switch
       that did not happen is reported.
     - Not done: learning per site ("scroll less here"), gliding by itself.
+15. **Symbols instead of words, and screenshots (23 Dec).**
+    - The pointer's label ("Listening") and the bubble with what Live heard
+      covered the page. A white symbol in the drop says it now
+      (`pointer::Status` and `Symbol`). An act is over in 5 ms, so the bolt
+      stays 0.7 s; the dots start when the user stops speaking.
+    - Windows plays no agent voice ("not in this skeleton"), so the bubble is
+      the only way to ask or to refuse. `pointer::worth_reading` shows
+      questions, refusals and answers, not "On it..."; in doubt it shows. The
+      Activity box has every word.
+    - `live/shot.py`: the model had said "I can't capture screenshots".
+      "Take a screenshot" is heard here; a part ("from there to <words>") is
+      the model's `screenshot from cursor to "<words>"`. Taken by the brain
+      at the screen's own size (GDI), as wide as the text column.
+    - Not done: a part longer than the screen.
 9. Smaller items:
    - Readable command lines in the log, not cmd ids.
    - Run the pinned toolchain and `make test-protocol`.
