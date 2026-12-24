@@ -26,6 +26,7 @@ pub fn read(target: &str) -> Result<Option<String>, String> {
     // SAFETY: a NUL-terminated name and a valid out pointer.
     match unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) } {
         Err(e) if is_missing(&e) => Ok(None),
+        Ok(()) if found.is_null() => Ok(None),
         Err(e) => Err(format!(
             "Could not read the saved key from Windows Credential Manager: {e}"
         )),
