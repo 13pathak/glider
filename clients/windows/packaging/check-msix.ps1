@@ -13,6 +13,8 @@
     and stays up;
   - glider-windows, by name, starts the bundled brain, captures the screen and
     finishes a dry run with the built-in demo model (no key, no network);
+  - a (made-up) key in Windows Credential Manager, where the tray's Settings
+    save it, reaches that brain and is not printed;
   - the consent file lands in the user's real ~/.glider, not in a private copy;
   - removing the package takes the entry and the command away.
 
@@ -58,6 +60,7 @@ $Work = Join-Path ([IO.Path]::GetTempPath()) ("glider-msix-" + [guid]::NewGuid()
 New-Item -ItemType Directory -Path $Work | Out-Null
 $Cert = $null
 $Package = $null
+$KeyTarget = "Glider/GEMINI_API_KEY" # saved_key.rs, TARGET
 try {
   Write-Host "sign a copy and install it"
   $Cert = New-SelfSignedCertificate -Type Custom -Subject $Identity.Publisher -KeyUsage DigitalSignature `
@@ -112,9 +115,25 @@ try {
   if ($Code -ne 0) { throw "glider-windows ended with $Code" }
   if (-not ($Said -match "Starting the bundled brain")) { throw "glider-windows did not start the bundled brain" }
   if ($Said -match "sent no frame") { throw "the installed app could not capture the screen" }
-  if (-not ($Said -match "dry run finished")) { throw "the demo model's dry run did not finish" }
+  if (-not ($Said -match "say: This is a dry run") -or $Said -match "ok=false") { throw "the demo model's dry run failed" }
   if (-not (Test-Path -LiteralPath $Consent)) { throw "the consent was not kept in $Consent" }
+
+  Write-Host "a key saved in Windows Credential Manager reaches the installed app's brain"
+  # As the tray's Settings save it. Not a real key, and the brain's Gemini
+  # address is a closed port on this machine, so nothing leaves it.
+  Remove-Item -Path "env:GLIDER_PROVIDER"
+  $env:GLIDER_GEMINI_BASE_URL = "http://127.0.0.1:9"
+  & cmdkey.exe "/generic:$KeyTarget" /user:Glider /pass:not-a-real-key | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "cmdkey could not save the test key" }
+  $ErrorActionPreference = "Continue"
+  $Said = @(& $Alias --text "try the demo" --yes --seconds 10 2>&1 | ForEach-Object { "$_" })
+  $ErrorActionPreference = "Stop"
+  $Said | ForEach-Object { Write-Host "  $_" }
+  if (-not ($Said -match "uses GEMINI_API_KEY, saved in Glider's Settings")) { throw "the brain did not get the saved key" }
+  if ($Said -match "not-a-real-key") { throw "the key was printed" }
 } finally {
+  & cmdkey.exe "/delete:$KeyTarget" | Out-Null
+  Remove-Item -Path "env:GLIDER_GEMINI_BASE_URL" -ErrorAction SilentlyContinue
   Remove-Item -Path "env:GLIDER_PROVIDER" -ErrorAction SilentlyContinue
   if ($Package) { Remove-AppxPackage -Package $Package.PackageFullName }
   if ($Cert) {

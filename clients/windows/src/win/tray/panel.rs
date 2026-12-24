@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 
 const WIDTH: i32 = 608;
-const HEIGHT: i32 = 446;
+const HEIGHT: i32 = 490;
 const PAPER: u32 = 0xf7f7f5;
 const WHITE: u32 = 0xffffff;
 const INK: u32 = 0x20232b;
@@ -17,6 +17,8 @@ const ORANGE: u32 = 0xff663b;
 thread_local! {
     static SETTINGS: Cell<bool> = const { Cell::new(false) };
     static QUESTION: Cell<bool> = const { Cell::new(false) };
+    /// A key is in Credential Manager: Settings says so, never showing it.
+    static KEY_SAVED: Cell<bool> = const { Cell::new(false) };
     static SHORTCUT: Cell<bool> = const { Cell::new(true) };
     static FONTS: Cell<[HFONT; 4]> = Cell::new([HFONT::default(); 4]);
 }
@@ -26,6 +28,17 @@ pub(super) fn settings_open() -> bool {
 }
 pub(super) fn shortcut_unavailable() {
     SHORTCUT.set(false);
+}
+
+pub(super) fn key_saved(saved: bool) {
+    KEY_SAVED.set(saved);
+    if let Some(ui) = UI.get() {
+        // SAFETY: controls this thread owns.
+        unsafe {
+            let _ = EnableWindow(ui.key_remove, saved);
+            let _ = InvalidateRect(Some(ui.key), None, true);
+        }
+    }
 }
 
 pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
@@ -63,6 +76,11 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
             tab | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0,
             ID_LOG,
         )?;
+        let key_label = child(w!("STATIC"), "Gemini key", 0, -1)?;
+        let key = child(w!("EDIT"), "", tab | (ES_AUTOHSCROLL | ES_PASSWORD) as u32, ID_KEY)?;
+        let key_save = button("Save", ID_KEY_SAVE)?;
+        let key_remove = button("Remove", ID_KEY_REMOVE)?;
+        let key_page = button("Get a key", ID_KEY_PAGE)?;
         let private_label = child(w!("STATIC"), "Limit to one app (optional)", 0, -1)?;
         let private = child(w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, ID_PRIVATE)?;
         let safety_label = child(w!("STATIC"), "Safety checks", 0, -1)?;
@@ -82,7 +100,7 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
         let prompt = child(w!("STATIC"), "", 0x80, -1)?; // SS_NOPREFIX preserves ampersands
         let allow = child(w!("BUTTON"), "Allow", BS_OWNERDRAW as u32, ID_ALLOW)?;
         let deny = child(w!("BUTTON"), "No", BS_OWNERDRAW as u32, ID_DENY)?;
-        for field in [request, private] {
+        for field in [request, private, key] {
             let _ = windows::Win32::UI::Shell::SetWindowSubclass(field, Some(edit_hint), 1, 0);
         }
         for (label, _, _) in tray::SAFETY_CHOICES {
@@ -92,6 +110,7 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
         SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(0)), None);
         SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
         let _ = EnableWindow(stop, false);
+        let _ = EnableWindow(key_remove, false);
         let ui = Ui {
             window,
             heading,
@@ -101,6 +120,11 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
             stop,
             settings,
             log,
+            key_label,
+            key,
+            key_save,
+            key_remove,
+            key_page,
             private_label,
             private,
             safety_label,
@@ -119,7 +143,7 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
     Ok(())
 }
 
-// A cue for the two single-line edits, including on machines using
+// A cue for the single-line edits, including on machines using
 // Common Controls v5. It is never part of the user's request.
 unsafe extern "system" fn edit_hint(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     // SAFETY: installed on our edit controls only. A WM_PRINTCLIENT DC
@@ -130,11 +154,11 @@ unsafe extern "system" fn edit_hint(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: 
             let _ = InvalidateRect(Some(h), None, true);
         }
         if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && GetWindowTextLengthW(h) == 0 {
-            let request = GetDlgCtrlID(h) == ID_REQUEST;
-            let (hint, font) = if request {
-                ("Try “Open Notepad and type Hello”", 2)
-            } else {
-                ("e.g. notepad.exe", 0)
+            let (hint, font) = match GetDlgCtrlID(h) {
+                ID_REQUEST => ("Try “Open Notepad and type Hello”", 2),
+                ID_KEY if KEY_SAVED.get() => ("Saved on this PC", 0),
+                ID_KEY => ("Paste your key", 0),
+                _ => ("e.g. notepad.exe", 0),
             };
             let dc = if msg == WM_PAINT { GetDC(Some(h)) } else { HDC(w.0 as _) };
             let mut r = RECT::default();
@@ -216,13 +240,18 @@ fn layout(ui: &Ui, position: Option<RECT>) {
             (ui.prompt, 44, 92, 520, 76, 0),
             (ui.deny, 342, 174, 96, 38, 1),
             (ui.allow, 448, 174, 116, 38, 1),
-            (ui.log, 40, 290, 528, 72, 0),
-            (ui.stop, 502, 393, 82, 34, 1),
-            (ui.private_label, 40, 257, 228, 23, 1),
-            (ui.private, 284, 257, 272, 23, 0),
-            (ui.safety_label, 40, 298, 115, 22, 1),
-            (ui.safety, 160, 296, 408, 200, 0),
-            (ui.show_pointer, 40, 341, 480, 24, 0),
+            (ui.log, 40, 290, 528, 116, 0),
+            (ui.stop, 502, 437, 82, 34, 1),
+            (ui.key_label, 40, 257, 115, 23, 1),
+            (ui.key, 170, 257, 162, 23, 0),
+            (ui.key_save, 352, 251, 54, 34, 1),
+            (ui.key_remove, 412, 251, 70, 34, 1),
+            (ui.key_page, 488, 251, 80, 34, 1),
+            (ui.private_label, 40, 301, 228, 23, 1),
+            (ui.private, 284, 301, 272, 23, 0),
+            (ui.safety_label, 40, 342, 115, 22, 1),
+            (ui.safety, 160, 340, 408, 200, 0),
+            (ui.show_pointer, 40, 385, 480, 24, 0),
         ] {
             SendMessageW(h, WM_SETFONT, Some(WPARAM(fonts[font].0 as usize)), Some(LPARAM(0)));
             let _ = SetWindowPos(h, None, s(x), s(y), s(width), s(height), SWP_NOZORDER | SWP_NOACTIVATE);
@@ -265,6 +294,11 @@ pub(super) fn settings(ui: &Ui, open: bool) {
     visible(&[ui.log], !open);
     visible(
         &[
+            ui.key_label,
+            ui.key,
+            ui.key_save,
+            ui.key_remove,
+            ui.key_page,
             ui.private_label,
             ui.private,
             ui.safety_label,
@@ -276,7 +310,13 @@ pub(super) fn settings(ui: &Ui, open: bool) {
     // SAFETY: the button copies the literal. Restore focus to the request on Done.
     unsafe {
         let _ = SetWindowTextW(ui.settings, if open { w!("Done") } else { w!("Settings") });
-        let _ = SetFocus(Some(if open { ui.private } else { ui.request }));
+        let _ = SetFocus(Some(match (open, KEY_SAVED.get()) {
+            (false, _) => ui.request,
+            (true, false) => ui.key,
+            (true, true) => ui.private,
+        }));
+        // An empty field shows its cue again.
+        let _ = InvalidateRect(Some(ui.request), None, true);
     }
     redraw(ui);
 }
@@ -395,11 +435,12 @@ fn paint(ui: &Ui, dc: HDC) {
     }
 
     if SETTINGS.get() {
-        rounded(dc, area(24, 242, 560, 137), s(14), WHITE, LINE);
-        rounded(dc, area(272, 251, 296, 34), s(7), WHITE, 0xb9bcc0);
+        rounded(dc, area(24, 242, 560, 181), s(14), WHITE, LINE);
+        rounded(dc, area(160, 251, 184, 34), s(7), WHITE, 0xb9bcc0);
+        rounded(dc, area(272, 295, 296, 34), s(7), WHITE, 0xb9bcc0);
     } else {
         text(27, 239, 180, 31, "Activity", 1, INK);
-        rounded(dc, area(24, 276, 560, 103), s(14), WHITE, LINE);
+        rounded(dc, area(24, 276, 560, 147), s(14), WHITE, LINE);
     }
     let app = text_of(ui.private);
     let scope = if app.trim().is_empty() {
@@ -411,14 +452,14 @@ fn paint(ui: &Ui, dc: HDC) {
     let mode = if unrestricted { "Drive · Never ask" } else { "Drive" };
     text(
         26,
-        392,
+        436,
         295,
         36,
         &format!("{mode}   ·   {scope}"),
         1,
         if unrestricted { 0xa52d24 } else { MUTED },
     );
-    label(dc, area(317, 392, 170, 36), "Esc twice to stop", 0, MUTED, DT_RIGHT);
+    label(dc, area(317, 436, 170, 36), "Esc twice to stop", 0, MUTED, DT_RIGHT);
 }
 
 fn button(ui: &Ui, item: &DRAWITEMSTRUCT) {

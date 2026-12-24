@@ -42,8 +42,8 @@ service.
 
 | Service | Used for | Its rules |
 |---|---|---|
-| Google (Gemini API) | Live voice, unless you chose another service. Finding a button on the screen during Live voice, whichever service you chose for it, unless you turned that off (`grounder = ""`). Requests or speech, if you chose it | [Terms](https://ai.google.dev/gemini-api/terms), [privacy](https://policies.google.com/privacy) |
-| OpenRouter, and the maker of the model you pick there | Requests, unless you chose another service | [Privacy](https://openrouter.ai/privacy) |
+| Google (Gemini API) | Requests and speech, once you save a Gemini key in Glider's Settings or choose Gemini in your configuration. Live voice, unless you chose another service. Finding a button on the screen during Live voice, whichever service you chose for it, unless you turned that off (`grounder = ""`) | [Terms](https://ai.google.dev/gemini-api/terms), [privacy](https://policies.google.com/privacy) |
+| OpenRouter, and the maker of the model you pick there | Requests, if you gave Glider an OpenRouter key and chose no other service | [Privacy](https://openrouter.ai/privacy) |
 | OpenAI | Requests, speech, Live voice or safety checks, if you chose it | [Privacy](https://openai.com/policies/privacy-policy) |
 | Anthropic | Requests, if you chose it | [Privacy](https://www.anthropic.com/legal/privacy) |
 | Another service or a server of your own | What you chose it for | Its own |
@@ -68,13 +68,16 @@ Neither gets your screen, voice or requests.
   you downloaded. The folder `.config\glider` holds your settings, if you
   wrote any.
 - **Screenshots you ask for,** in Pictures > Screenshots and on the clipboard.
-- **Your keys** stay in Windows environment variables, where you put them.
-  Glider reads them from there and sends each one only to its own service.
+- **The key you save in Settings** is kept in Windows Credential Manager,
+  encrypted for your Windows account, on this PC only. Glider never shows it
+  again and never writes it to a file or a log. Keys you set yourself as
+  Windows environment variables stay there. Glider sends each key only to its
+  own service.
 - **Pictures of the screen, your voice and your requests are not saved.** They
   are in memory while Glider works. If you turn on session logs, which are off
   unless you do, they record times, kinds of steps, key names and errors.
 
-Windows protects these files as it does the rest of your user folder. Glider
+Windows protects the files as it does the rest of your user folder. Glider
 does not encrypt them.
 
 ## Your choices
@@ -86,9 +89,11 @@ does not encrypt them.
 - **Share nothing:** set Glider up with a model on your own computer.
 - **Microphone:** turn it off for Glider in Windows Settings > Privacy &
   security > Microphone.
-- **Delete what Glider kept:** delete the folders `.glider` and
-  `.config\glider` in your user folder. Uninstalling Glider leaves them, so
-  delete them yourself if you want them gone.
+- **Remove your key:** choose **Remove** in **Settings**.
+- **Delete what Glider kept:** remove your key, then delete the folders
+  `.glider` and `.config\glider` in your user folder. Uninstalling Glider
+  leaves all of these. If Glider is already gone, the key is in Windows'
+  Credential Manager under Windows Credentials, as `Glider/GEMINI_API_KEY`.
 - **What an AI service kept:** ask that service. We cannot see or delete it.
 
 ## Children

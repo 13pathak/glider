@@ -17,6 +17,8 @@ use glider_client_core::protocol::{DEFAULT_BRAIN_URL, Mode};
 use glider_client_core::runner::{self, Args};
 use glider_client_core::safety::{UserEvent, UserEventKind};
 
+use crate::saved_key::NEEDED;
+
 /// The talk shortcut, as shown in the window and the tray menu.
 /// Ctrl+Space alone switches the input language on many Windows setups.
 pub const HOTKEY_LABEL: &str = "Ctrl+Shift+Space";
@@ -311,6 +313,8 @@ pub fn outcome_line(result: &Result<(), String>, user_stopped: bool) -> String {
             "No brain answered at {DEFAULT_BRAIN_URL} ({e}). Start one with `glider serve`, \
              or set {PYTHON_ENV} to a Python with the brain installed so the tray starts its own, then ask again."
         ),
+        // Nothing ran: say what to do, not that something stopped.
+        Err(e) if e == NEEDED => e.clone(),
         Err(e) => format!("Stopped: {e}"),
     }
 }

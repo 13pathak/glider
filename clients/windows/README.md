@@ -59,9 +59,11 @@ Type your request and press **Enter** or choose **Run task**.
 Glider asks separately before sharing the microphone and screen for the
 conversation. Choose **End voice** or press **Esc twice** to finish.
 
-**Settings.** To restrict Drive to one app, enter its executable name
-(e.g. `notepad.exe`). Leave this blank to work across apps. The same panel
-contains safety checks and the pointer checkbox. Choose **Done** to
+**Settings.** Paste a Google Gemini key and choose **Save**; **Remove**
+deletes it, and **Get a key** opens Google's page for making one. To restrict
+Drive to one app, enter its executable name (e.g. `notepad.exe`). Leave this
+blank to work across apps. The same panel contains safety checks and the
+pointer checkbox. Choose **Done** to
 return to **Activity**.
 
 Each request runs one session with the same backends as `glider-windows`,
@@ -264,6 +266,17 @@ and `glider-windows` both work by name in a new terminal (public #1105).
   `GLIDER_<VENDOR>_BASE_URL` in this shell is not loopback; an
   OpenAI-compatible server without one is named as "set in the brain's
   config". `glider-brain.cmd` run by hand does not add the flag.
+
+- **The key saved in Settings.** The tray keeps one Gemini key in Windows
+  Credential Manager (generic credential `Glider/GEMINI_API_KEY`, this PC
+  only). The tray and `glider-windows` give it to the brain they start as
+  `GEMINI_API_KEY`, ahead of one in the environment, with
+  `GLIDER_SAVED_KEY=gemini`. Saving it is choosing Google, so that brain
+  plans and transcribes with Gemini where you named nothing else. A key that
+  is only in the environment still picks no service. The Start menu entry
+  that opens a terminal and `glider-brain.cmd` do not read the saved key.
+  With no key and nothing configured, the tray starts no brain and opens
+  Settings.
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Glider was installed and that it is in the

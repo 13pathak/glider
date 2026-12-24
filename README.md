@@ -115,12 +115,11 @@ then **Run anyway**. `SHA256SUMS` on the release lets you check the file
 
 4. Run `clients\windows\packaging\out\Glider-0.4.0-x64.msi`. To update,
    quit Glider Tray and run the new MSI: it replaces the installed Glider.
-5. Put your model key in a **user** environment variable, for example
-   `GEMINI_API_KEY` (Settings > System > About > Advanced system settings >
-   Environment Variables). Keys are read from the environment only and never
-   written to disk.
-6. Start **Glider Tray** from the Start menu. It starts its own brain the
-   first time you ask for something.
+5. Start **Glider Tray** from the Start menu.
+6. Click **Settings**, paste a [Google Gemini key](https://aistudio.google.com/apikey)
+   and click **Save**. That one key covers typed requests, push to talk and
+   Live. Windows Credential Manager keeps it, encrypted. For another service,
+   see [Models](#models).
 
 The installer bundles everything the brain needs (its own Python), so nothing
 else is installed on the PC.
@@ -246,8 +245,12 @@ One `vendor:model` string picks each model, in the brain's config
 | Speech to text (push to talk) | `stt` | `gemini:<model>`, `openai:gpt-4o-mini-transcribe`, `parakeet:v3` (on this PC, no key) |
 | Safety and quick decisions | `decider` | `openai:gpt-6-luna`, `structured:<provider>`, `local` |
 
-Keys come from environment variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, ...). A local model (Ollama, LM
+The Gemini key saved in the tray's **Settings** sets the planner to
+`gemini:gemini-3.8-flash` and speech to text to `gemini:gemini-3.5-flash-lite`
+where you name nothing else. The benchmark has not measured that planner yet.
+Other keys come from **user** environment variables (`OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, ...). Glider
+writes no key to a file. A local model (Ollama, LM
 Studio, vLLM) keeps everything on the PC.
 
 ## Command line

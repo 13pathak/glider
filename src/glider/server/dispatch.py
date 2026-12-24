@@ -241,9 +241,16 @@ class MissingKey(ValueError):
             # inherited keys from it: a variable would never reach it.
             super().__init__(f"No key for {name}. Paste it in Settings > Models.")
         elif platform == "windows":
-            # The Windows client has no settings screen. The brain keeps the
-            # user's environment, and setx keeps the key for every later start.
-            super().__init__(f"No key for {name}. Run setx {env} <your key> in a terminal, then start Glider again.")
+            # The tray's Settings take a Gemini key. For another company the
+            # brain keeps the user's environment, and setx keeps the key there
+            # for every later start.
+            fix = "Save it in Glider's Settings, then ask again."
+            if vendor != "gemini":
+                fix = (
+                    "Save a Gemini key in Glider's Settings, or run "
+                    f"setx {env} <your key> in a terminal and start Glider again."
+                )
+            super().__init__(f"No key for {name}. {fix}")
         elif platform == "linux":
             super().__init__(f"No key for {name}. Run export {env}=<your key>, then start Glider from that terminal.")
         else:

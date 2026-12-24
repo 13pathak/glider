@@ -33,8 +33,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+use super::credential;
 use super::mic::Mic;
 use crate::brain::{self, StartedBrain};
+use crate::saved_key;
 use crate::tray::{self, Chunker, HOTKEY_LABEL, Log, TAP_MS};
 
 mod panel;
@@ -53,6 +55,10 @@ const ID_LIVE: i32 = 105;
 const ID_SAFETY: i32 = 106;
 const ID_SHOW_POINTER: i32 = 107;
 const ID_SETTINGS: i32 = 108;
+const ID_KEY: i32 = 109;
+const ID_KEY_SAVE: i32 = 110;
+const ID_KEY_REMOVE: i32 = 111;
+const ID_KEY_PAGE: i32 = 112;
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
 const TIMER_CONFIRM: usize = 2;
@@ -142,6 +148,11 @@ struct Ui {
     show_pointer: HWND,
     settings: HWND,
     heading: HWND,
+    key_label: HWND,
+    key: HWND,
+    key_save: HWND,
+    key_remove: HWND,
+    key_page: HWND,
     private_label: HWND,
     safety_label: HWND,
     prompt: HWND,
@@ -250,6 +261,15 @@ fn run_inner() -> Result<(), String> {
                 "{HOTKEY_LABEL} is taken by another app. Click the tray icon to type."
             ));
         }
+        match saved_key::stored() {
+            Ok(key) => {
+                panel::key_saved(key.is_some());
+                if key_needed(key.is_some()) {
+                    log_line(saved_key::NEEDED);
+                }
+            }
+            Err(e) => log_line(&e),
+        }
         show(window);
 
         let mut msg = MSG::default();
@@ -259,6 +279,13 @@ fn run_inner() -> Result<(), String> {
             if msg.message == WM_KEYDOWN && msg.wParam.0 == 13 && UI.get().is_some_and(|ui| msg.hwnd == ui.request) {
                 if msg.lParam.0 & (1 << 30) == 0 {
                     go();
+                }
+                continue;
+            }
+            // Enter in the key field saves it; it never submits a request.
+            if msg.message == WM_KEYDOWN && msg.wParam.0 == 13 && UI.get().is_some_and(|ui| msg.hwnd == ui.key) {
+                if msg.lParam.0 & (1 << 30) == 0 {
+                    save_key();
                 }
                 continue;
             }
@@ -367,6 +394,61 @@ fn forget_consent() {
         Ok(()) => log_line(tray::CONSENT_FORGOTTEN),
         Err(e) => log_line(&e),
     }
+}
+
+/// No model to ask yet, as far as the tray can tell without the brain.
+fn key_needed(saved: bool) -> bool {
+    let home = std::env::var_os("USERPROFILE").filter(|h| !h.is_empty());
+    saved_key::needed(
+        saved,
+        &|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()),
+        home.is_some_and(|h| saved_key::has_config(std::path::Path::new(&h))),
+    )
+}
+
+/// Save in Settings: keep the pasted key and empty the field.
+fn save_key() -> bool {
+    let Some(ui) = UI.get() else { return false };
+    let done = saved_key::clean(&text_of(ui.key)).and_then(|key| credential::write(saved_key::TARGET, &key));
+    key_changed(&ui, done, true, saved_key::SAVED)
+}
+
+/// A key pasted without a click on Save is saved before Settings closes or
+/// a task starts. False: it could not be.
+fn save_pasted_key(ui: &Ui) -> bool {
+    text_of(ui.key).trim().is_empty() || save_key()
+}
+
+/// Remove in Settings: delete the key from this PC.
+fn remove_key() {
+    let Some(ui) = UI.get() else { return };
+    key_changed(&ui, credential::delete(saved_key::TARGET), false, saved_key::REMOVED);
+}
+
+fn key_changed(ui: &Ui, done: Result<(), String>, saved: bool, said: &str) -> bool {
+    if let Err(e) = done {
+        let text = wide(&e);
+        // SAFETY: a modal box owned by this thread's window; NUL-terminated
+        // text. The log is hidden while Settings is open.
+        unsafe {
+            MessageBoxW(
+                Some(ui.window),
+                PCWSTR(text.as_ptr()),
+                w!("Glider"),
+                MB_ICONWARNING | MB_OK,
+            )
+        };
+        return false;
+    }
+    // SAFETY: an edit control this thread owns.
+    let _ = unsafe { SetWindowTextW(ui.key, w!("")) };
+    panel::key_saved(saved);
+    // A brain keeps the key it started with: the next request starts a new
+    // one. Settings is closed while a task runs, so none is using it.
+    stop_brain();
+    panel::settings(ui, false);
+    log_line(said);
+    true
 }
 
 /// Open one of the tray's own pages in the browser.
@@ -479,7 +561,7 @@ fn go() {
         return;
     }
     let private = text_of(ui.private);
-    if !allow_drive(&ui) {
+    if !save_pasted_key(&ui) || !allow_drive(&ui) {
         return;
     }
     let args = match tray::request_args(&request, Some(&private), DRIVE_OK.get()) {
@@ -794,12 +876,17 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option
             if let Some(note) = moved {
                 say(&note);
             }
+            let key = saved_key::stored()?;
+            if key_needed(key.is_some()) {
+                return Err(saved_key::NEEDED.into());
+            }
             say(&format!(
                 "Starting the Glider brain ({}). It stops when you quit Glider.",
                 python.display()
             ));
             let token = owner::random_hex()?;
             let mut cmd = brain::command(&python, addr, &token);
+            saved_key::give(&mut cmd, key.as_deref());
             cmd.creation_flags(CREATE_NO_WINDOW);
             let started = StartedBrain::start_until(cmd, addr, brain::START_WAIT, &|| stop.load(Ordering::SeqCst))
                 .map_err(|e| {
@@ -915,7 +1002,7 @@ fn live_clicked() {
         return;
     }
     let private = text_of(ui.private);
-    if !allow_drive(&ui) {
+    if !save_pasted_key(&ui) || !allow_drive(&ui) {
         return;
     }
     let args = match tray::live_args(Some(&private), DRIVE_OK.get()) {
@@ -1287,6 +1374,9 @@ fn drain_worker() {
                 if let Some(ui) = UI.get() {
                     if QUITTING.get() {
                         quit(ui.window);
+                    } else if result.is_err_and(|e| e == saved_key::NEEDED) {
+                        show(ui.window);
+                        panel::settings(&ui, true);
                     }
                 }
             }
@@ -1313,9 +1403,17 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ID_LIVE => live_clicked(),
                     ID_SETTINGS => {
                         if let Some(ui) = UI.get() {
-                            panel::settings(&ui, !panel::settings_open());
+                            let open = panel::settings_open();
+                            if !open || save_pasted_key(&ui) {
+                                panel::settings(&ui, !open);
+                            }
                         }
                     }
+                    ID_KEY_SAVE => {
+                        save_key();
+                    }
+                    ID_KEY_REMOVE => remove_key(),
+                    ID_KEY_PAGE => open_page(saved_key::KEY_PAGE_URL),
                     ID_SHOW_POINTER if ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
                         if let Some(ui) = UI.get() {
                             let on = SendMessageW(ui.show_pointer, BM_GETCHECK, None, None).0 as usize == BST_CHECKED;

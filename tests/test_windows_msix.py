@@ -61,3 +61,12 @@ def test_the_tray_links_to_the_policy_that_is_in_the_repository():
     tray = (ROOT / "clients/windows/src/tray.rs").read_text(encoding="utf-8")
     assert 'PRIVACY_URL: &str = "https://github.com/13pathak/glider/blob/main/PRIVACY.md"' in tray
     assert (ROOT / "PRIVACY.md").is_file()
+
+
+def test_the_check_saves_its_key_where_the_tray_does():
+    rust = (ROOT / "clients/windows/src/saved_key.rs").read_text(encoding="utf-8")
+    target = re.search(r'pub const TARGET: &str = "([^"]+)"', rust).group(1)
+    assert f'$KeyTarget = "{target}"' in CHECK
+    # What the policy and the check tell people to look for.
+    assert f"`{target}`" in (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+    assert "saved in Glider's Settings" in CHECK

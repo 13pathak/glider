@@ -120,6 +120,38 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
     return notes
 
 
+# Set by the Windows tray on the brain it starts when the user saved a key in
+# its Settings: the company the key is for (never the key).
+SAVED_KEY_ENV = "GLIDER_SAVED_KEY"
+# company -> its planner and speech-to-text. The planner is Google's most
+# capable Flash model. The benchmark has not measured it; the cheaper Gemini
+# 3.1 Flash Lite failed a safety check there, so it is not used (first_model.py).
+SAVED_KEY_MODELS = {"gemini": ("gemini:gemini-3.8-flash", "gemini:gemini-3.5-flash-lite")}
+
+
+def use_saved_key(cfg: Config, vendor: str | None) -> list[str]:
+    """Saving a company's key in Settings is choosing that company: it plans,
+    and hears push to talk, unless the user named another service for the job
+    (config file, GLIDER_* variable or flag, `cfg.named`). A planner the user
+    named elsewhere keeps the voice from going to this company too. Changes
+    `cfg`; returns what it changed, in plain words."""
+    if vendor not in SAVED_KEY_MODELS:
+        return []
+    planner, stt = SAVED_KEY_MODELS[vendor]
+    chosen = []
+    if "provider" not in cfg.named:
+        cfg.provider = planner
+        chosen.append("provider")
+    if "stt" not in cfg.named and split_spec(cfg.provider)[0] == vendor:
+        cfg.stt = stt
+        chosen.append("stt")
+    if not chosen:
+        return []
+    cfg.named |= set(chosen)
+    jobs = {"provider": f"planner {cfg.provider}", "stt": f"speech-to-text {cfg.stt}"}
+    return [f"using the key saved in Glider's Settings: {', '.join(jobs[c] for c in chosen)}"]
+
+
 def _same(spec: str, allowed: str) -> bool:
     if allowed.strip() == "*":
         return True

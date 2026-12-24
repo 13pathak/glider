@@ -1699,6 +1699,8 @@ def _notes_json(args, cfg, store) -> int:
 
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
+    from .safety.egress import SAVED_KEY_ENV
+
     notes = list(cfg.kept_local)  # public #1220, applied by load_config
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
@@ -1732,9 +1734,9 @@ def serve_notes(cfg: Config) -> list[str]:
             )
         elif sys.platform == "win32":
             notes.append(
-                f"model {cfg.provider} needs {env}, which is not set. Tasks will fail until you add "
-                f"{env} to your user environment variables and restart both the brain and Glider, "
-                "or pick another model."
+                f"model {cfg.provider} needs {env}, which is not set. Tasks will fail until you save a "
+                f"Gemini key in Glider's Settings, or add {env} to your user environment variables and "
+                "restart both the brain and Glider, or pick another model."
             )
         else:
             note = (
@@ -1748,6 +1750,8 @@ def serve_notes(cfg: Config) -> list[str]:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Glider.app (Keychain)" if src in supplied else "from this environment"
+        if key_vendor == os.environ.get(SAVED_KEY_ENV) and src == KEY_ENV_FOR.get(key_vendor):
+            where = "saved in Glider's Settings"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
@@ -1859,9 +1863,10 @@ def cmd_serve(args):
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
-    if getattr(args, "only_named_hosted", False):
-        from .safety.egress import keep_unnamed_local
+    from .safety.egress import SAVED_KEY_ENV, keep_unnamed_local, use_saved_key
 
+    cfg.kept_local += use_saved_key(cfg, os.environ.get(SAVED_KEY_ENV))
+    if getattr(args, "only_named_hosted", False):
         cfg.kept_local += keep_unnamed_local(cfg, "this brain sends data only to hosted services you named")
     print(interpreter_line(), flush=True)
     if cfg.provider_note:

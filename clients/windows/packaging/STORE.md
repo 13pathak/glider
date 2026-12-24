@@ -7,9 +7,10 @@ happens in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-gam
 ## Before you submit
 
 1. Merge the change, so that the privacy policy address below works.
-2. Get the package: open the latest green
+2. Get the package: open the latest
    [CI run](https://github.com/13pathak/glider/actions/workflows/ci.yml) on
-   `main`, download **glider-store-package** and unzip it once. Upload the
+   `main` whose **msi** job is green (that job installs and runs the package),
+   download **glider-store-package** and unzip it once. Upload the
    `.msix` inside as it is. It is unsigned on purpose.
 3. Take one to four screenshots of Glider at work, as PNG, at least
    1366 x 768. Leave private windows out of them.
@@ -36,7 +37,7 @@ Microsoft's own checklist:
 
 > Glider Voice needs an API key from an AI service such as Google Gemini or
 > OpenRouter, or an AI model running on your own PC. The service may charge you
-> for using it. You set the key as a Windows environment variable.
+> for using it. You paste a Gemini key once, in Glider's Settings.
 >
 > Talk to your Windows PC, and Glider does it. Say or type what you want, such
 > as "open a new tab and go to x.com" or "open the invoices folder". Glider
@@ -90,11 +91,9 @@ Put the testers' key in place of `KEY`. Never commit it here.
 > it is optional: Glider also works with a local model (Ollama) and no key.
 >
 > To test:
-> 1. In a Command Prompt, run:
->    setx GEMINI_API_KEY KEY
->    setx GLIDER_PROVIDER gemini:gemini-3.1-flash-lite
->    setx GLIDER_STT gemini:gemini-3.1-flash-lite
-> 2. Start Glider Voice from the Start menu. It opens in the notification area.
+> 1. Start Glider Voice from the Start menu. Its window opens, and its icon
+>    is in the notification area.
+> 2. Click Settings, paste this into Gemini key and click Save: KEY
 > 3. Open Notepad. Press Ctrl+Shift+Space, type "type hello" and press Enter.
 > 4. Choose Yes to both questions. Glider types "hello" in Notepad.
 > 5. For voice, click Live voice, choose Yes, and say "open a new tab".
@@ -107,9 +106,6 @@ Put the testers' key in place of `KEY`. Never commit it here.
   reviewer may count an AI key as one. The notes above answer that. If they
   still refuse, the way round is a Company account, which is a new account
   with a new product identity: change it in `AppxManifest.xml`.
-- **Setting the key.** Glider has no screen for entering a key, so a new user
-  has to set an environment variable. A reviewer may find that too hard to
-  use (policies 10.1.1 and 10.4).
 
 ## The next version
 

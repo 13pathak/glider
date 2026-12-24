@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 
 use glider_client_core::owner::{self, Place};
 
+use crate::saved_key;
+
 /// How long a brain may take to listen. Its first start can be slow while
 /// Windows scans the files; the Start menu entry waits as long.
 pub const START_WAIT: Duration = Duration::from_secs(60);
@@ -262,7 +264,13 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
+            let mut cmd = command(&python, addr, &token);
+            let key = saved_key::stored().unwrap_or_else(|e| {
+                eprintln!("{e}");
+                None
+            });
+            saved_key::give(&mut cmd, key.as_deref());
+            let started = StartedBrain::start(cmd, addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),

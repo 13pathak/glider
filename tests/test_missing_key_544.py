@@ -15,6 +15,7 @@ from test_firstrun import ALL_OK, _clear_keys, _send, _session
 from glider.audio.stt import make_stt, missing_key
 from glider.cli import _voice_start, doctor_fixes, selected_key_report
 from glider.config import Config
+from glider.server.dispatch import MissingKey
 
 SPEECH = b"\x00\x10\x00\xf0" * 80
 
@@ -69,7 +70,8 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
     [
         (
             "windows",
-            "No key for OpenRouter. Run setx OPENROUTER_API_KEY <your key> in a terminal, then start Glider again.",
+            "No key for OpenRouter. Save a Gemini key in Glider's Settings, or run "
+            "setx OPENROUTER_API_KEY <your key> in a terminal and start Glider again.",
         ),
         (
             "linux",
@@ -79,7 +81,7 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
     ],
 )
 def test_the_missing_key_fix_fits_the_clients_platform(monkeypatch, platform, message):
-    """Windows and Linux clients have no Settings > Models: name the command that sets the key there."""
+    """Windows and Linux clients have no Settings > Models: name what sets the key there."""
     _clear_keys(monkeypatch)
 
     async def run():
@@ -92,6 +94,12 @@ def test_the_missing_key_fix_fits_the_clients_platform(monkeypatch, platform, me
             assert err["message"].startswith("No key for OpenRouter.")  # the overlay's first words
 
     asyncio.run(run())
+
+
+def test_a_missing_gemini_key_points_to_the_windows_settings():
+    assert str(MissingKey("gemini", "GEMINI_API_KEY", "windows")) == (
+        "No key for Gemini. Save it in Glider's Settings, then ask again."
+    )
 
 
 def test_keyless_local_model_is_not_refused(monkeypatch):
