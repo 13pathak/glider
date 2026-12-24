@@ -100,7 +100,7 @@ def screen(monkeypatch, s, mouse=(900, 500), size=(1920, 1080)):
 
     async def moves(lines, **kw):
         verb, x, y = lines[-1].split()
-        assert verb == "move" and 0 <= int(x) < frame.width and 0 <= int(y) < frame.height
+        assert verb in ("move", "click") and 0 <= int(x) < frame.width and 0 <= int(y) < frame.height
         at[:] = [round((int(x) + 0.5) * size[0] / frame.width), round((int(y) + 0.5) * size[1] / frame.height)]
         return await act(lines, **kw)
 
@@ -191,7 +191,7 @@ def test_without_a_model_it_moves_too_and_what_cannot_be_is_said(monkeypatch):
         assert near(900, 740) and not s.told
         monkeypatch.setattr(shot, "cursor", lambda: None)
         await agent._heard_here("Move cursor down.", s.clock.now())
-        assert "the mouse moves by voice only while" in s.told[-1].lower() and len(s.ran) == 1
+        assert "the mouse is used by voice only while" in s.told[-1].lower() and len(s.ran) == 1
         out = await agent.tool_act(["cursor down"])
         assert not out["ok"] and len(s.ran) == 1
 

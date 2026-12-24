@@ -1,4 +1,4 @@
-//! The "show numbers" window (`crate::numbers` lays the numbers out): one
+//! The "show numbers" and "show grid" window (`crate::numbers` lays them out): one
 //! layered window over all of them, topmost, never activated, every click
 //! let through, and left out of screen capture (numbers Windows will not
 //! hide from capture are never shown). Runs on the tray's UI thread.
@@ -11,12 +11,14 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD, GdiFlush, GetDC,
-    GetTextExtentPoint32W, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    GetMonitorInfoW, GetTextExtentPoint32W, HALFTONE, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor,
+    StretchBlt, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-use crate::numbers::{self, Badge};
+use crate::numbers::{self, Badge, Grid};
 
 thread_local! {
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
@@ -59,17 +61,37 @@ pub fn init(instance: HINSTANCE) -> Result<(), String> {
     Ok(())
 }
 
+/// What the window shows.
+enum Scene<'a> {
+    /// Numbers beside their controls.
+    Marks(&'a [NumberMark]),
+    /// Numbered squares; `zoom`: the part of the screen they divide, magnified.
+    Squares {
+        cells: &'a [NumberMark],
+        zoom: Option<[f64; 4]>,
+    },
+}
+
 /// Show exactly these numbers; none hides the window.
 pub fn show(marks: &[NumberMark], scale: f64) {
-    let Some(hwnd) = WINDOW.with(|v| *v.borrow()) else {
-        return;
-    };
     if marks.is_empty() {
         return hide();
     }
+    put(Scene::Marks(marks), scale);
+}
+
+/// Show a grid of numbered squares in place of any numbers.
+pub fn show_grid(cells: &[NumberMark], zoom: Option<[f64; 4]>, scale: f64) {
+    put(Scene::Squares { cells, zoom }, scale);
+}
+
+fn put(scene: Scene, scale: f64) {
+    let Some(hwnd) = WINDOW.with(|v| *v.borrow()) else {
+        return;
+    };
     // SAFETY: this thread's window, and GDI objects made and freed here.
     unsafe {
-        if draw(hwnd, marks, scale).is_none() {
+        if draw(hwnd, scene, scale).is_none() {
             return hide();
         }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -94,8 +116,26 @@ pub fn hide() {
     }
 }
 
+/// The monitor most of `r` (left, top, width, height) is on, as the same.
+fn monitor_of(r: [f64; 4]) -> [i32; 4] {
+    let at = POINT {
+        x: (r[0] + r[2] / 2.0) as i32,
+        y: (r[1] + r[3] / 2.0) as i32,
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries.
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut info);
+    }
+    let m = info.rcMonitor;
+    [m.left, m.top, m.right - m.left, m.bottom - m.top]
+}
+
 /// SAFETY: `hwnd` is this thread's layered window.
-unsafe fn draw(hwnd: HWND, marks: &[NumberMark], scale: f64) -> Option<()> {
+unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
@@ -103,8 +143,14 @@ unsafe fn draw(hwnd: HWND, marks: &[NumberMark], scale: f64) -> Option<()> {
         if dc.is_invalid() {
             return None;
         }
+        // A square has room for a number that is read from further away.
+        let points = if matches!(scene, Scene::Squares { .. }) {
+            15.0
+        } else {
+            11.5
+        };
         let font = CreateFontW(
-            -((11.5 * scale).round() as i32),
+            -((points * scale).round() as i32),
             0,
             0,
             0,
@@ -132,8 +178,22 @@ unsafe fn draw(hwnd: HWND, marks: &[NumberMark], scale: f64) -> Option<()> {
             GetSystemMetrics(SM_CXVIRTUALSCREEN),
             GetSystemMetrics(SM_CYVIRTUALSCREEN),
         ];
-        let badges: Vec<Badge> = numbers::layout(marks, &size, whole);
-        let area = numbers::bounds(&badges).filter(|a| a[2] > 0 && a[3] > 0);
+        let (badges, grid): (Vec<Badge>, Option<Grid>) = match scene {
+            Scene::Marks(marks) => (numbers::layout(marks, &size, whole), None),
+            Scene::Squares { cells, zoom } => {
+                let at = zoom.unwrap_or_else(|| {
+                    let c = &cells[cells.len() / 2];
+                    [c.x, c.y, c.w, c.h]
+                });
+                let grid = numbers::grid(cells, zoom, &size, monitor_of(at));
+                (grid.as_ref().map(|g| g.badges.clone()).unwrap_or_default(), grid)
+            }
+        };
+        let area = grid
+            .as_ref()
+            .map(|g| g.area)
+            .or_else(|| numbers::bounds(&badges))
+            .filter(|a| a[2] > 0 && a[3] > 0);
         let done = area.and_then(|area| {
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -154,9 +214,23 @@ unsafe fn draw(hwnd: HWND, marks: &[NumberMark], scale: f64) -> Option<()> {
                 return None;
             }
             let old = SelectObject(dc, bitmap.into());
-            let (picture, opaque) = numbers::paint(&badges, area, scale);
-            let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, picture.len());
-            pixels.copy_from_slice(&picture);
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (area[2] * area[3]) as usize * 4);
+            if let Some([x, y, w, h]) = grid.as_ref().and_then(|g| g.source) {
+                // Glider's own windows are not in it, this one included.
+                let screen = GetDC(None);
+                SetStretchBltMode(dc, HALFTONE);
+                let _ = SetBrushOrgEx(dc, 0, 0, None);
+                let copied = StretchBlt(dc, 0, 0, area[2], area[3], Some(screen), x, y, w, h, SRCCOPY).as_bool();
+                ReleaseDC(None, screen);
+                let _ = GdiFlush();
+                if copied {
+                    pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                }
+            }
+            if let Some(g) = &grid {
+                numbers::paint_lines(pixels, g, scale);
+            }
+            let opaque = numbers::paint_on(pixels, &badges, area, scale);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(0x0010_0C0A));
             for b in &badges {
@@ -228,8 +302,11 @@ pub(crate) mod tests {
         pub(crate) static LAST: RefCell<Option<([i32; 4], Vec<u8>)>> = const { RefCell::new(None) };
     }
 
-    /// The picture for the boxes in GLIDER_NUMBERS_IN ("x y w h" lines),
-    /// drawn but never shown; it goes to GLIDER_NUMBERS_OUT. Run by hand.
+    /// The picture for the boxes in GLIDER_NUMBERS_IN ("x y w h" lines, or
+    /// "x y w h number"),
+    /// drawn but never shown; it goes to GLIDER_NUMBERS_OUT. With
+    /// GLIDER_NUMBERS_GRID they are the squares of a grid, magnified when
+    /// GLIDER_NUMBERS_ZOOM says what they divide. Run by hand.
     #[test]
     #[ignore]
     fn numbers_for_a_layout() {
@@ -242,7 +319,7 @@ pub(crate) mod tests {
             .map(|(l, n)| {
                 let v: Vec<f64> = l.split_whitespace().map(|v| v.parse().unwrap()).collect();
                 NumberMark {
-                    n,
+                    n: v.get(4).map_or(n, |n| *n as u32),
                     x: v[0],
                     y: v[1],
                     w: v[2],
@@ -254,7 +331,15 @@ pub(crate) mod tests {
         unsafe {
             init(GetModuleHandleW(None).unwrap().into()).unwrap();
             let t = std::time::Instant::now();
-            draw(WINDOW.with(|v| v.borrow().unwrap()), &marks, 1.0).unwrap();
+            let zoom = std::env::var("GLIDER_NUMBERS_ZOOM").ok().map(|z| {
+                let v: Vec<f64> = z.split_whitespace().map(|v| v.parse().unwrap()).collect();
+                [v[0], v[1], v[2], v[3]]
+            });
+            let scene = match std::env::var("GLIDER_NUMBERS_GRID") {
+                Ok(_) => Scene::Squares { cells: &marks, zoom },
+                Err(_) => Scene::Marks(&marks),
+            };
+            draw(WINDOW.with(|v| v.borrow().unwrap()), scene, 1.0).unwrap();
             println!("{} drawn in {} ms", marks.len(), t.elapsed().as_millis());
         }
         let (area, pixels) = LAST.with(|l| l.borrow().clone()).unwrap();

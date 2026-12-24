@@ -15,6 +15,7 @@ from .numbers import value
 
 # Parts of the display's width, so a step looks the same up and across.
 STEP, LITTLE, LOT = 1 / 8, 1 / 40, 1 / 3
+FINE = 1 / 6  # of these, after a grid: "a little left" is 8 pixels, not 48
 # "Far right" stays this far from the edge: beside a scroll bar, not on it.
 MARGIN = 1 / 64
 MAX_STEPS = 10
@@ -49,6 +50,7 @@ class Ask:
     size: str = "step"  # step | little | lot | far | half | px
     n: int = 1  # how many of them, or pixels
     center: bool = False  # to the middle, but for a side that is named
+    fine: bool = False  # goes on from a spot picked on a grid: smaller steps
 
     @property
     def line(self) -> str:
@@ -138,7 +140,47 @@ def command(text: str, last: Ask | None = None) -> Ask | None:
         return None  # "go back", "go down": the page's
     if _TOO_FAR.fullmatch(t):
         return replace(last, dx=-last.dx, dy=-last.dy, size="half", n=1) if last.size != "far" else None
-    return _where(m["rest"], last) if (m := _BARE.fullmatch(t)) else None
+    ask = _where(m["rest"], last) if (m := _BARE.fullmatch(t)) else None
+    return replace(ask, fine=last.fine) if ask else None
+
+
+# After a pick on a grid: only a direction goes on from there.
+PICKED = Ask(size="far", center=True, fine=True)
+
+
+@dataclass(frozen=True)
+class Click:
+    """A click where the mouse is."""
+
+    verb: str = "click"  # click | double | rightclick
+
+    @property
+    def line(self) -> str:
+        return {"double": "double click", "rightclick": "right click"}.get(self.verb, self.verb) + " here"
+
+
+_CLICK = re.compile(
+    r"(?:(?P<how>left|right|double) ?)?(?:mouse ?)?(?:click|tap)(?: (?P<where>.+))?|press (?P<here>here)"
+)
+# "Click here", as speech recognition may write it in one word or another.
+_RUN_ON = re.compile(r"clier|clicker|clicks here|clicked here")
+_HERE = re.compile(
+    r"(?:right |just )?(?:here|hear)|(?:at|on|with|where) (?:the |my )?(?:mouse ?)?(?:cursor|pointer|mouse)(?: is)?(?: now)?"
+)
+_IT = re.compile(r"(?:on )?(?:it|that|this|there)(?: one)?(?: now)?")
+
+
+def click(text: str, moved: bool = False) -> Click | None:
+    """ "Click here", in a whole utterance or a line of the model's. "Click"
+    and "click it" mean that only when the mouse was `moved` moments ago: the
+    first word of "click ... subscribe" can arrive alone."""
+    m = _CLICK.fullmatch(_RUN_ON.sub("click here", _clean(text)))
+    if not m:
+        return None
+    where = m["here"] or m["where"] or ""
+    if not _HERE.fullmatch(where) and not (moved and (not where or _IT.fullmatch(where))):
+        return None
+    return Click({"double": "double", "right": "rightclick"}.get(m["how"] or "", "click"))
 
 
 def line(text: str) -> Ask | None:
@@ -154,7 +196,8 @@ def length(ask: Ask, wide: int) -> int:
     """How far one move goes, in pixels of a display this `wide`."""
     if ask.size == "px":
         return ask.n
-    return round(wide * {"little": LITTLE, "lot": LOT}.get(ask.size, STEP)) * ask.n
+    part = {"little": LITTLE, "lot": LOT}.get(ask.size, STEP) * (FINE if ask.fine else 1)
+    return max(1, round(wide * part)) * ask.n
 
 
 def target(ask: Ask, at: tuple[int, int], display: tuple[int, int, int, int], last_px: int = 0) -> tuple[int, int, int]:

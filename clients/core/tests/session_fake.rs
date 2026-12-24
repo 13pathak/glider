@@ -402,6 +402,47 @@ fn search_reaches_past_the_cutoff_without_changing_regular_tables_or_reusing_coo
 }
 
 #[test]
+fn a_grid_goes_to_the_screen_in_its_own_place() {
+    use glider_client_core::session::PointerEvent;
+    let (mut c, mut brain, _h) = session(Mode::Drive, false);
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = shown.clone();
+    c.set_pointer(Box::new(move |e| {
+        if matches!(e, PointerEvent::Numbers(_) | PointerEvent::Grid { .. }) {
+            sink.borrow_mut().push(e);
+        }
+    }));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let marks = json!([[1, 0, 0, 40.5, 20], [2, 40.5, 0, 40.5, 20]]);
+    for params in [
+        json!({"marks": marks, "grid": true}),
+        json!({"marks": marks, "grid": true, "zoom": [0, 0, 81, 20]}),
+        json!({"marks": marks}),
+        json!({"marks": [], "grid": true}),
+    ] {
+        brain.say("ink.draw", json!({"shape": "numbers", "params": params}));
+        c.pump(T).unwrap();
+    }
+    let shown = shown.borrow();
+    let [
+        PointerEvent::Grid { cells, zoom: None },
+        PointerEvent::Grid { zoom: Some(z), .. },
+        PointerEvent::Numbers(two),
+        PointerEvent::Numbers(none),
+    ] = &shown[..]
+    else {
+        panic!("{shown:?}");
+    };
+    assert_eq!((cells.len(), two, none.len()), (2, cells, 0));
+    // The squares meet, and the magnified part is all of them.
+    assert_eq!(cells[0].x + cells[0].w, cells[1].x);
+    assert_eq!([z[0], z[1]], [cells[0].x, cells[0].y]);
+    assert!((z[2] - 2.0 * cells[0].w).abs() < 1e-6 && (z[3] - cells[0].h).abs() < 1e-6);
+}
+
+#[test]
 fn numbers_go_to_the_screen_and_everything_clickable_is_listed_for_them() {
     let (mut c, mut brain, h) = session(Mode::Drive, false);
     let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));

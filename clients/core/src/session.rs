@@ -125,6 +125,12 @@ pub enum PointerEvent {
     ClearShapes,
     /// "Show numbers": all the numbers on screen from now on (none: they go).
     Numbers(Vec<NumberMark>),
+    /// "Show grid": numbered squares, in their place. `zoom`: the part of
+    /// the screen they divide (x, y, w, h), to be shown magnified.
+    Grid {
+        cells: Vec<NumberMark>,
+        zoom: Option<[f64; 4]>,
+    },
     /// What Glider says: a `say` line, for the user to read.
     Said(String),
     /// Live's finished spoken answer. Often only "On it": see the client.
@@ -145,6 +151,25 @@ pub struct NumberMark {
 
 /// The most numbers one `ink.draw` may show.
 const MAX_NUMBERS: usize = 300;
+
+/// The numbers of controls, or with `params.grid` those of a grid's squares.
+fn numbers_event(ink: &brain::InkDraw, m: &Mapping) -> PointerEvent {
+    let cells = number_marks(ink, m);
+    if cells.is_empty() || ink.params.get("grid").and_then(serde_json::Value::as_bool) != Some(true) {
+        return PointerEvent::Numbers(cells);
+    }
+    let zoom = ink
+        .params
+        .get("zoom")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|v| {
+            let v: Vec<f64> = v.iter().filter_map(serde_json::Value::as_f64).collect();
+            let [x, y, w, h] = v[..] else { return None };
+            let ((x0, y0), (x1, y1)) = (global(m, x, y), global(m, x + w, y + h));
+            (w > 0.0 && h > 0.0).then_some([x0, y0, x1 - x0, y1 - y0])
+        });
+    PointerEvent::Grid { cells, zoom }
+}
 
 /// `params.marks` of the brain's numbers; a row that is not one is left out.
 fn number_marks(ink: &brain::InkDraw, m: &Mapping) -> Vec<NumberMark> {
@@ -265,7 +290,7 @@ pub fn ink_event(ink: &brain::InkDraw, m: &Mapping) -> Option<PointerEvent> {
     let life = ink.ttl_ms.map(|ms| ms as f64 / 1000.0);
     let kind = match ink.shape {
         InkShape::Clear => return Some(PointerEvent::ClearShapes),
-        InkShape::Numbers => return Some(PointerEvent::Numbers(number_marks(ink, m))),
+        InkShape::Numbers => return Some(numbers_event(ink, m)),
         InkShape::Circle | InkShape::Rect => {
             let (x, y, w, h) = (num("x")?, num("y")?, num("w")?, num("h")?);
             if w <= 0.0 || h <= 0.0 {

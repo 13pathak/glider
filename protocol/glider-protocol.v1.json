@@ -466,12 +466,12 @@
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
       "type": "object", "required": ["shape", "params"], "additionalProperties": false,
       "properties": {
-        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "numbers"], "description": "numbers: only with the numbers capability. params.marks is [[number, x, y, w, h], ...] in frame pixels, all the numbers on screen from now on (none: they go). The client shows them where clicks pass through and screen capture does not see them."},
+        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "numbers"], "description": "numbers: only with the numbers capability. params.marks is [[number, x, y, w, h], ...] in frame pixels, all the numbers on screen from now on (none: they go). With params.grid true they are the squares of a grid over the screen: each number in the middle of its square, thin lines between them; params.zoom [x, y, w, h] is then the part of the screen they divide, shown magnified over its own place. The client shows them where clicks pass through and screen capture does not see them."},
         "params": {"type": "object"},
         "color": {"type": "string"},
         "ttl_ms": {"type": "integer", "minimum": 0}
       },
-      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}, {"shape": "numbers", "params": {"marks": [[1, 700, 130, 68, 28], [2, 700, 170, 68, 28]]}}]
+      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}, {"shape": "numbers", "params": {"marks": [[1, 700, 130, 68, 28], [2, 700, 170, 68, 28]]}}, {"shape": "numbers", "params": {"grid": true, "zoom": [640, 360, 160, 160], "marks": [[1, 640, 360, 80, 160], [2, 720, 360, 80, 160]]}}]
     },
     "Say": {
       "x-events": ["say"], "x-direction": "brain-to-client", "x-swift": "SayEvent",

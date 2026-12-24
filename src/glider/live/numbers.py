@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from .grid import Grid
 from .resolve import Found
 
 ROUND = frozenset(range(30, 100, 10))
@@ -47,9 +48,11 @@ def labels(count: int) -> list[int]:
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # show | hide | pick
+    kind: str  # show | hide | pick; with a grid also grid | back
     n: int = 0
     verb: str = "click"
+    # "Click 12", not only "12": on a grid the one clicks, the other points.
+    clicks: bool = field(default=False, compare=False)
 
 
 _POLITE = re.compile(r"^(?:(?:please|glider|hey|ok|okay|um+|uh+|now)[ ,]+)+|[ ,]+(?:please|now)$")
@@ -57,7 +60,14 @@ _SHOW = re.compile(
     r"(?:(?:show|display|put|give|turn on|bring up)(?: me| up)?(?: the| all)* numbers|numbers(?: on)?|number everything)"
     r"(?: (?:on|for|to) (?:the screen|this page|the page|everything|every button|it))?(?: again)?"
 )
-_HIDE = re.compile(r"(?:hide|remove|clear|close|turn off|take away)(?: the| all)* numbers|numbers off|no numbers")
+_GRID = re.compile(
+    r"(?:(?:show|display|put|give|turn on|bring up|open)(?: me| up)? )?(?:the |a |my )?(?:mouse |screen |numbered? )?grid"
+    r"(?: (?:on|over|for) (?:the |my |this )?(?:screen|page))?(?: again)?"
+)
+_BACK = re.compile(r"(?:(?:go|zoom) )?(?:back|out)|undo|(?:the )?wrong (?:one|square|number)")
+_HIDE = re.compile(
+    r"(?:hide|remove|clear|close|turn off|take away)(?: the| all)* (?:numbers|grid)|(?:numbers|grid) off|no (?:numbers|grid)"
+)
 _DROP = re.compile(r"cancel|never ?mind|go away|none(?: of (?:them|these))?|no")
 _PICK = re.compile(
     r"(?:(double[ -]?click|right[ -]?click|click|press|tap|open|select|choose|pick|say)(?: on)? )?"
@@ -98,9 +108,10 @@ def meant(n: int) -> int:
     return n - n % 100 + 10 + n % 100 // 10 if n % 100 in ROUND else n
 
 
-def command(text: str, shown: bool = True) -> Command | None:
+def command(text: str, shown: bool = True, grid: bool = False) -> Command | None:
     """What a whole utterance (or a line of the model's) asks of the numbers.
-    A number alone counts only while numbers are `shown`."""
+    A number alone counts only while numbers are `shown`; "back" only while
+    they are a `grid`'s."""
     t = re.sub(r"[.!?\"“”']+", " ", text.casefold())
     t = " ".join(t.split()).strip(" ,")
     if len(t) > 60:
@@ -109,31 +120,39 @@ def command(text: str, shown: bool = True) -> Command | None:
         t = s
     if _SHOW.fullmatch(t):
         return Command("show")
+    if _GRID.fullmatch(t):
+        return Command("grid")
     if _HIDE.fullmatch(t) or shown and _DROP.fullmatch(t):
         return Command("hide")
+    if grid and _BACK.fullmatch(t):
+        return Command("back")
     if not shown or not (m := _PICK.fullmatch(t)):
         return None
     n = value(m[2])
     if n is None or not 0 < n <= MAX_NUMBER:
         return None
-    verb = {"d": "double", "r": "rightclick"}.get((m[1] or "c")[0], "click")
-    return Command("pick", meant(n), verb)
+    said = m[1] or ""
+    verb = {"d": "double", "r": "rightclick"}.get(said[:1], "click")
+    return Command("pick", meant(n), verb, clicks=said not in ("", "select", "choose", "pick", "say"))
 
 
 _LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3})", re.I)
+_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3}))", re.I)
 
 
 def line(text: str) -> Command | None:
     """A line of the model's that is about the numbers: `show numbers`,
-    `hide numbers`, `click number 7`. `click 640 320` is a position and
-    `press 7` a key."""
+    `hide numbers`, `click number 7`, `show grid`, `grid 7`, `grid back`.
+    `click 640 320` is a position and `press 7` a key."""
     t = " ".join(text.strip().strip(".").split())
     if (cmd := command(t, shown=False)) is not None:
         return cmd
+    if m := _GRID_LINE.fullmatch(t):
+        return Command("back") if m[1] else Command("pick", meant(int(m[2])))
     if not (m := _LINE.fullmatch(t)):
         return None
     how = (m[1] or m[2] or "").lower()
-    return Command("pick", meant(int(m[3])), {"double": "double", "": "click"}.get(how, "rightclick"))
+    return Command("pick", meant(int(m[3])), {"double": "double", "": "click"}.get(how, "rightclick"), clicks=True)
 
 
 @dataclass
@@ -158,6 +177,7 @@ class Board:
 
     marks: dict[int, Mark] = field(default_factory=dict)
     everything: bool = False  # "show numbers", not the few a click could mean
+    grid: Grid | None = None  # the numbers of its squares, not of controls
     # One control left to confirm: its name says send, delete or pay, and a
     # number heard wrong must not do that.
     confirm: bool = False
@@ -172,5 +192,17 @@ class Board:
         marks = {n: Mark(n, f, near, now, changes) for n, (f, near) in zip(labels(len(items)), items)}
         return cls(marks, shown_at=now, seen=changes, **kw)
 
+    @classmethod
+    def of_grid(cls, grid: Grid, now: float, changes: int, **kw) -> Board:
+        def square(x: float, y: float, w: float, h: float) -> Found:
+            box = {"x": round(x, 2), "y": round(y, 2), "w": round(w, 2), "h": round(h, 2)}
+            return Found(int(x + w / 2), int(y + h / 2), "", "grid", 0.0, element=box)
+
+        return cls.of([(square(*c), "") for c in grid.cells], now, changes, grid=grid, **kw)
+
     def params(self) -> dict:
+        if self.grid is not None:
+            marks = [[m.n, *m.found.element.values()] for m in self.marks.values()]
+            zoom = {"zoom": [round(v, 2) for v in self.grid.region]} if self.grid.outer else {}
+            return {"marks": marks, "grid": True, **zoom}
         return {"marks": [[m.n, *m.rect] for m in self.marks.values() if m.rect]}

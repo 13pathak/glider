@@ -35,7 +35,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quo
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, numbers, scroll, shot
+from . import cursor, desktops, grid, numbers, scroll, shot
 from .ear import Ear
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
@@ -66,6 +66,8 @@ CURSOR_HELP = (
 To move the mouse by a direction, with nothing named to move it to, as lines of act:
     cursor right    cursor left a little    cursor up a lot    cursor far right    cursor top left corner    cursor center    cursor down 200 pixels
   Once for each request. move @"target" is for a thing on the screen.
+To click where the mouse is ("click here"): click here    double click here    right click here
+When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47 (a number they say while it shows)    grid back    hide grid
 """
     if sys.platform == "win32"
     else ""
@@ -187,7 +189,10 @@ HIDE_WORDS = re.compile(
     r"|erase|disappear|gone|done|enough)\b",
     re.I,
 )
-SHOW_WORDS = re.compile(r"\b(?:show|display|put|give|bring|again|refresh|redo|update|numbers)\b", re.I)
+SHOW_WORDS = re.compile(r"\b(?:show|display|put|give|bring|again|refresh|redo|update|numbers|grid)\b", re.I)
+CLICK_SAID = re.compile(r"\b(?:click|tap|press|open|hit)\b", re.I)
+GRID_S = 60.0  # how long a grid stays
+NO_MOUSE = "the mouse is used by voice only while Glider sees the whole screen and may use it"
 OFFLINE_CLICK = re.compile(r"(?:please )?(?:click|tap|press|open)(?: on)?(?: the)? ([^\"]{2,80})$", re.I)
 OFFLINE_ONLY = "That needs Live's model. Without it: “show numbers”, “click” and a name, “scroll down”, “go back”."
 # After this many misses for one request, trying again has not helped.
@@ -638,6 +643,7 @@ class LiveAgent:
         self._last_desktop = float("-inf")  # when the model last switched one
         self._last_shot = float("-inf")  # when the model last took a screenshot
         self._model_moved = float("-inf")  # and moved the mouse by a direction
+        self._picked: tuple[float, int] = (float("-inf"), 0)  # the last square: when, its number
         self._last_move: tuple[float, cursor.Ask, int] | None = None  # when, what, how far
         self._said: list[tuple[float, str]] = []  # what the user said lately
         self.offline = getattr(backend, "offline", False) is True
@@ -1235,13 +1241,13 @@ class LiveAgent:
     async def _keep(self, board: numbers.Board) -> None:
         """Numbers stay only on controls that are still where they were."""
         s = self.s
-        ttl = NUMBERS_S if board.everything else OFFERED_S
+        ttl = GRID_S if board.grid else NUMBERS_S if board.everything else OFFERED_S
         while self.board is board:
             await asyncio.sleep(0.5)
             if s.clock.now() - board.shown_at > ttl:
                 self._board_task = None  # not cancelled by its own _put
                 return await self._put(None)
-            if s.ring.changes == board.seen or self.act_lock.locked():
+            if board.grid or s.ring.changes == board.seen or self.act_lock.locked():
                 continue
             board.seen = s.ring.changes
             rows = await self._rows(board)
@@ -1281,7 +1287,9 @@ class LiveAgent:
         second after it showed them, and numbered everything anew between the
         user's "click 76" and the click."""
         board = self.board
-        if cmd.kind == "pick" or board is None or not board.everything:
+        if cmd.kind == "pick" or board is None or not (board.everything or board.grid):
+            return None
+        if cmd.kind == "back" and not self._unread(board):
             return None
         if not self._unread(board):
             said = lambda: f"{self._heard} {self._ear_text}"  # noqa: E731
@@ -1297,7 +1305,8 @@ class LiveAgent:
             if not words.strip() and cmd.kind == "hide":
                 return None  # they spoke, and no transcript says what
         why = "the user did not ask to hide them" if cmd.kind == "hide" else "they are on screen already"
-        return f"{cmd.kind} numbers (ok, left as they are: {why}; wait for the user to say one)"
+        what = "numbers" if board.everything else "grid"
+        return f"{cmd.kind} {what} (ok, left as they are: {why}; wait for the user to say one)"
 
     async def _number(self, cmd: numbers.Command, heard: bool = False) -> str:
         """Do what a number command asks; its status line. The caller holds
@@ -1307,6 +1316,13 @@ class LiveAgent:
         failed = lambda why: f"{line} (error: {why})"  # noqa: E731
         if not self._numbers_ok():
             return failed("this app cannot show numbers")
+        if cmd.kind == "pick" and not heard and self._picked[1] == cmd.n:
+            # The model's call for a square that is picked already, late: on
+            # the grid that opened since, its number is another place.
+            if s.clock.now() - self._picked[0] < REPEAT_S:
+                return f"{line} (ok, done already: wait for the user)"
+        if cmd.kind in ("grid", "back") or cmd.kind == "pick" and self.board is not None and self.board.grid:
+            return await self._grid(cmd, heard)
         if cmd.kind == "hide":
             await self.hide_numbers()
             return f"{line} (ok)"
@@ -1334,26 +1350,93 @@ class LiveAgent:
         if now is None:
             await self.hide_numbers()
             return failed("it is no longer where its number was; show numbers again")
-        if board.everything and self._never_asks() and (what := unsaid(now, self._words_said())):
+        return await self._press(now, *click_point(now, rows), verb, line, sure=not board.everything)
+
+    async def _press(self, el: dict | None, x: int, y: int, verb: str, line: str, sure: bool = False) -> str:
+        """Click a place the user chose, `el` the control there. `sure`: they
+        have confirmed it, or it was offered to them by its name."""
+        s = self.s
+        if not sure and self._never_asks() and (what := unsaid(el, self._words_said())):
             # "Eleven" heard for "seven" must not delete anything.
+            place = Found(x, y, describe(el), "ax", 0.0, element=el)
             await self._put(
                 numbers.Board.of(
-                    [(mark.found, "")], s.clock.now(), s.ring.changes, confirm=True, verb=verb, turns=self._spoken()
+                    [(place, "")], s.clock.now(), s.ring.changes, confirm=True, verb=verb, turns=self._spoken()
                 )
             )
             await s.emit("say", text=f"That is “{what[:80]}”. Say “one” to click it, or “cancel”.")
-            return failed(f"that is {what!r}: the user must say one to confirm")
+            return f"{line} (error: that is {what!r}: the user must say one to confirm)"
         await self.hide_numbers()
-        x, y = click_point(now, rows)
         if hasattr(s, "clear_live_targets"):
             s.clear_live_targets()
-        if hasattr(s, "note_live_target"):
-            s.note_live_target(x, y, now)
+        if el is not None and hasattr(s, "note_live_target"):
+            s.note_live_target(x, y, el)
         out = await s.live_act([f"{verb} {x} {y}"])
         status = out[-1] if out else "no result"
         self.last_act_t = s.clock.now()
         self._said.clear()
         return status if act_failed(status) else f"{line} (ok)"
+
+    async def _press_at(self, x: int, y: int, verb: str, line: str) -> str:
+        """Click a point of the screen, whatever is there. What a control says
+        it is only stops a click that cannot be undone: an app that does not
+        answer is clicked."""
+        rows = None
+        with contextlib.suppress(Exception):
+            rows = await self.s.clickable()
+        there = [r for r in rows or [] if 0 <= x - r["x"] < r["w"] and 0 <= y - r["y"] < r["h"]]
+        return await self._press(min(there, key=lambda r: r["w"] * r["h"], default=None), x, y, verb, line)
+
+    async def _grid(self, cmd: numbers.Command, heard: bool) -> str:
+        """Show a grid, open one of its squares, or put the mouse in a square
+        of the opened one (and click, when "click" was said)."""
+        s, board = self.s, self.board
+        line = f"grid {cmd.n}" if cmd.kind == "pick" else "show grid" if cmd.kind == "grid" else "grid back"
+        failed = lambda why: f"{line} (error: {why})"  # noqa: E731
+        place = self._mouse()
+        if place is None:
+            return failed(NO_MOUSE)
+        size = (place[0].width, place[0].height)
+        if cmd.kind == "grid":
+            shows = grid.whole(size)
+        elif board is None or not board.grid:
+            return failed("no grid is on screen; show grid first")
+        elif board.grid.size != size:
+            await self.hide_numbers()
+            return failed("the screen changed; show the grid again")
+        elif cmd.kind == "back":
+            shows = board.grid.outer
+            if shows is None:
+                await self.hide_numbers()
+                return f"{line} (ok)"
+        else:
+            if not heard and self._unread(board):
+                return failed("the user must say that number themselves; ask and wait")
+            mark = board.marks.get(cmd.n)
+            if mark is None:
+                return failed(f"no square has the number {cmd.n}")
+            self._picked = (s.clock.now(), cmd.n)
+            if board.grid.outer is not None:
+                return await self._to_square(mark.found, cmd, line, heard)
+            shows = board.grid.open(tuple(mark.found.element.values()))
+        board = numbers.Board.of_grid(shows, s.clock.now(), s.ring.changes, turns=self._spoken())
+        await self._put(board)
+        return f"{line} (ok, {len(board.marks)} squares are on screen: wait for the user to say one)"
+
+    async def _to_square(self, spot: Found, cmd: numbers.Command, line: str, heard: bool) -> str:
+        s = self.s
+        # "Twelve" only points. The model writes "click" for both.
+        if cmd.clicks and (heard or CLICK_SAID.search(f"{self._heard} {self._ear_text}")):
+            status = await self._press_at(spot.x, spot.y, cmd.verb, line)
+        else:
+            await self.hide_numbers()
+            out = await s.live_act([f"move {spot.x} {spot.y}"])
+            status = out[-1] if out else "no result"
+            self.last_act_t = s.clock.now()
+        if act_failed(status):
+            return status
+        self._last_move = (s.clock.now(), cursor.PICKED, 0)
+        return f"{line} (ok)"
 
     async def _desktop(self, ask: desktops.Ask) -> str:
         """Switch Windows' desktop and look whether it did. The caller holds
@@ -1424,20 +1507,49 @@ class LiveAgent:
             return failed(f"the screenshot was not saved: {type(exc).__name__}")
         return f"{ask.line} (ok, saved as {path.name} and copied)"
 
-    async def _cursor(self, ask: cursor.Ask) -> str:
-        """Move the mouse from where it is. The caller holds the acting turn."""
+    def _mouse(self) -> tuple[Frame, tuple[int, int, int, int], tuple[int, int]] | None:
+        """The newest frame, the display it shows and where the mouse is, both
+        in the screen's own pixels; None when it cannot be used by voice."""
         s = self.s
-        failed = lambda why: f"{ask.line} (error: {why})"  # noqa: E731
         frame = s.ring.newest()
         display = s.display_rect(frame) if frame is not None and s.takes_shots() else None
         at = shot.cursor() if display is not None else None
-        if at is None:
-            return failed("the mouse moves by voice only while Glider sees the whole screen and may use it")
-        x, y, px = cursor.target(ask, at, display, self._last_move[2] if self._last_move else 0)
+        return None if at is None else (frame, display, at)
+
+    @staticmethod
+    def _in_frame(x: int, y: int, frame: Frame, display: tuple[int, int, int, int]) -> tuple[int, int]:
         wide, high = (display[2] - display[0]) / frame.width, (display[3] - display[1]) / frame.height
-        fx = min(int((x - display[0]) / wide), frame.width - 1)
-        fy = min(int((y - display[1]) / high), frame.height - 1)
-        out = await s.live_act([f"move {fx} {fy}"])
+        return (
+            min(int((x - display[0]) / wide), frame.width - 1),
+            min(int((y - display[1]) / high), frame.height - 1),
+        )
+
+    async def _click_here(self, ask: cursor.Click) -> str:
+        """Click where the mouse is. The caller holds the acting turn."""
+        failed = lambda why: f"{ask.line} (error: {why})"  # noqa: E731
+        place = self._mouse()
+        if place is None:
+            return failed(NO_MOUSE)
+        frame, display, (x, y) = place
+        if self.board is not None and self.board.grid:
+            return failed("say a number of the grid first")
+        if not (display[0] <= x < display[2] and display[1] <= y < display[3]):
+            return failed("the mouse is not on the screen Glider sees")
+        return await self._press_at(*self._in_frame(x, y, frame, display), ask.verb, ask.line)
+
+    async def _cursor(self, ask: cursor.Ask | cursor.Click) -> str:
+        """Move the mouse from where it is, or click there. The caller holds
+        the acting turn."""
+        if isinstance(ask, cursor.Click):
+            return await self._click_here(ask)
+        s = self.s
+        place = self._mouse()
+        if place is None:
+            return f"{ask.line} (error: {NO_MOUSE})"
+        frame, display, at = place
+        x, y, px = cursor.target(ask, at, display, self._last_move[2] if self._last_move else 0)
+        x, y = self._in_frame(x, y, frame, display)
+        out = await s.live_act([f"move {x} {y}"])
         status = out[-1] if out else "no result"
         self.last_act_t = s.clock.now()
         if act_failed(status):
@@ -1523,7 +1635,8 @@ class LiveAgent:
             return
         s = self.s
         self._ear_text = text
-        cmd = numbers.command(text, shown=self.board is not None)
+        board = self.board
+        cmd = numbers.command(text, shown=board is not None, grid=board is not None and board.grid is not None)
         ask = desktops.command(text) if cmd is None and s.platform == "windows" else None
         # "Again" and "a bit more" go on with the later of a scroll and a move.
         now, scrolled, moved = s.clock.now(), self._last_way, self._last_move
@@ -1531,7 +1644,9 @@ class LiveAgent:
             scrolled, moved = (scrolled, None) if scrolled[0] > moved[0] else (None, moved)
         lately = scrolled[1] if scrolled and now - scrolled[0] < SCROLL_ON_S else None
         after = moved[1] if moved and now - moved[0] < CURSOR_ON_S else None
-        nudge = cursor.command(text, after) if cmd is None and ask is None and s.takes_shots() else None
+        nudge = None
+        if cmd is None and ask is None and s.takes_shots():
+            nudge = cursor.click(text, after is not None) or cursor.command(text, after)
         if nudge is not None:
             return await self._nudge_heard(nudge, started)
         way = scroll.command(text, lately) if cmd is None and ask is None else None
@@ -1591,20 +1706,26 @@ class LiveAgent:
             self._ear_did = None  # heard wrong, perhaps: the model may do it
             await s.emit("say", text=ear_says(status))
 
-    async def _nudge_heard(self, ask: cursor.Ask, started: float) -> None:
+    async def _nudge_heard(self, ask: cursor.Ask | cursor.Click, started: float) -> None:
         s = self.s
         if self.offline:
             await s.emit("live.transcript", role="user", text=self._ear_text[-400:], final=True)
-        if self._model_moved > started:
-            return  # the model was quicker
+        click = isinstance(ask, cursor.Click)
+        # The model was quicker. It may have clicked what is there by its name.
+        if self._model_moved > started or click and (self.last_act_t or started) > started:
+            return
         self._ear_did = s.clock.now()
         async with self.act_lock:
             with s.live_turn() as held:
                 status = await self._cursor(ask) if held else "busy: another action is running"
         self._ear_did = s.clock.now()  # done or not, the model has no better way
-        self._log_here("live_cursor", not act_failed(status), "ear", started, how=ask.size)
-        if act_failed(status):
+        self._log_mouse(ask, not act_failed(status), "ear", started)
+        if act_failed(status) and not (self.board and self.board.confirm):
             await s.emit("say", text=ear_says(status))
+
+    def _log_mouse(self, ask: cursor.Ask | cursor.Click, ok: bool, by: str, started: float | None = None) -> None:
+        click = isinstance(ask, cursor.Click)
+        self._log_here("live_click" if click else "live_cursor", ok, by, started, how=ask.verb if click else ask.size)
 
     def _log_number(self, cmd: numbers.Command, by: str, ok: bool, started: float | None = None) -> None:
         self._log_here("live_number", ok, by, started, kind=cmd.kind)
@@ -2021,7 +2142,7 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         # The checked batch, unchanged across awaits.
-        own = lambda line: any(kind.line(line) for kind in (numbers, desktops, shot, cursor))  # noqa: E731
+        own = lambda line: cursor.click(line) or any(m.line(line) for m in (numbers, desktops, shot, cursor))  # noqa: E731
         batch = tuple(line if own(line) else named_click(line) for line in lines)
         done: list[str] = []
         denials = self.denials
@@ -2087,11 +2208,11 @@ class LiveAgent:
                             return {"ok": False, "done": done, "error": status}
                         await self.s.emit("say", text=SHOT_SAVED)
                         continue
-                    if nudge := cursor.line(line):
+                    if nudge := cursor.click(line) or cursor.line(line):
                         status = await self._cursor(nudge)
                         self._model_moved = self.s.clock.now()
                         done.append(status)
-                        self._log_here("live_cursor", not act_failed(status), "model", None, how=nudge.size)
+                        self._log_mouse(nudge, not act_failed(status), "model")
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
                         continue
