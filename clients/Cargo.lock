@@ -605,6 +605,8 @@ name = "glider-windows"
 version = "0.4.0"
 dependencies = [
  "glider-client-core",
+ "serde",
+ "serde_json",
  "windows",
 ]
 

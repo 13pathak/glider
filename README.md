@@ -211,19 +211,23 @@ Live turns itself off after 4 hours.
 - **Drive permission.** The tray asks "Let Glider drive?" before your first
   task. Choosing **No** cancels the request. **Yes** lasts until Glider quits.
   Screen sharing has a separate prompt.
-- **Safety checks** are under **Settings**.
+- **Safety checks** are under **Settings**. Someone new to Glider starts with
+  **Never ask**; pick another choice there to be asked. Glider remembers what
+  you pick. If you update from a version that did not, it starts on Smooth
+  until you change it.
 
   | Choice | Asks you before |
   |---|---|
-  | **Smooth** (default) | posting, sending, deleting, paying and similar buttons, and Enter in a chat box |
+  | Smooth | posting, sending, deleting, paying and similar buttons, and Enter in a chat box |
   | Careful | every risky step, checked by the safety model (1 to 2 s each) |
   | Quick typing | like Careful, but plain typing into a named box of the Private app is checked instantly |
   | Fast model | every risky step, checked by OpenAI's decision model (needs `OPENAI_API_KEY`) |
   | Offline | only the offline rules: instant, weaker |
-  | Never ask | nothing: Glider posts, sends, deletes and pays on its own. In Live, a Send, Delete or Pay button you did not ask for gets a number to say instead of a click. Disk-wiping and similar commands are still refused |
+  | **Never ask** (default) | nothing: Glider posts, sends, deletes, pays and closes windows on its own. In Live, a Send, Delete or Pay button you did not ask for gets a number to say instead of a click. Disk-wiping and similar commands are still refused |
 
-- **Allow / No prompts** show over your apps with a 10 s countdown. No answer
-  is a no, Esc is a no, and Allow ignores clicks in its first 0.7 s.
+- **Allow / No prompts**, in the choices that ask, show over your apps with a
+  10 s countdown. No answer is a no, Esc is a no, and Allow ignores clicks in
+  its first 0.7 s.
 - **Password fields** are never read or sent.
 
 ## What leaves your PC

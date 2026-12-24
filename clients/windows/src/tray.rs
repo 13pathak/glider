@@ -40,7 +40,8 @@ pub const CONFIRM_MAX_S: u64 = 10;
 /// meant for something else never approves a step the user has not read.
 pub const CONFIRM_ARM_MS: u64 = 700;
 
-/// Safety checks are independent of Drive. Smooth is the default.
+/// Safety checks are independent of Drive. `kept_safety` picks the one the
+/// window opens with: Never ask for someone new to Glider.
 pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     (
         "Smooth (ask before posting, sending, deleting or paying)",
@@ -77,7 +78,7 @@ pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
         "Safety check: NEVER ASK. Glider will not ask you before anything, not even posting, sending, \
          deleting or paying, and no model checks its steps. In Live, a Send, Delete or Pay button you did \
          not ask for gets a number instead of a click: say it, or not. Only commands that wipe a disk or similar are \
-         still refused. Pick Smooth again to be asked before what cannot be undone.",
+         still refused. Pick Smooth to be asked before what cannot be undone.",
     ),
 ];
 
@@ -467,7 +468,7 @@ mod tests {
     fn safety_choices_are_the_runners_and_careful_sends_nothing() {
         let values: Vec<&str> = SAFETY_CHOICES.iter().map(|c| c.1).collect();
         assert_eq!(values, runner::SAFETY_CHECKS);
-        // Smooth is the default the window opens with; careful sends nothing.
+        // Careful sends nothing.
         assert_eq!(safety_check(0).as_deref(), Some("smooth"));
         assert_eq!(safety_check(1), None);
         assert_eq!(safety_check(2).as_deref(), Some("quick_typing"));
