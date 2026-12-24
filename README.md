@@ -178,6 +178,10 @@ sometimes too often:
   the mouse pointer down, as wide as its column. Both ends must be on the
   screen. The picture goes to Pictures > Screenshots and the clipboard, not
   to any service, and Glider's pointer and numbers are not in it.
+- **The mouse by direction (Windows).** "Move cursor right", "a little to the
+  left", "far right", "to the top left corner", "to the center" or "200 pixels
+  down". Right after a move the direction is enough: "a bit more", "left",
+  "back". "Too far" goes half of the way back, and again half of that.
 - **Browser keys, not toolbar clicks.** New tab is Ctrl+T, the address bar
   Ctrl+L, back Alt+Left; a click aimed at the new-tab button is turned into
   Ctrl+T, so it never lands on an extension.

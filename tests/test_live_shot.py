@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 from test_live_numbers import live
 
 from glider.live import shot
-from glider.live.agent import EAR_DID, SHOT_SAVED
+from glider.live.agent import EAR_DID, SHOT_SAVED, act_lines
 from glider.live.shot import CURSOR, Ask, command, line, part
 
 
@@ -41,9 +41,12 @@ def test_the_models_lines():
         'screenshot from there to @"Dr Smith said"',
         'screenshot from the mouse pointer to "Dr Smith said"',
         'screenshot to "Dr Smith said"',
+        "screenshot from cursor to 'Dr Smith said'",
+        "screenshot from cursor to \u201cDr Smith said\u201d",
     ):
         assert line(text) == want, text
     assert line('screenshot from "In 2026" to "said."') == Ask("In 2026", "said.")
+    assert line("screenshot from 'In 2026' to 'it's here'") == Ask("In 2026", "it's here")
     assert line(want.line) == want
     for text in ('click @"screenshot"', 'screenshot from "In 2026"', "screenshots", 'type "screenshot"'):
         assert line(text) is None, text
@@ -150,6 +153,28 @@ def test_the_model_takes_a_part_of_the_page(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks Windows")
+def test_a_line_written_as_the_whole_call_is_done():
+    """23 Dec 2026: three calls in a row like the first, 5 s."""
+    want = ['screenshot from cursor to "2027 will unfold"']
+    for sent in (
+        ["act(['screenshot from cursor to \"2027 will unfold\"'])"],
+        ['act(["screenshot from cursor to \\"2027 will unfold\\""])'],
+        "act(['screenshot from cursor to \"2027 will unfold\"'])",
+        ["act('screenshot from cursor to \"2027 will unfold\"')"],
+        want,
+    ):
+        assert act_lines(sent) == want, sent
+    assert act_lines(["act(['screenshot to \"it's here\"'])"]) == ['screenshot to "it\'s here"']
+    assert act_lines(['act(["show numbers", "wait 300"])', "", "press enter"]) == [
+        "show numbers",
+        "wait 300",
+        "press enter",
+    ]
+    for text in ('type "act([1])"', "scroll down", 'type "a"\npress enter'):  # not one
+        assert act_lines(text) == text.splitlines()
+    assert act_lines(None) == act_lines([]) == []
+
+
 def test_windows_says_where_the_mouse_and_the_folder_are():
     at = shot.cursor()  # None on a locked or missing desktop
     assert at is None or len(at) == 2 and all(isinstance(v, int) for v in at)

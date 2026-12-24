@@ -26,7 +26,8 @@ _ASK = re.compile(
 _CAPTURE = re.compile(
     r"(?:(?:please|glider|now|ok|okay) )*capture (?:the |my )?(?:(?:full|whole|entire) )?screen(?: please)?"
 )
-_END = r'(?:(?:the )?(?:(?:mouse )?(?:cursor|pointer)|here|there)|@?"[^"\n]{1,200}")'
+_END = r"""(?:(?:the )?(?:(?:mouse )?(?:cursor|pointer)|here|there)|@?(?:"[^"\n]{1,200}"|'[^\n]{1,200}?'))"""
+_CURLY = str.maketrans({"\u201c": '"', "\u201d": '"'})
 _LINE = re.compile(rf"(?:take )?screenshot(?: from (?P<a>{_END}))?(?: to (?P<b>{_END}))?\s*[.]?", re.I)
 # A gap between columns, never one between words: this part of the width.
 GUTTER = 1 / 80
@@ -60,10 +61,14 @@ def command(text: str) -> Ask | None:
 
 def line(text: str) -> Ask | None:
     """The model's line for it."""
-    m = _LINE.fullmatch(text.strip())
+    m = _LINE.fullmatch(text.strip().translate(_CURLY))
     if not m or bool(m["a"]) and not m["b"]:
         return None
-    end = lambda e: None if e is None else e.lstrip("@").strip('"') if '"' in e else CURSOR  # noqa: E731
+
+    def end(e: str | None) -> str | None:
+        e = (e or "").lstrip("@")
+        return e[1:-1] if e[:1] in ("'", '"') else CURSOR if e else None
+
     return Ask(end(m["a"]) or CURSOR, end(m["b"])) if m["b"] else Ask()
 
 
