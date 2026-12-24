@@ -67,7 +67,7 @@ and drawings**.
 
 ### Picking a button on a web page
 
-In the Windows source build, keep the page in front and name the visible
+Keep the page in front and name the visible
 button and its item. Try “Click Download for Invoice 24”, “Click Add to
 cart on the second row”, “Like the second post”, or “Like @bob's post”.
 Glider matches these direct requests locally using the browser's Windows
@@ -89,9 +89,6 @@ still use screenshot coordinates where no named control is available.
 
 ## Install
 
-The redesigned Drive-only tray is available in source builds. The original
-0.4.0 installer includes the earlier interface.
-
 **Download:** get `Glider-<version>-x64.msi` from
 [Releases](https://github.com/13pathak/glider/releases/latest) and run it,
 then follow steps 5 and 6 below. The installer is not code-signed yet, so
@@ -106,7 +103,7 @@ then **Run anyway**. `SHA256SUMS` on the release lets you check the file
    (long paths break the Rust linker):
 
    ```powershell
-   git clone -b windows/tray-app https://github.com/13pathak/glider.git C:\ft\glider
+   git clone https://github.com/13pathak/glider.git C:\ft\glider
    ```
 
 3. Build the MSI:
