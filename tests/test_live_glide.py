@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -112,7 +113,10 @@ def on(monkeypatch, s, agent, site):
 
 
 async def until(true, s=3.0):
-    for _ in range(int(s / 0.005)):
+    # Not a count of sleeps: Windows' clock moves 15 ms at a time, and Python
+    # 3.12 returns from a shorter sleep at once.
+    end = time.perf_counter() + s
+    while time.perf_counter() < end:
         if true():
             return
         await asyncio.sleep(0.005)
