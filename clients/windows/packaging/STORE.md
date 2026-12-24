@@ -15,7 +15,9 @@ happens in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-gam
    `.msix` inside as it is. It is unsigned on purpose.
 3. Take one to four screenshots of Glider at work, as PNG, at least
    1366 x 768. Leave private windows out of them.
-4. Make a Gemini API key only for Microsoft's testers, with a low spending
+4. Turn on Issues in the repository's settings. The support link and Glider's
+   "Report a problem" menu both open them.
+5. Make a Gemini API key only for Microsoft's testers, with a low spending
    limit. Delete it once the app is approved.
 
 ## The submission, page by page
@@ -27,7 +29,8 @@ happens in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-gam
 | Age ratings | Answer the questions as they are. Glider shows no content of its own, but it can open any site. |
 | Packages | The `.msix`. |
 | Store listing (English) | The texts below and your screenshots. |
-| Submission options | The two texts below: why it needs `runFullTrust`, and the notes for certification. |
+| Submission options | Why it needs `runFullTrust`, below. The box appears once the package is uploaded. |
+| Additional Testing Information | The notes for certification, below. Add the testers' key under Credentials with the name `Gemini key`. |
 
 Microsoft's own checklist:
 [Store readiness for MSIX apps](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
@@ -86,7 +89,8 @@ Microsoft's own checklist:
 
 ### Notes for certification
 
-Put the testers' key in place of `KEY`. Never commit it here.
+They go on the Additional Testing Information page. The key does not go in the
+notes: add it there under Credentials, named `Gemini key`. Never commit it here.
 
 > The app uses live generative AI. The description says so, and
 > users can report content from the tray icon's menu.
@@ -103,7 +107,8 @@ Put the testers' key in place of `KEY`. Never commit it here.
 > To test:
 > 1. Start Glider Voice from the Start menu. Its window opens, and its icon
 >    is in the notification area.
-> 2. Click Settings, paste this into Gemini key and click Save: KEY
+> 2. Click Settings, paste the value of "Gemini key" from the Credentials list on
+>    this page into Gemini key, and click Save.
 > 3. Open Notepad. Press Ctrl+Shift+Space, type "type hello" and press Enter.
 > 4. Choose Yes to both questions. Glider types "hello" in Notepad. Do not test
 >    on a PC with real accounts signed in, because it acts without asking.
