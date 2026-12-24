@@ -33,6 +33,12 @@ def test_the_grid_is_asked_for():
         assert command(said, grid=True) == Command("back") and command(said) is None, said
     for said in ("show the grid view", "electricity grid", "grid seven", "show me the great wall"):
         assert command(said, shown=False) is None, said
+    for heard in ("Sure grid.", "Shogrid", "Short grid.", "Sure the grid", "show grit", "grid on"):
+        assert command(heard, shown=False) == Command("grid"), heard
+    for heard in ("High grid.", "Hybrid"):
+        assert command(heard, grid=True) == Command("hide") and command(heard, shown=False) is None, heard
+    for said in ("sure", "sure, great", "should the grid stay", "the short grid is better", "hybrid cars"):
+        assert command(said, grid=True) is None, said
     assert command("twelve").clicks is command("pick 12").clicks is False
     assert command("click 12").clicks is command("double click 12").clicks is True
     assert line("show grid") == Command("grid") and line("grid back") == Command("back")

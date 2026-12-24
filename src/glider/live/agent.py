@@ -1912,7 +1912,8 @@ class LiveAgent:
                 await s.emit("say", text=ear_says(status))
             return
         if cmd is None:
-            return  # not about numbers
+            # Not a command here, or heard wrong: that it was heard, not the words.
+            return self._log_here("live_unused", True, "ear", started, words=len(text.split()))
         shown = self.board
         if shown is not None and (shown.read_at if cmd.kind == "pick" else shown.shown_at) > started:
             return  # the model was quicker

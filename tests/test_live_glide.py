@@ -37,6 +37,7 @@ def test_while_it_runs_a_word_is_enough():
         "Wait.": Ask("wait"), "hold on a second": Ask("wait"), "pause": Ask("wait"),
         "go on": Ask("go"), "Continue.": Ask("go"), "keep going up": Ask("go", "up"),
         "Faster!": Ask("pace", pace=1), "a bit faster": Ask("pace", pace=1), "much slower": Ask("pace", pace=-2),
+        "Foster.": Ask("pace", pace=1), "Floor.": Ask("pace", pace=-1),
         "slow down": Ask("pace", pace=-1), "too fast": Ask("pace", pace=-1),
         "up": Ask("way", "up"), "go down": Ask("way", "down"), "the other way": Ask("way", "turn"),
     }.items():  # fmt: skip

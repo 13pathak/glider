@@ -64,7 +64,7 @@ _ON_HOW = re.compile(
     rf"scroll{_WAY} (?P<how>slowly|continuously|continually|non ?stop|automatically|by itself|on its own|(?:until|till) i (?:say|tell you)(?: to)? stop)"
 )
 _MOUSE = re.compile(
-    r"(?:(?:start|turn on|use) )?(?:the )?mouse[ -]?scroll(?:ing)?(?: mode)?(?: on)?"
+    r"(?:(?:start|turn on|use) )?(?:the )?mouse[ -]?(?:sc)?roll(?:ing)?(?: mode)?(?: on)?"
     r"|scroll (?:with|by|using) (?:the |my )?mouse|use (?:the |my )?mouse to scroll"
 )
 _STOP = re.compile(
@@ -78,11 +78,12 @@ _WAIT = re.compile(
 _GO = re.compile(
     r"(?:go|carry|move) on|continue|resume(?: scrolling)?|(?:keep|start) going(?: (?P<way>up|down))?|go ahead"
 )
+# "Fester" and "floor": what the speech model on the PC writes for these.
 _FASTER = re.compile(
-    r"(?:(?:go|scroll|move|a bit|a little|bit|even|much) )*faster|speed (?:it )?up|(?:that's |it's )?too slow"
+    r"(?:(?:go|scroll|move|a bit|a little|bit|even|much) )*(?:faster|fester|foster|fasta|fosta)|speed (?:it )?up|(?:that's |it's )?too slow"
 )
 _SLOWER = re.compile(
-    r"(?:(?:go|scroll|move|a bit|a little|bit|even|much) )*slower|slow (?:it )?down|(?:that's |it's )?too fast"
+    r"(?:(?:go|scroll|move|a bit|a little|bit|even|much) )*(?:slower|slow|floor)|slow (?:it )?down|(?:that's |it's )?too fast"
 )
 _TURN = re.compile(r"(?:(?:go|move) )?(?:back )?(?P<way>up|down)(?:wards?)?|(?:the )?other way|reverse")
 

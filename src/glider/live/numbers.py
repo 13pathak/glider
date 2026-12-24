@@ -64,6 +64,13 @@ _GRID = re.compile(
     r"(?:(?:show|display|put|give|turn on|bring up|open)(?: me| up)? )?(?:the |a |my )?(?:mouse |screen |numbered? )?grid"
     r"(?: (?:on|over|for) (?:the |my |this )?(?:screen|page))?(?: again)?"
 )
+# What the speech model on the user's PC wrote for "show grid" (24 Dec 2026, 7
+# English voices: right 60 times in 84). None of these means anything else.
+_GRID_HEARD = re.compile(
+    r"(?:sure|short|sho|shoe|shoot|should|chill|show)(?: the)? ?(?:grid|grit)|su(?:re)?grid|sho(?:rt)?grid|sugared|grid on"
+)
+# And for "hide grid", which only counts while a grid shows.
+_HIDE_HEARD = re.compile(r"(?:high|hi|i|hide) ?grid|hybrid")
 _BACK = re.compile(r"(?:(?:go|zoom) )?(?:back|out)|undo|(?:the )?wrong (?:one|square|number)")
 _HIDE = re.compile(
     r"(?:hide|remove|clear|close|turn off|take away)(?: the| all)* (?:numbers|grid)|(?:numbers|grid) off|no (?:numbers|grid)"
@@ -120,9 +127,9 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
         t = s
     if _SHOW.fullmatch(t):
         return Command("show")
-    if _GRID.fullmatch(t):
+    if _GRID.fullmatch(t) or _GRID_HEARD.fullmatch(t):
         return Command("grid")
-    if _HIDE.fullmatch(t) or shown and _DROP.fullmatch(t):
+    if _HIDE.fullmatch(t) or shown and _DROP.fullmatch(t) or grid and _HIDE_HEARD.fullmatch(t):
         return Command("hide")
     if grid and _BACK.fullmatch(t):
         return Command("back")
