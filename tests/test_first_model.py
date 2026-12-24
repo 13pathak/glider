@@ -5,7 +5,6 @@ and the brain. A model that failed a safety check is never a default."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
