@@ -89,7 +89,9 @@ unverified.
 Yes / No box who receives your screen (the brain, and any model service it
 names), as `glider-windows` asks in its terminal. A yes is kept in
 `~/.glider/client-consent.json` and asked again only when the recipients
-change. With the brain it started, the log says "brain verified"; with
+change. **Stop sharing and ask me again** in the tray icon's menu removes it,
+takes Drive's yes back and stops a running task. The same menu opens the
+privacy policy and the page for reporting a problem. With the brain it started, the log says "brain verified"; with
 another one, "brain not verified".
 
 **Drive.** Glider asks "Let Glider drive?" before it can move the mouse or
@@ -351,3 +353,16 @@ on every pull request, with Python 3.13 as the host.
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
+
+### Microsoft Store package
+
+`packaging/build-msix.ps1` packs the same staged files as
+`Glider-<version>-x64.msix`, "Glider Voice" in the Store. It has one Start menu
+entry, the tray, and `glider-windows` works by name in a terminal. It leaves
+out the MSI's `.cmd` launchers. The Store refuses versions that start with 0,
+so the package is one major version ahead: 0.4.0 is 1.4.0.0. The file is
+unsigned because the Store signs it. `packaging/check-msix.ps1` signs a copy
+with a throwaway certificate, installs it, starts the tray, captures the screen
+in a dry run with the bundled brain, and removes it. The `msi` CI job runs both
+and keeps the package as the artifact `glider-store-package`.
+[packaging/STORE.md](packaging/STORE.md) says how to submit it.

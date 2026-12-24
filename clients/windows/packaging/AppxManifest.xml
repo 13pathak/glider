@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Microsoft Store package of Glider. build-msix.ps1 fills in {Version}.
+  Name, Publisher and PublisherDisplayName are the Product identity values
+  Partner Center gave the reserved name "Glider Voice". The Store refuses a
+  package that differs from them by one character. They are public: every
+  installed copy shows them.
+
+  One Start menu entry, the tray app, which starts the bundled brain itself.
+  glider-windows.exe works by name in a terminal through the alias, as the
+  MSI's PATH entry does.
+-->
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+    xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+    xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    IgnorableNamespaces="uap uap3 desktop rescap">
+  <Identity
+      Name="RamKrishanPathak.GliderVoice"
+      Publisher="CN=3C9E90D3-55A8-48DC-80FD-83CAE7935E07"
+      Version="{Version}"
+      ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Glider Voice</DisplayName>
+    <PublisherDisplayName>Ram Krishan Pathak</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <!-- 2004 (19041) is the first Windows that can leave Glider's own window
+       out of a screen capture (WDA_EXCLUDEFROMCAPTURE). -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="Glider" Executable="bin\glider-tray.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+          DisplayName="Glider Voice"
+          Description="Talk to your Windows PC. It sees the screen and does it."
+          BackgroundColor="transparent"
+          Square150x150Logo="Assets\Square150x150Logo.png"
+          Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="bin\glider-windows.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="glider-windows.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <!-- runFullTrust: Glider reads other apps' controls through UI Automation
+       and sends them mouse and keyboard input, which no sandboxed app can. -->
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+    <DeviceCapability Name="microphone" />
+  </Capabilities>
+</Package>

@@ -218,11 +218,14 @@ Live turns itself off after 4 hours.
 
 ## What leaves your PC
 
+The [privacy policy](PRIVACY.md) has the full list.
+
 - **To your model provider:** the screen (changed frames only), the text of
   the controls of the app in use, and your request. In Live, your voice and
   the screen go to the Live model the whole time Live is on.
-- **Before the first frame** Glider asks who will receive your screen, and
-  asks again whenever that list changes.
+- **Before the first frame** Glider names who will receive your screen and
+  asks. It asks again whenever that list changes. To take your yes back,
+  right-click the tray icon and choose **Stop sharing and ask me again**.
 - **Limit to one app** in **Settings** shares only that app's windows and
   blacks out the rest of the screen.
 - **Nothing else.** There is no telemetry. Run logs stay on the PC and

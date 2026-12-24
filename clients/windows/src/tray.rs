@@ -21,6 +21,14 @@ use glider_client_core::safety::{UserEvent, UserEventKind};
 /// Ctrl+Space alone switches the input language on many Windows setups.
 pub const HOTKEY_LABEL: &str = "Ctrl+Shift+Space";
 
+/// Opened from the tray menu. The Microsoft Store wants all three within
+/// reach: the policy, a way to report what the model said or did, and a way
+/// to take the screen-sharing yes back.
+pub const PRIVACY_URL: &str = "https://github.com/13pathak/glider/blob/main/PRIVACY.md";
+pub const REPORT_URL: &str = "https://github.com/13pathak/glider/issues/new";
+pub const CONSENT_FORGOTTEN: &str = "Screen sharing: your yes was taken back, and so was Drive's. \
+    A running task stops, and Glider asks again before it shares your screen or drives.";
+
 /// How long one request may run before the tray gives up on it.
 pub const TASK_SECONDS: u64 = 120;
 
@@ -204,7 +212,8 @@ pub fn mic_error(code: i32, message: &str) -> String {
     const AUDCLNT_E_DEVICE_IN_USE: i32 = 0x8889_000A_u32 as i32;
     match code {
         E_ACCESSDENIED => "Windows blocked the microphone. Turn on Settings > Privacy & security > Microphone > \
-            \"Let desktop apps access your microphone\", then try again."
+            \"Let desktop apps access your microphone\" (from the Microsoft Store: the switch next to Glider Voice), \
+            then try again."
             .into(),
         E_NOTFOUND => "No microphone found. Plug one in or pick one in Settings > System > Sound > Input.".into(),
         AUDCLNT_E_DEVICE_INVALIDATED => "The microphone was unplugged or switched off.".into(),

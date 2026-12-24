@@ -158,6 +158,18 @@ pub fn default_path() -> Option<PathBuf> {
     Some(crate::legacy::data_home(Path::new(&home)).join(FILE))
 }
 
+/// Take back every yes kept in `path` ([`default_path`]): the next run asks
+/// again before any screen is sent. Ok when there was none.
+pub fn forget(path: Option<&Path>) -> Result<(), String> {
+    let Some(path) = path else { return Ok(()) };
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("cannot remove the consent in {}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -216,6 +228,20 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn a_forgotten_yes_is_asked_for_again() {
+        let d = dir("forget");
+        let path = d.join(".glider").join(FILE);
+        let (mut g, asked) = gate(&path, false, &[Some("y"), Some("n")]);
+        g.check(&names(&["Google"]), &mut |_| {}).unwrap();
+        forget(Some(&path)).unwrap();
+        assert!(g.check(&names(&["Google"]), &mut |_| {}).is_err());
+        assert_eq!(asked.borrow().len(), 2);
+        forget(Some(&path)).unwrap(); // nothing kept: still fine
+        forget(None).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

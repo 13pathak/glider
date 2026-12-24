@@ -28,7 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -59,6 +59,9 @@ const TIMER_CONFIRM: usize = 2;
 
 const MENU_ASK: usize = 1;
 const MENU_QUIT: usize = 2;
+const MENU_FORGET: usize = 3;
+const MENU_PRIVACY: usize = 4;
+const MENU_REPORT: usize = 5;
 
 const BST_CHECKED: usize = 1;
 // Edit control messages (CommCtrl.h; not worth the Controls feature).
@@ -333,6 +336,10 @@ fn tray_menu(window: HWND) {
         let ask = wide(&format!("Ask Glider…\t{HOTKEY_LABEL}"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_ASK, PCWSTR(ask.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, MENU_FORGET, w!("Stop sharing and ask me again"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_PRIVACY, w!("Privacy policy"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_REPORT, w!("Report a problem or a bad answer…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Glider"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -342,9 +349,34 @@ fn tray_menu(window: HWND) {
         let _ = DestroyMenu(menu);
         match chosen.0 as usize {
             MENU_ASK => show(window),
+            MENU_FORGET => forget_consent(),
+            MENU_PRIVACY => open_page(tray::PRIVACY_URL),
+            MENU_REPORT => open_page(tray::REPORT_URL),
             MENU_QUIT => quit(window),
             _ => {}
         }
+    }
+}
+
+/// Take back the yes to sharing the screen and to Drive; a running task,
+/// Live included, stops.
+fn forget_consent() {
+    DRIVE_OK.set(false);
+    stop_task();
+    match consent::forget(consent::default_path().as_deref()) {
+        Ok(()) => log_line(tray::CONSENT_FORGOTTEN),
+        Err(e) => log_line(&e),
+    }
+}
+
+/// Open one of the tray's own pages in the browser.
+fn open_page(url: &str) {
+    let page = wide(url);
+    // SAFETY: opens a fixed https address; NUL-terminated text.
+    let code = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(page.as_ptr()), None, None, SW_SHOWNORMAL) };
+    // Above 32 means it opened (ShellExecute's documented contract).
+    if code.0 as usize <= 32 {
+        log_line(&format!("Could not open the browser. The page is {url}"));
     }
 }
 
