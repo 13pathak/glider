@@ -6,7 +6,8 @@ happens in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-gam
 
 ## Before you submit
 
-1. Merge the change, so that the privacy policy address below works.
+1. Check that the [privacy policy](https://github.com/13pathak/glider/blob/main/PRIVACY.md)
+   opens and says what you want it to say. You are its publisher.
 2. Get the package: open the latest
    [CI run](https://github.com/13pathak/glider/actions/workflows/ci.yml) on
    `main` whose **msi** job is green (that job installs and runs the package),
