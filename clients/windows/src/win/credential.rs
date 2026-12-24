@@ -33,17 +33,19 @@ pub fn read(target: &str) -> Result<Option<String>, String> {
             ))
         };
     }
-    if found.is_null() {
-        return Ok(None);
-    }
     // SAFETY: CredReadW succeeded, so `found` is one credential whose blob is
-    // CredentialBlobSize bytes, valid until CredFree.
+    // CredentialBlobSize bytes, valid until CredFree. `as_ref` checks for null.
     unsafe {
-        let blob = (*found).CredentialBlob;
-        let key = if blob.is_null() {
+        let Some(credential) = found.as_ref() else {
+            return Ok(None);
+        };
+        let key = if credential.CredentialBlob.is_null() {
             None
         } else {
-            from_blob(std::slice::from_raw_parts(blob, (*found).CredentialBlobSize as usize))
+            from_blob(std::slice::from_raw_parts(
+                credential.CredentialBlob,
+                credential.CredentialBlobSize as usize,
+            ))
         };
         CredFree(found.cast());
         Ok(key)
