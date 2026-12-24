@@ -198,6 +198,11 @@ pub fn event(e: PointerEvent) {
         with(|p| p.status.answered());
         return super::numbers::show(marks, scale_at(at));
     }
+    if let PointerEvent::Grid { cells, zoom } = &e {
+        let at = cells.first().map(|m| (m.x, m.y)).unwrap_or_default();
+        with(|p| p.status.answered());
+        return super::numbers::show_grid(cells, *zoom, scale_at(at));
+    }
     with(|p| {
         if !p.shown {
             return;
@@ -225,7 +230,7 @@ pub fn event(e: PointerEvent) {
                 super::ink::add(&shape, now, scale, p.hwnd);
             }
             PointerEvent::ClearShapes => super::ink::clear(),
-            PointerEvent::Numbers(_) => {}
+            PointerEvent::Numbers(_) | PointerEvent::Grid { .. } => {}
             PointerEvent::Said(text) => {
                 p.status.answered();
                 p.bubble = Bubble::new(&text, now);

@@ -74,6 +74,11 @@ quit. A second launch opens the first one's window.
 The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
 it never appears in a frame sent to the brain.
 
+**The safety check** picked in Settings is kept in
+`~/.glider/tray-settings.json` (`src/kept_safety.rs`). A new user starts with
+**Never ask**. Someone who accepted the screen consent before the choice was
+kept starts with Smooth, and so does a file that cannot be read.
+
 **Its own brain.** When nothing listens at the brain address, the tray
 starts a brain itself, the way `glider-windows` does (`src/brain.rs`): with
 the MSI's bundled Python (`brain\python\python.exe` one folder above `bin\`),
@@ -107,7 +112,7 @@ tray proves it is its owner; no config file is needed. A brain someone else
 runs grants Drive only with `drive_allowed = true` in its config, which lets
 any local client that asks get Drive, so use that only while you want Drive. `glider-windows` (the command line) still refuses Drive.
 
-**Confirmations.** When the safety gate asks before a step (sending,
+**Confirmations.** With any safety check but Never ask: when the safety gate asks before a step (sending,
 deleting, paying, a password, or typing a space when it cannot tell what has
 focus), the Ask window shows it over other apps, without taking focus:
 "Allow this step? ..." with Allow and No and a countdown. No answer in 10 s

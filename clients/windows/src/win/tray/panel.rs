@@ -107,7 +107,8 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
             let text = wide(label);
             SendMessageW(safety, CB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
         }
-        SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(0)), None);
+        let (choice, kept) = crate::kept_safety::at_start(crate::kept_safety::default_path().as_deref());
+        SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(choice)), None);
         SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
         let _ = EnableWindow(stop, false);
         let _ = EnableWindow(key_remove, false);
@@ -138,6 +139,9 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
         layout(&ui, None);
         for h in [heading, request, go, live, stop, settings, log] {
             let _ = ShowWindow(h, SW_SHOWNA);
+        }
+        if let Err(e) = kept {
+            log_line(&e);
         }
     }
     Ok(())

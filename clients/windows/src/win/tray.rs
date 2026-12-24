@@ -1424,11 +1424,17 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ID_SAFETY if ((wparam.0 >> 16) & 0xFFFF) as u32 == CBN_SELCHANGE => {
                         if let Some(ui) = UI.get() {
                             let index = SendMessageW(ui.safety, CB_GETCURSEL, None, None).0;
-                            if let Some((_, _, said)) =
-                                usize::try_from(index).ok().and_then(|i| tray::SAFETY_CHOICES.get(i))
+                            if let Some((index, (_, _, said))) = usize::try_from(index)
+                                .ok()
+                                .and_then(|i| Some((i, tray::SAFETY_CHOICES.get(i)?)))
                             {
                                 panel::redraw(&ui);
                                 log_line(said);
+                                if let Err(e) =
+                                    crate::kept_safety::keep(crate::kept_safety::default_path().as_deref(), index)
+                                {
+                                    log_line(&e);
+                                }
                                 if RX.with(|rx| rx.borrow().is_some()) {
                                     log_line("It applies from the next request (or the next time Live starts).");
                                 }

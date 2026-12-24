@@ -97,8 +97,9 @@ async def _now(s):
 
 def says(agent, text):
     """The user speaks, as the live model reports it."""
-    agent._said, agent._heard, agent.user_text = [], text, text
+    agent._said, agent._heard, agent.user_text, agent._ear_text = [], text, text, ""
     agent._turns += 1
+    agent._last_act = None
 
 
 def test_show_numbers_then_a_number_clicks_that_control():
@@ -106,6 +107,7 @@ def test_show_numbers_then_a_number_clicks_that_control():
         out = await agent.tool_act(["show numbers"])
         assert out["ok"] and "4 are on screen" in out["done"][0]
         assert s.drawn[-1][0] == [1, 200, 50, 600, 30] and [m[0] for m in s.drawn[-1]] == [1, 2, 3, 4]
+        says(agent, "three")
         out = await agent.tool_act(["click number 3"])
         assert out["ok"] and s.ran == ["click 350 315"]
         assert s.drawn[-1] == [] and agent.board is None  # and they go
@@ -119,10 +121,11 @@ def test_a_number_follows_its_control_or_says_it_is_gone():
     async def check(s, agent):
         await agent.tool_act(["show numbers"])
         s.rows[2]["y"] += 100  # moved, and still the only one with its name
+        says(agent, "two")
         assert (await agent.tool_act(["click 2"]))["ok"] and s.ran == ["click 350 315"]
         await agent.tool_act(["show numbers"])
         del s.rows[2]
-        agent._last_act = None
+        says(agent, "two")
         out = await agent.tool_act(["click 2"])
         assert not out["ok"] and "no longer where" in out["error"] and len(s.ran) == 1
 
@@ -208,9 +211,94 @@ def test_a_number_that_is_not_there_is_said_and_left_to_the_model():
     async def check(s, agent):
         agent.ear = SimpleNamespace(started_t=s.clock.now())
         await agent._heard_here("show numbers", s.clock.now())
+        agent.ear.starts = 1  # as `Ear` counts each time the user speaks
         await agent._heard_here("eighty two", s.clock.now())
         assert not s.ran and "No control has the number 82" in s.told[-1]
         assert (await agent.tool_act(["click number 2"]))["ok"] and len(s.ran) == 1
+
+    live(check)
+
+
+def test_the_model_hides_numbers_only_when_asked():
+    """23 Dec 2026: it showed them, and hid them a second later, unasked."""
+
+    async def check(s, agent):
+        says(agent, "Show numbers.")
+        await agent.tool_act(["show numbers"])
+        out = await agent.tool_act(["hide numbers"])
+        assert out["ok"] and "did not ask" in out["done"][0] and agent.board and len(s.drawn) == 1
+        says(agent, "What does this page say?")
+        assert "did not ask" in (await agent.tool_act(["hide numbers"]))["done"][0] and agent.board
+        says(agent, "Number three.")
+        assert (await agent.tool_act(["click number 3"]))["ok"] and s.ran == ["click 350 315"]
+        for words in ("Take those numbers away", "get rid of them", ""):  # "": no transcript came
+            await agent.tool_act(["show numbers"])
+            says(agent, words)
+            assert (await agent.tool_act(["hide numbers"]))["ok"] and agent.board is None, words
+
+    live(check)
+
+
+def test_a_number_is_the_one_the_user_read():
+    """23 Dec 2026: "click 76" made the model show numbers again, then click
+    76. Had the page changed, that was another control."""
+
+    async def check(s, agent):
+        agent.ear = SimpleNamespace(started_t=s.clock.now(), starts=1)
+        await agent._heard_here("Show numbers.", s.clock.now())
+        assert s.drawn[-1][2][0] == 3
+        s.rows.insert(0, el("button", "New at the top", 5, 5))  # every number would move by one
+        # The user speaks again, and this time only the model understands it.
+        agent.ear.started_t, agent.ear.starts = s.clock.now() + 0.01, 2
+        says(agent, "Click three.")
+        out = await agent.tool_act(["show numbers"])
+        assert out["ok"] and "on screen already" in out["done"][0] and len(s.drawn) == 1
+        out = await agent.tool_act(["click number 3"])
+        assert out["ok"] and s.ran == ["click 350 315"]
+        # Shown by the model just now: the user cannot have read them.
+        says(agent, "Click four.")
+        out = await agent.tool_act(["show numbers", "click number 4"])
+        assert not out["ok"] and "say that number themselves" in out["error"] and len(s.ran) == 1 and agent.board
+        # Asked for again, they are numbered anew.
+        drawn = len(s.drawn)
+        says(agent, "Show the numbers again.")
+        assert "are on screen: wait" in (await agent.tool_act(["show numbers"]))["done"][0] and len(s.drawn) > drawn
+
+    live(check)
+
+
+def test_what_is_done_here_needs_no_answer():
+    """23 Dec 2026: "I am not able to see the numbers", after the click."""
+
+    async def check(s, agent):
+        t = s.clock.now()
+        shown, emit = [], s.emit
+
+        async def watched(kind, **data):
+            if kind == "live.transcript" and data["role"] == "agent":
+                shown.append(data["text"])
+            await emit(kind, **data)
+
+        async def answers(text):
+            for ev in (LiveEvent("transcript_out", text=text), LiveEvent("turn_complete")):
+                await agent._on_event(ev)
+
+        s.emit = watched
+        agent.ear = SimpleNamespace(started_t=t, starts=1)
+        await agent._heard_here("Show numbers.", t)
+        await answers("I am not able to see the numbers.")
+        await agent.tool_say("I cannot see any numbers.")
+        assert not shown and not s.told
+        # Not done here: its answers and questions show.
+        agent.ear.started_t = s.clock.now() + 0.01
+        await agent._heard_here("Which one is the cheapest?", agent.ear.started_t)
+        await answers("Which list do you mean?")
+        await agent.tool_say("Two lists show.")
+        assert shown[-1] == "Which list do you mean?" and s.told == ["Two lists show."]
+        # Heard here but not done: the model may say why.
+        await agent._heard_here("eighty two", agent.ear.started_t)
+        await answers("There is no 82.")
+        assert shown[-1] == "There is no 82."
 
     live(check)
 
