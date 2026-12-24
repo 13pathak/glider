@@ -65,6 +65,11 @@ The pointer is not your mouse: clicks go through it, and it is never in a
 screenshot. To hide it, open **Settings** and clear **Show Glider’s pointer
 and drawings**.
 
+### What you can say
+
+[Voice commands](VOICE-COMMANDS.md) lists the special commands, such as "show
+numbers", "show grid", "keep scrolling" and "click here".
+
 ### Picking a button on a web page
 
 Keep the page in front and name the visible
@@ -169,8 +174,13 @@ sometimes too often:
 - **One scroll per request, by what is on the page.** In a feed "scroll down"
   or "next post" puts the next post at the top, whole; an article moves nearly
   a screen, so you keep your place. "Scroll down two posts", "a little" and
-  "scroll to the top" work too. Live scrolls on only when you ask ("keep
-  scrolling", "till the end").
+  "scroll to the top" work too. Live scrolls on only when you ask.
+- **Keep scrolling (Windows).** Say "keep scrolling" once and the page moves
+  until you say "stop": an article glides, a feed stops at each post. "Faster",
+  "slower", "wait", "go on" and "up" work meanwhile. A click, a key or your
+  hand on the mouse pauses it. After "mouse scroll" the page follows the mouse
+  instead: below the middle it goes down, above it up. The brain turns the
+  wheel for both itself, a little at a time.
 - **Windows desktops.** "Switch desktop", "next desktop" or "desktop 2".
 - **Screenshots.** "Take a screenshot" saves the whole screen; "take a
   screenshot from here to *the last words*" saves that part of a page, from

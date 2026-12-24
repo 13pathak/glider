@@ -184,13 +184,14 @@ class Board:
     turns: int = 0  # how often the user had spoken when it was shown
     verb: str = "click"
     shown_at: float = 0.0
+    read_at: float = 0.0  # since when these same numbers were there to read
     seen: int = 0  # frames changed when the marks were last checked
 
     @classmethod
     def of(cls, items: Iterable[tuple[Found, str]], now: float, changes: int, **kw) -> Board:
         items = list(items)
         marks = {n: Mark(n, f, near, now, changes) for n, (f, near) in zip(labels(len(items)), items)}
-        return cls(marks, shown_at=now, seen=changes, **kw)
+        return cls(marks, shown_at=now, read_at=now, seen=changes, **kw)
 
     @classmethod
     def of_grid(cls, grid: Grid, now: float, changes: int, **kw) -> Board:
@@ -199,6 +200,15 @@ class Board:
             return Found(int(x + w / 2), int(y + h / 2), "", "grid", 0.0, element=box)
 
         return cls.of([(square(*c), "") for c in grid.cells], now, changes, grid=grid, **kw)
+
+    def places(self) -> dict[int, tuple]:
+        """Which number is on what, and where."""
+        return {n: (m.found.x, m.found.y, m.found.label, *(m.rect or ())) for n, m in self.marks.items()}
+
+    def read_from(self, was: Board) -> None:
+        """The same numbers drawn again: one the user began to say before that
+        still means what it did."""
+        self.read_at, self.turns = was.read_at, was.turns
 
     def params(self) -> dict:
         if self.grid is not None:

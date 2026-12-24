@@ -35,7 +35,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quo
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, grid, numbers, scroll, shot
+from . import cursor, desktops, glide, grid, numbers, scroll, shot
 from .ear import Ear
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
@@ -73,6 +73,13 @@ When the user asks for a grid, numbered squares they see and you do not: show gr
     else ""
 )
 
+KEEP_HELP = (
+    """Only when the user asks to keep scrolling, one line starts it and the page moves by itself until they say stop: keep scrolling down    keep scrolling up    scroll faster    scroll slower    pause scrolling    resume scrolling    stop scrolling
+  "Mouse scroll" (the user's mouse, below or above the middle, moves the page): mouse scroll"""
+    if sys.platform == "win32"
+    else """Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs."""
+)
+
 LIVE_PROMPT = f"""You are Glider, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act as soon as the request is clear. For repeated buttons wait for the full item description. Include the user's position, author or quoted text, e.g. click @"Download button for Invoice 24" or click @"Like button on the second post". Never pick the first by default. If the item is unclear or changed, ask which one and stop. Never retry a toggle. Keep spoken replies to a few words and never read out coordinates.
@@ -86,7 +93,7 @@ Tools:
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   To select or highlight text on a web page, use select "the exact words" (as they appear, any case); never double-click or press shift+arrows to select.
   scroll down / scroll up (optionally a count: scroll down 3) scrolls the page: in a feed to the next post, in an article nearly a screen; only a separate panel needs a target: scroll @"the panel" down.
-  "Scroll a little" or "to the next post" is one scroll. Only when the user asks to keep scrolling or browse a feed, never stop after one scroll: send several at once (act(["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"])) and call act again the same way until the user says stop or you have seen what the task needs.
+  "Scroll a little" or "to the next post" is one scroll. {KEEP_HELP}
 - find(target): only to answer whether an element exists or where it is; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -164,6 +171,13 @@ SELECTED_WAIT_S = (0.06, 0.12, 0.25)
 TEXT_READY_S = (0.4, 0.8)
 # Controls a mouse button that goes down and up on them presses.
 PRESSED = frozenset(BUTTON_ROLES - {"AXLink"} | {"AXComboBox", "AXSlider"})
+# "Keep going" starts the page moving this long after it was scrolled. While it
+# moves and nobody talks, the model gets a frame only this often: every one
+# is new, and each counts against the user's quota.
+GLIDE_FRAME_S = 10.0
+GLIDE_HELP = "Say “faster”, “slower”, “wait” or “stop”."
+MOUSE_HELP = "Mouse scroll is on: move the mouse down or up. Click to stop."
+GLIDING = "The page is moving by itself already. Wait for the user."
 # How long numbers stay: all of them, or the few a click could have meant.
 NUMBERS_S = 45.0
 # "Next" and "again" go on scrolling this long after a scroll.
@@ -658,6 +672,11 @@ class LiveAgent:
         self._last_way: tuple[float, str] | None = None  # when, and which way
         self._model_scrolled = float("-inf")
         self._scroller: scroll.Scroller | None = None
+        self.glide: glide.Glide | None = None  # "keep scrolling", while it runs or waits
+        self._glide_task: asyncio.Task | None = None
+        self._glide_told = False
+        self._heard_from = float("inf")  # when the speech `_heard` holds began
+        self._ear_from = float("inf")
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -710,6 +729,7 @@ class LiveAgent:
         until they have let go of the session. The calling task is left
         alone: `task stop` is itself a tool and has to finish Session.stop
         and send its reply."""
+        self._drop_glide()
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
@@ -743,6 +763,8 @@ class LiveAgent:
         if self.last_act_t is not None and now - self.last_act_t < self.burst_s:
             burst = getattr(self.backend, "burst_fps", self.backend.max_fps)
             return min(fast, 1.0 / max(0.05, burst))
+        if self.glide is not None and not self.glide.waits and now - self.last_voice_t > 3.0 and not self.tasks:
+            return max(fast, self.idle_gap_s, GLIDE_FRAME_S)
         busy = now - self.last_voice_t < 1.0 or now - self.last_tool_t < self.busy_hold_s or bool(self.tasks)
         return fast if busy else max(fast, self.idle_gap_s)
 
@@ -868,6 +890,11 @@ class LiveAgent:
             # after the user stopped talking. Speech itself (activity) is.
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
+            elif self.ear is None and self.glide is not None:
+                # Nothing hears "stop" on this computer: do not wait for the model.
+                ask = glide.command(self.user_text, on=True)
+                if ask is not None and ask.kind in ("stop", "wait"):
+                    await self._glide(ask, "model")
         elif ev.kind == "transcript_out":
             # What Glider heard and did itself needs no answer, and the model's
             # can be wrong: "I am not able to see the numbers", after the click.
@@ -891,6 +918,9 @@ class LiveAgent:
                     self._said.append((s.clock.now(), self._heard))
                 self.user_text = ""
                 self._heard = ""
+                # The model's server says so a little late; `Ear` knows when.
+                began = getattr(self.ear, "started_t", float("-inf"))
+                self._heard_from = began if s.clock.now() - began < 2.0 else s.clock.now()
                 self._ear_text = ""
                 self._scrolled = False
                 self._misses = 0
@@ -1281,6 +1311,10 @@ class LiveAgent:
         the model gives can be one they read there."""
         return self._spoken() == board.turns
 
+    def _said_since(self, t: float) -> str:
+        heard = self._heard if self._heard_from > t else ""
+        return f"{heard} {self._ear_text if self._ear_from > t else ''}"
+
     async def _not_asked(self, cmd: numbers.Command) -> str | None:
         """The model's `show` or `hide` when the user did not ask for it: what
         to answer instead of doing it. On 23 Dec 2026 it hid the numbers a
@@ -1292,7 +1326,10 @@ class LiveAgent:
         if cmd.kind == "back" and not self._unread(board):
             return None
         if not self._unread(board):
-            said = lambda: f"{self._heard} {self._ear_text}"  # noqa: E731
+            # Only what was said since they came up. "Show numbers" itself stays
+            # in the transcripts until the next words arrive, and on 24 Dec 2026
+            # it had everything numbered anew while the user read a number out.
+            said = lambda: self._said_since(board.shown_at)  # noqa: E731
             for _ in range(WORDS_WAIT):
                 if said().strip():
                     break
@@ -1332,6 +1369,9 @@ class LiveAgent:
                 return failed("nothing on this screen says it can be clicked")
             items = [(Found(*click_point(c, rows), describe(c), "ax", 0.0, element=c), "") for c in rows]
             board = numbers.Board.of(items, s.clock.now(), s.ring.changes, everything=True, turns=self._spoken())
+            was = self.board
+            if was is not None and was.everything and board.places() == was.places():
+                board.read_from(was)
             await self._put(board)
             return f"{line} (ok, {len(board.marks)} are on screen: wait for the user to say one)"
         board = self.board
@@ -1419,7 +1459,10 @@ class LiveAgent:
             if board.grid.outer is not None:
                 return await self._to_square(mark.found, cmd, line, heard)
             shows = board.grid.open(tuple(mark.found.element.values()))
+        was = board
         board = numbers.Board.of_grid(shows, s.clock.now(), s.ring.changes, turns=self._spoken())
+        if was is not None and was.grid == shows:
+            board.read_from(was)
         await self._put(board)
         return f"{line} (ok, {len(board.marks)} squares are on screen: wait for the user to say one)"
 
@@ -1628,13 +1671,185 @@ class LiveAgent:
         self.last_act_t = self._moved_t = self.s.clock.now()
         return error or f'scroll @"{name}" {ask.way} (ok)'
 
+    # ------------------------------------------------------- "keep scrolling"
+    def _glide_ask(self, text: str) -> glide.Ask | None:
+        now = self.s.clock.now()
+        lately = self._last_way is not None and now - self._last_way[0] < SCROLL_ON_S
+        ask = glide.command(text, self.glide is not None, lately)
+        if ask is None or self.glide is not None or self._mouse() is not None:
+            return ask
+        return None  # not on this computer: the model scrolls several times
+
+    def _drop_glide(self) -> asyncio.Task | None:
+        task, self.glide, self._glide_task = self._glide_task, None, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            return task
+        return None
+
+    async def _end_glide(self) -> None:
+        if (task := self._drop_glide()) is not None:
+            await asyncio.wait([task], timeout=2.0)
+
+    async def _glide(self, ask: glide.Ask, by: str, started: float | None = None) -> str:
+        """Start it, or change how it goes; a status line."""
+        s, g = self.s, self.glide
+        line = {"mouse": "mouse scroll", "stop": "stop scrolling", "wait": "pause scrolling"}.get(
+            ask.kind, "keep scrolling"
+        )
+        if ask.kind in ("on", "mouse") or ask.kind == "go" and g is None:
+            if g is not None and ask.kind == "on" and not g.mouse:
+                if ask.way:
+                    g.turn(ask.way)
+                g.faster(ask.pace)
+                g.go()
+                return f"{line} (ok)"
+            await self._end_glide()
+            place = self._mouse()
+            hand = glide.hand() if place is not None else None
+            if place is None or hand is None:
+                return f"{line} (error: {NO_MOUSE})"
+            async with self.act_lock:
+                pass  # the scroll before it may still be settling
+            if s.turn_busy():
+                return "busy: another action is running (task stop to cancel it)"
+            await self.hide_numbers()
+            if self._scroller is None:
+                self._scroller = scroll.Scroller(s.areas, self._wheel, self._frame_size)
+            last = self._last_way[1] if ask.kind == "go" and self._last_way else ""
+            g = self.glide = glide.Glide(
+                hand,
+                self._scroller,
+                at=shot.cursor,
+                display=place[1],
+                go_to=self._to_page,
+                post=self._next_post,
+                free=lambda: self._mouse() is not None and s.frames_held is None and not s.turn_busy(),
+                say=lambda text: s.emit("say", text=text),
+                way=ask.way or (last if last in ("up", "down") else "down"),
+                pace=ask.pace,
+                mouse=ask.kind == "mouse",
+            )
+            self._glide_task = asyncio.create_task(self._run_glide(g))
+            if g.mouse:
+                await s.emit("say", text=MOUSE_HELP)
+            elif not self._glide_told:
+                self._glide_told = True
+                await s.emit("say", text=GLIDE_HELP)
+        elif g is None:
+            return f"{line} (ok, nothing was scrolling)"
+        elif ask.kind == "stop":
+            await self._end_glide()
+        elif ask.kind == "wait":
+            g.wait()
+        elif ask.kind == "pace":
+            g.faster(ask.pace)
+        else:  # go | way
+            if ask.way:
+                g.turn(ask.way)
+            g.go()
+        self._log_here("live_glide", True, by, started, kind=ask.kind)
+        return f"{line} (ok)"
+
+    async def _run_glide(self, g: glide.Glide) -> None:
+        t0, why = self.s.clock.now(), "failed"
+        try:
+            why = await g.run()
+            if why:
+                await self.s.emit("say", text=why[:200])
+        except asyncio.CancelledError:
+            why = "stopped"
+            raise
+        except Exception as exc:
+            self.metrics.errors.append(f"glide: {type(exc).__name__}")
+        finally:
+            if self.glide is g:
+                self.glide = self._glide_task = None
+            now = self.s.clock.now()
+            self.last_act_t = self._moved_t = now
+            self._last_way = (now, g.way)
+            self._log_here("live_glided", why != "failed", "glide", None, mouse=g.mouse, s=round(now - t0))
+
+    async def _to_page(self, v: scroll.View | None) -> str | None:
+        """The wheel goes to what is under the mouse: put it on the page,
+        unless it is there. "Mouse scroll" starts from the middle."""
+        s, place = self.s, self._mouse()
+        if place is None:
+            return NO_MOUSE
+        frame, display, at = place
+        x, y = self._in_frame(*at, frame, display)
+        mouse = self.glide is not None and self.glide.mouse
+        if v is None and not mouse:
+            return None
+        if v is not None and not mouse and v.left <= x < v.right and v.top <= y < v.bottom:
+            return None
+        x, y = (v.x, (v.top + v.bottom) // 2) if v is not None else (frame.width // 2, frame.height // 2)
+        async with self.act_lock:
+            out = await s.live_act([f"move {x} {y}"])
+        status = out[-1] if out else "no result"
+        return ear_says(status) if act_failed(status) else None
+
+    async def _next_post(self, way: str) -> str:
+        async with self.act_lock:
+            with self.s.live_turn() as held:
+                if not held:
+                    return ""
+                status = await self._scroll(scroll.Ask(way), "glide")
+        if act_failed(status):
+            hands = re.search(r"interrupted|user.input", status)  # the user moved the mouse just then
+            return "touched" if hands else ear_says(status)
+        return "end" if "nothing more" in status else "ok"
+
+    async def _glide_heard(self, ask: glide.Ask, started: float) -> None:
+        s = self.s
+        if self.offline:
+            await s.emit("live.transcript", role="user", text=self._ear_text[-400:], final=True)
+        self._ear_did = s.clock.now()
+        status = await self._glide(ask, "ear", started)
+        self._ear_did = s.clock.now()
+        if act_failed(status):
+            self._ear_did = None
+            await s.emit("say", text=ear_says(status))
+
+    async def _glide_lines(self, batch: tuple[str, ...]) -> dict | None:
+        """The model's lines for it. None: the batch has none, and nothing
+        moves the page any more."""
+        asks = [a for a in map(glide.line, batch) if a is not None]
+        only_scrolls = _one_page_scroll(batch) is not None
+        if not asks and only_scrolls and self._mouse() is not None:
+            # It answers "keep scrolling" with a scroll or several.
+            if self.glide is not None and scroll.command(self._heard) is None and not self._ear_was_first():
+                return {"ok": True, "done": [], "note": GLIDING}
+            asked = glide.command(self._heard)
+            if asked is not None and asked.kind == "on" and not self._ear_was_first():
+                asks = [asked]
+        if not asks:
+            if not self._ear_was_first():
+                await self._end_glide()
+            return None
+        if self._ear_was_first():
+            return {"ok": True, "done": [], "note": EAR_DID}
+        rest = [line for line in batch if glide.line(line) is None]
+        out = {"ok": True, "done": []}
+        if rest and _one_page_scroll(tuple(rest)) is None and any(not x.startswith("wait") for x in rest):
+            out = await self.tool_act(rest)
+            if not out.get("ok"):
+                return out
+        status = await self._glide(asks[-1], "model")
+        out["done"] = [*out.get("done", []), status]
+        if act_failed(status):
+            return {**out, "ok": False, "error": status}
+        return out
+
     async def _heard_here(self, text: str, started: float) -> None:
         """An utterance `Ear` transcribed on this computer. Numbers are done
         at once; the model, which heard it too, is then told so."""
         if self.closed or self.heard_stop:
             return
         s = self.s
-        self._ear_text = text
+        self._ear_text, self._ear_from = text, started
+        if (ask := self._glide_ask(text)) is not None:
+            return await self._glide_heard(ask, started)
         board = self.board
         cmd = numbers.command(text, shown=board is not None, grid=board is not None and board.grid is not None)
         ask = desktops.command(text) if cmd is None and s.platform == "windows" else None
@@ -1648,9 +1863,12 @@ class LiveAgent:
         if cmd is None and ask is None and s.takes_shots():
             nudge = cursor.click(text, after is not None) or cursor.command(text, after)
         if nudge is not None:
+            await self._end_glide()
             return await self._nudge_heard(nudge, started)
         way = scroll.command(text, lately) if cmd is None and ask is None else None
         snap = shot.command(text) if cmd is None and ask is None and way is None and s.takes_shots() else None
+        if any(x is not None for x in (cmd, ask, way, snap)):
+            await self._end_glide()
         if self.offline:
             await s.emit("live.transcript", role="user", text=text[-400:], final=True)
             if cmd is None and ask is None and way is None and snap is None:
@@ -1693,8 +1911,11 @@ class LiveAgent:
             if act_failed(status):
                 await s.emit("say", text=ear_says(status))
             return
-        if cmd is None or self.board is not None and self.board.shown_at > started:
-            return  # not about numbers, or the model was quicker
+        if cmd is None:
+            return  # not about numbers
+        shown = self.board
+        if shown is not None and (shown.read_at if cmd.kind == "pick" else shown.shown_at) > started:
+            return  # the model was quicker
         self._ear_did = s.clock.now()
         async with self.act_lock:
             with s.live_turn() as held:
@@ -1768,6 +1989,7 @@ class LiveAgent:
             lines = [f'click @"{m[1]}"']
             self._heard = text
         self._last_act = None
+        await self._end_glide()
         out = await self.tool_act(lines) if lines[0].startswith("click @") else await self._run_plain(lines)
         if not out.get("ok"):
             await s.emit("say", text=ear_says(str(out.get("error") or "")))
@@ -2144,6 +2366,8 @@ class LiveAgent:
         # The checked batch, unchanged across awaits.
         own = lambda line: cursor.click(line) or any(m.line(line) for m in (numbers, desktops, shot, cursor))  # noqa: E731
         batch = tuple(line if own(line) else named_click(line) for line in lines)
+        if (out := await self._glide_lines(batch)) is not None:
+            return out
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
