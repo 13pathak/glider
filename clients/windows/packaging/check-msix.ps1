@@ -99,6 +99,9 @@ try {
   if ([Glider.Package]::Of($Tray.Handle) -cne $Package.PackageFullName) { throw "glider-tray runs outside the package" }
   Stop-Process -InputObject $Tray
   Write-Host "the tray runs inside the package"
+  # kept_safety.rs: someone new starts on Never ask, as the Store listing says.
+  $Kept = Get-Content -Raw -LiteralPath (Join-Path $env:USERPROFILE ".glider\tray-settings.json") | ConvertFrom-Json
+  if ($Kept.safety_check -cne "never_ask") { throw "a new install starts on $($Kept.safety_check)" }
 
   Write-Host "glider-windows by name: brain, screen, dry run"
   $Alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\glider-windows.exe"

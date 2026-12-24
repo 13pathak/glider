@@ -641,7 +641,7 @@ fn allow_drive(ui: &Ui) -> bool {
         return true;
     }
     panel::settings(ui, false);
-    let text = wide(tray::DRIVE_CONSENT_TEXT);
+    let text = wide(&tray::drive_consent_text(selected_safety(ui).as_deref()));
     let title = wide(tray::DRIVE_CONSENT_TITLE);
     // SAFETY: a modal dialog owned by this thread's window; NUL-terminated text.
     let yes = unsafe {

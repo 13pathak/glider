@@ -64,8 +64,8 @@ Neither gets your screen, voice or requests.
 ## What stays on your computer
 
 - **Glider's folder,** `.glider` in your user folder: which services you
-  agreed to share the screen with, notes you wrote for apps, and speech models
-  you downloaded. The folder `.config\glider` holds your settings, if you
+  agreed to share the screen with, the safety check you picked, notes you wrote
+  for apps, and speech models you downloaded. The folder `.config\glider` holds your settings, if you
   wrote any.
 - **Screenshots you ask for,** in Pictures > Screenshots and on the clipboard.
 - **The key you save in Settings** is kept in Windows Credential Manager,
@@ -85,6 +85,10 @@ does not encrypt them.
 - **Stop at any time:** press Esc twice, or choose **Stop** or **End voice**.
 - **Take back your yes:** right-click Glider's icon near the clock and choose
   **Stop sharing and ask me again**.
+- **Be asked first:** a new install does not ask before it sends, posts,
+  deletes or pays, and what it sends or posts goes to the app or site it is
+  using. To be asked each time, set **Safety checks** to **Smooth** in
+  **Settings**.
 - **Share less:** in **Settings**, limit Glider to one app.
 - **Share nothing:** set Glider up with a model on your own computer.
 - **Microphone:** turn it off for Glider in Windows Settings > Privacy &

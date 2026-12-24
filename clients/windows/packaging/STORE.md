@@ -49,8 +49,11 @@ Microsoft's own checklist:
 > does.
 >
 > You stay in charge:
-> - Glider asks before it takes your mouse and keyboard, and before it posts,
->   sends, deletes or pays, unless you turn that off.
+> - Glider asks before it shares your screen and before it takes your mouse and
+>   keyboard.
+> - After that, a new install does not ask again: Glider can post, send, delete
+>   or pay on its own. To be asked before each of those, open Settings and set
+>   Safety checks to Smooth.
 > - Press Esc twice to stop at any time.
 > - Limit it to one app, and only that app's windows are shared.
 >
@@ -90,12 +93,19 @@ Put the testers' key in place of `KEY`. Never commit it here.
 > The API key is for an AI model service. It is not financial information, and
 > it is optional: Glider also works with a local model (Ollama) and no key.
 >
+> Safety checks start on "Never ask": after the user allows screen sharing and
+> mouse control, Glider acts without asking again. The question about mouse
+> control says so, the window shows "Never ask" in red, and the description
+> says it. Settings > Safety checks > Smooth asks before it posts, sends,
+> deletes or pays.
+>
 > To test:
 > 1. Start Glider Voice from the Start menu. Its window opens, and its icon
 >    is in the notification area.
 > 2. Click Settings, paste this into Gemini key and click Save: KEY
 > 3. Open Notepad. Press Ctrl+Shift+Space, type "type hello" and press Enter.
-> 4. Choose Yes to both questions. Glider types "hello" in Notepad.
+> 4. Choose Yes to both questions. Glider types "hello" in Notepad. Do not test
+>    on a PC with real accounts signed in, because it acts without asking.
 > 5. For voice, click Live voice, choose Yes, and say "open a new tab".
 > Press Esc twice to stop at any time.
 
@@ -106,6 +116,11 @@ Put the testers' key in place of `KEY`. Never commit it here.
   reviewer may count an AI key as one. The notes above answer that. If they
   still refuse, the way round is a Company account, which is a new account
   with a new product identity: change it in `AppxManifest.xml`.
+
+- **Never ask as the default.** A reviewer may find it unsafe that an AI can
+  send, delete or pay without asking on a new install. The notes and the
+  description say it openly. If they refuse, make Smooth the default again:
+  `NEW_USER` in `clients/windows/src/kept_safety.rs`.
 
 ## The next version
 

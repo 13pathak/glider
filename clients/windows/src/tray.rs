@@ -107,6 +107,23 @@ pub const DRIVE_CONSENT_TEXT: &str = "Glider will move your mouse and type on yo
     It can work across apps unless you limit it to one app in Settings.\n\n\
     Move your mouse or type to take over. Press Esc twice to stop.\n\n\
     Allow this until Glider quits?";
+/// Added while Never ask is picked, which is where a new user starts: this
+/// is the only question before Glider acts on its own.
+pub const DRIVE_CONSENT_NEVER_ASK: &str = "Safety checks are set to Never ask: Glider will send, post, delete or pay \
+    without asking you first. To be asked, choose No and pick Smooth in Settings.\n\n";
+
+/// The Drive question for the picked safety check.
+pub fn drive_consent_text(safety: Option<&str>) -> String {
+    let note = if safety == Some("never_ask") {
+        DRIVE_CONSENT_NEVER_ASK
+    } else {
+        ""
+    };
+    let (body, question) = DRIVE_CONSENT_TEXT
+        .rsplit_once("\n\n")
+        .unwrap_or(("", DRIVE_CONSENT_TEXT));
+    format!("{body}\n\n{note}{question}")
+}
 
 /// Keep validation in the shared parser. Only the tray can promote a
 /// validated request to Drive, and only after the user explicitly agrees.
@@ -404,6 +421,15 @@ mod tests {
         }
         // The command line still never drives.
         assert!(runner::parse_args(&["--mode".into(), "drive".into()]).is_err());
+    }
+
+    #[test]
+    fn the_drive_question_says_when_nothing_more_will_be_asked() {
+        assert_eq!(drive_consent_text(Some("smooth")), DRIVE_CONSENT_TEXT);
+        assert_eq!(drive_consent_text(None), DRIVE_CONSENT_TEXT);
+        let never = drive_consent_text(Some("never_ask"));
+        assert!(never.contains("delete or pay without asking you first"));
+        assert!(never.ends_with("Allow this until Glider quits?"), "{never}");
     }
 
     #[test]
