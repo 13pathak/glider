@@ -58,10 +58,10 @@ def test_the_models_lines():
 
 
 def test_the_mouse_rests_in_the_middle_and_is_faster_further_out():
-    at = lambda y: mouse_speed(y, 540, 1080)  # noqa: E731
-    assert at(540) == at(580) == at(500) == 0
-    assert 0 < at(620) < at(760) < at(1000) and at(320) == -at(760)
-    assert at(1079) == at(1000) == glide.MOUSE_TOP
+    at = lambda y: mouse_speed(y, 540, 460)  # noqa: E731
+    assert at(540) == at(580) == at(500) == 0  # it rests
+    assert 0 < at(620) < at(760) < at(900) and at(320) == -at(760)
+    assert at(540 + 400) == -at(540 - 400) == glide.MOUSE_TOP, "the most, still on the page"
 
 
 # ------------------------------------------------------------------ in Live

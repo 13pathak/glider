@@ -39,8 +39,9 @@ TOUCH_PX = 12  # the mouse moved further than this: the user has it
 PAUSED_S = 300.0
 LONGEST_S = 1200.0
 # "Mouse scroll": the middle that rests, how far out it is fastest (parts of
-# the display's height), and that speed.
-REST, FULL, MOUSE_TOP = 0.05, 0.42, 1500.0
+# the way to the page's edge: beyond it are the browser's own bars, which take
+# the wheel for themselves), and that speed.
+REST, FULL, MOUSE_TOP = 0.1, 0.85, 1500.0
 
 
 # ------------------------------------------------------------------ words
@@ -159,11 +160,12 @@ class Hand:
         self.backend._dispatch([_mouse_input(MOUSEEVENTF_WHEEL, data=-units)])
 
     def pressed(self) -> frozenset[int]:
-        """The mouse buttons and keys that are down. Not Shift, Ctrl, Alt or Windows
+        """The mouse buttons and keys that are down, or were since the last
+        look: a tap on a touchpad is shorter than a tick. Not Shift, Ctrl, Alt or Windows
         alone: those may be Glider's own hotkey."""
         skip = {0x10, 0x11, 0x12, 0x5B, 0x5C, *range(0xA0, 0xA6)}
         down = self.user32.GetAsyncKeyState
-        return frozenset(vk for vk in range(1, 0xFF) if vk not in skip and down(vk) & 0x8000)
+        return frozenset(vk for vk in range(1, 0xFF) if vk not in skip and down(vk) & 0x8001)
 
     def window(self) -> int | None:
         return self.user32.GetForegroundWindow()
@@ -184,9 +186,10 @@ def stay(v: View, pace: int) -> float:
     return (POST_S + SCREEN_S * min(1.0, seen / v.height)) / FASTER**pace
 
 
-def mouse_speed(y: float, middle: float, high: float, pace: int = 0) -> float:
-    """Units a second for a mouse at `y`; positive is down."""
-    out = (y - middle) / high
+def mouse_speed(y: float, middle: float, reach: float, pace: int = 0) -> float:
+    """Units a second for a mouse at `y`; positive is down.
+    `reach`: from the middle of the page to its edge."""
+    out = (y - middle) / reach
     part = min(1.0, max(0.0, (abs(out) - REST) / (FULL - REST)))
     return (1 if out > 0 else -1) * MOUSE_TOP * part**1.7 * FASTER**pace
 
@@ -359,17 +362,19 @@ class Glide:
                 self.at_end = True
 
     async def _by_mouse(self, start: float) -> str:
-        if error := await self.go_to(await self.scroller.look()):
+        v, frame = await self.scroller.look(), self.scroller.frame()
+        if error := await self.go_to(v):
             return error
         self._settle()
         middle = self.home[1] if self.home else (self.display[1] + self.display[3]) / 2
         left, top, right, bottom = self.display
+        reach = (bottom - top) / 2 * (v.height / frame[1] if v is not None and frame else 1)
         last = time.monotonic()
         while (now := time.monotonic()) - start < LONGEST_S:
             here = self.at()
             rate = 0.0
             if here is not None and left <= here[0] < right and top <= here[1] < bottom:
-                rate = mouse_speed(here[1], middle, bottom - top, self.pace)
+                rate = mouse_speed(here[1], middle, reach, self.pace)
             if rate:
                 self._turn(rate * min(now - last, 4 * TICK_S))
             else:
