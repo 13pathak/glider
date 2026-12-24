@@ -24,29 +24,29 @@ pub fn read(target: &str) -> Result<Option<String>, String> {
     let target = wide(target);
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: a NUL-terminated name and a valid out pointer.
-    match unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) } {
-        Err(e) if is_missing(&e) => Ok(None),
-        Ok(()) if found.is_null() => Ok(None),
-        Err(e) => Err(format!(
-            "Could not read the saved key from Windows Credential Manager: {e}"
-        )),
-        Ok(()) => {
-            // SAFETY: CredReadW succeeded, so `found` is one credential whose
-            // blob is CredentialBlobSize bytes, valid until CredFree.
-            unsafe {
-                let c = &*found;
-                let key = if c.CredentialBlob.is_null() {
-                    None
-                } else {
-                    from_blob(std::slice::from_raw_parts(
-                        c.CredentialBlob,
-                        c.CredentialBlobSize as usize,
-                    ))
-                };
-                CredFree(found.cast());
-                Ok(key)
-            }
-        }
+    if let Err(e) = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) } {
+        return if is_missing(&e) {
+            Ok(None)
+        } else {
+            Err(format!(
+                "Could not read the saved key from Windows Credential Manager: {e}"
+            ))
+        };
+    }
+    if found.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: CredReadW succeeded, so `found` is one credential whose blob is
+    // CredentialBlobSize bytes, valid until CredFree.
+    unsafe {
+        let blob = (*found).CredentialBlob;
+        let key = if blob.is_null() {
+            None
+        } else {
+            from_blob(std::slice::from_raw_parts(blob, (*found).CredentialBlobSize as usize))
+        };
+        CredFree(found.cast());
+        Ok(key)
     }
 }
 
