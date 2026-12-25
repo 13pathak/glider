@@ -1,6 +1,6 @@
 # Glider privacy policy
 
-Last updated: 24 December 2026
+Last updated: 25 December 2026
 
 This policy covers Glider for Windows, including "Glider Voice" in the
 Microsoft Store. It is published by Ram Krishan Pathak, who is "we" below.
@@ -85,7 +85,7 @@ does not encrypt them.
 - **Stop at any time:** press Esc twice, or choose **Stop** or **End voice**.
 - **Take back your yes:** right-click Glider's icon near the clock and choose
   **Stop sharing and ask me again**.
-- **Be asked first:** a new install does not ask before it sends, posts,
+- **Be asked first:** Glider starts out not asking before it sends, posts,
   deletes or pays, and what it sends or posts goes to the app or site it is
   using. To be asked each time, set **Safety checks** to **Smooth** in
   **Settings**.

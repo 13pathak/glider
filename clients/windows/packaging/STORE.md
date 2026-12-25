@@ -48,6 +48,13 @@ Microsoft's own checklist:
 > looks at the screen, finds the right button, and clicks, types and scrolls
 > for you.
 >
+> Things you can say in Live voice:
+> - "Show grid" covers the screen with numbered squares. "Click 53 A" clicks
+>   there.
+> - "Keep scrolling" moves the page until you say "stop".
+> - "Mouse scroll" lets you steer the page with the mouse.
+> - "Next tab", "new tab" and "close this tab" work in your browser.
+>
 > Glider uses live generative AI. An AI model decides each step from your
 > request and a picture of your screen, and it can make mistakes. Watch what it
 > does.
@@ -55,9 +62,9 @@ Microsoft's own checklist:
 > You stay in charge:
 > - Glider asks before it shares your screen and before it takes your mouse and
 >   keyboard.
-> - After that, a new install does not ask again: Glider can post, send, delete
->   or pay on its own. To be asked before each of those, open Settings and set
->   Safety checks to Smooth.
+> - After that, Glider does not ask again: it can post, send, delete or pay on
+>   its own. To be asked before each of those, open Settings and set Safety
+>   checks to Smooth.
 > - Press Esc twice to stop at any time.
 > - Limit it to one app, and only that app's windows are shared.
 >
@@ -126,7 +133,7 @@ notes: add it there under Credentials, named `Gemini key`. Never commit it here.
 - **Never ask as the default.** A reviewer may find it unsafe that an AI can
   send, delete or pay without asking on a new install. The notes and the
   description say it openly. If they refuse, make Smooth the default again:
-  `NEW_USER` in `clients/windows/src/kept_safety.rs`.
+  `DEFAULT` in `clients/windows/src/kept_safety.rs`.
 
 ## The next version
 
