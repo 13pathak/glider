@@ -220,10 +220,9 @@ Live turns itself off after 4 hours.
 - **Drive permission.** The tray asks "Let Glider drive?" before your first
   task. Choosing **No** cancels the request. **Yes** lasts until Glider quits.
   Screen sharing has a separate prompt.
-- **Safety checks** are under **Settings**. Someone new to Glider starts with
-  **Never ask**; pick another choice there to be asked. Glider remembers what
-  you pick. If you update from a version that did not, it starts on Smooth
-  until you change it.
+- **Safety checks** are under **Settings**. Glider starts with **Never ask**,
+  also after an update; pick another choice there to be asked. Glider
+  remembers what you pick.
 
   | Choice | Asks you before |
   |---|---|

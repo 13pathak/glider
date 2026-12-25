@@ -51,7 +51,7 @@ pub const CONFIRM_MAX_S: u64 = 10;
 pub const CONFIRM_ARM_MS: u64 = 700;
 
 /// Safety checks are independent of Drive. `kept_safety` picks the one the
-/// window opens with: Never ask for someone new to Glider.
+/// window opens with: Never ask until the user picks another.
 pub const SAFETY_CHOICES: [(&str, &str, &str); 6] = [
     (
         "Smooth (ask before posting, sending, deleting or paying)",

@@ -75,9 +75,9 @@ The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
 it never appears in a frame sent to the brain.
 
 **The safety check** picked in Settings is kept in
-`~/.glider/tray-settings.json` (`src/kept_safety.rs`). A new user starts with
-**Never ask**. Someone who accepted the screen consent before the choice was
-kept starts with Smooth, and so does a file that cannot be read.
+`~/.glider/tray-settings.json` (`src/kept_safety.rs`). It is **Never ask**
+until the user picks another, also after an update. A file that cannot be read
+starts with Smooth.
 
 **Its own brain.** When nothing listens at the brain address, the tray
 starts a brain itself, the way `glider-windows` does (`src/brain.rs`): with
