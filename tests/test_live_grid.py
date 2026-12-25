@@ -69,6 +69,32 @@ def test_a_part_of_a_square_is_named_with_its_number():
     assert command("click 7 bottom right corner", grid=True).part == "D"
     for said in ("a", "for a", "to a", "53 e", "play a", "click a", "53 a b", "top left"):
         assert command(said, grid=True) is None, said
+    # As the speech model on the user's PC wrote them (25 Dec 2026).
+    for heard, n, part in (
+        ("Fifty three eight.", 53, "A"), ("53 p", 53, "B"), ("53 v", 53, "B"), ("53 sea", 53, "C"), ("53 day", 53, "A"),
+        ("a teen A", 18, "A"), ("A team B.", 18, "B"), ("A D six B", 86, "B"), ("AT6D", 86, "D"), ("A6B", 86, "B"),
+        ("A V6B", 86, "B"), ("53 toplet", 53, "A"), ("53 bottom net", 53, "C"),
+    ):  # fmt: skip
+        assert command(heard, grid=True) == Command("pick", n, part=part), heard
+    for heard in ("Clifty three A.", "clip 53 A", "flick 53A", "click fifty three eight"):
+        cmd = command(heard, grid=True)
+        assert cmd == Command("pick", 53, part="A") and cmd.clicks, heard
+    assert command("click a teen C", grid=True) == Command("pick", 18, part="C")
+    # Heard for two letters: never a click, and mostly nothing at all.
+    for heard in (
+        "click 53 day",
+        "53 e",
+        "53 feet",
+        "8060",
+        "eighty sixty",
+        "a teeny",
+        "click a t",
+        "a d",
+        "clifty th",
+    ):
+        assert command(heard, grid=True) is None, heard
+    assert command("eighty eight", grid=True) == Command("pick", 88)
+    assert command("click ninety eight", grid=True) == Command("pick", 98)
     assert line("grid 53B") == line("grid 53 b") == Command("pick", 53, part="B") and not line("grid 53B").clicks
     assert line("click number 53B") == Command("pick", 53, part="B") and line("click number 53B").clicks
     assert line("click number 53").part == ""
@@ -98,7 +124,7 @@ def test_click_alone_needs_a_mouse_that_was_just_moved():
 def test_two_numbers_reach_any_spot():
     for size in ((1920, 1080), (1280, 720), (1366, 768), (1280, 800), (1080, 1920), (3440, 1440)):
         g = grid.whole(size)
-        shown = numbers.labels(len(g.cells))
+        shown = numbers.labels(len(g.cells), numbers.NOT_LETTERED)
         assert 70 <= len(shown) and shown[-1] < 100, size  # none has three digits
         for x, y in ((1, 1), (size[0] - 1, size[1] - 1), (size[0] * 0.31, size[1] * 0.77), (size[0] / 2, size[1] / 2)):
             at = lambda c: c[0] <= x <= c[0] + c[2] and c[1] <= y <= c[1] + c[3]  # noqa: E731, B023
@@ -218,7 +244,7 @@ def test_click_and_a_number_opens_a_square_and_clicks_in_it(monkeypatch):
         assert agent.board.grid.outer and not act.ran  # it only opens
         await hears("back")
         assert agent.board.grid.outer is None
-        await hears("click 8")
+        await hears("click 18")
         await hears("right click 9")
         assert [r.split()[0] for r in act.ran] == ["rightclick"] and agent.board is None
         await hears("show grid")
@@ -310,7 +336,7 @@ def test_never_ask_does_not_click_delete_by_a_number_heard_wrong(monkeypatch):
         await hears("click here")
         assert not act.ran and "Delete repository" in s.told[-1] and agent.board.confirm and len(s.told) == 1
         await hears("cancel")
-        for said in ("show grid", "seven", "click nine"):
+        for said in ("show grid", "one", "click nine"):
             await hears(said)
         assert not act.ran and len(s.told) == 2
         await hears("one")

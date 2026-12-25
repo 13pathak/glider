@@ -85,6 +85,9 @@ For places without a button: a picture, a map or a game.
 | "Show grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
 | "Hide grid" | They go away. |
 
+The grid leaves out a few numbers, such as 8 and 20, because they sound like
+others once a letter follows.
+
 | While the grid shows, say | What happens |
 |---|---|
 | "53 A" | The mouse goes to part A of square 53. |

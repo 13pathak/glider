@@ -36,12 +36,12 @@ _SOUNDS = {
 }  # fmt: skip
 
 
-def labels(count: int) -> list[int]:
-    """The first `count` numbers that sound like no other."""
+def labels(count: int, skip: frozenset[int] = frozenset()) -> list[int]:
+    """The first `count` numbers that sound like no other, without `skip`."""
     out, n = [], 0
     while len(out) < count:
         n += 1
-        if n % 100 not in ROUND:
+        if n % 100 not in ROUND and n not in skip:
             out.append(n)
     return out
 
@@ -81,13 +81,27 @@ _HIDE = re.compile(
 _DROP = re.compile(r"cancel|never ?mind|go away|none(?: of (?:them|these))?|no")
 # A square's quarters, in reading order, by letter or by place.
 PARTS = "ABCD"
+# Not on a grid with letters: the speech model on the user's PC wrote "28" for
+# "20 A", "ninety" for "9 D", "sixteen" for "6 D" (25 Dec 2026, 7 English
+# voices, 2800 clips). Without these no clip named another square on screen.
+NOT_LETTERED = frozenset({4, 6, 7, 8, 9, 20})
 _PLACES = {"top left": "A", "top right": "B", "bottom left": "C", "bottom right": "D"}
+_PLACES |= {"toplet": "A", "top lift": "A", "top let": "A", "bottom net": "C"}  # heard for them
 _LETTERS = {"a": "A", "b": "B", "c": "C", "d": "D"}
-_PART = re.compile(
-    rf"(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join([*_LETTERS, *_PLACES])})(?: (?:part|corner))?"
+# What was written for a letter after a number, and never for another one.
+_LETTERS |= {"eight": "A", "8": "A", "p": "B", "v": "B", "sea": "C", "see": "C"}
+# Nearly always an A, once a B: enough to point, not to click.
+_UNSURE = {"day": "A"}
+_BY_NAME = {**_LETTERS, **_UNSURE, **_PLACES}
+# Numbers written wrong in front of a letter.
+_BEFORE_PART = (
+    (re.compile(r"^clifty (?=\w+ [abcd]$)"), "click fifty "),
+    (re.compile(r"^((?:click )?)a te[ea][nm] (?=[abcd]$)"), r"\1eighteen "),
+    (re.compile(r"^((?:click )?)a ?[dtv]? ?(?:six|6) ?(?=[abcd]$)"), r"\1eighty six "),
 )
+_PART = re.compile(rf"(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join(_BY_NAME)})(?: (?:part|corner))?")
 _PICK = re.compile(
-    r"(?:(double[ -]?click|right[ -]?click|click|press|tap|open|select|choose|pick|say)(?: on)? )?"
+    r"(?:(double[ -]?click|right[ -]?click|click|clip|flick|press|tap|open|select|choose|pick|say)(?: on)? )?"
     r"(?:the )?(?:number |no\.? |option |#)?(.+)"
 )
 
@@ -151,18 +165,23 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
     # "Number 12 click", "go to number 12".
     t = re.sub(r"^((?:the )?number .+?) (double click|right click|click)$", r"\2 \1", t)
     t = re.sub(r"^go to (?=(?:the )?number )", "pick ", t)
+    for wrong, right in _BEFORE_PART if grid else ():
+        t = wrong.sub(right, t)
     if not (m := _PICK.fullmatch(t)):
         return None
-    number, part = m[2], ""
-    if grid and (p := _PART.fullmatch(re.sub(r"[-,]", " ", number))):
+    said, number, part = m[1] or "", m[2], ""
+    clicks = said not in ("", "select", "choose", "pick", "say")
+    # "Eighty eight" is a number, "fifty three eight" is 53A.
+    if grid and value(number) is None and (p := _PART.fullmatch(re.sub(r"[-,]", " ", number))):
         number, part = p["n"] or p["said"], p["digit"] or p["part"]
-        part = {**_LETTERS, **_PLACES}[part]
+        if clicks and part in _UNSURE:
+            return None
+        part = _BY_NAME[part]
     n = value(number, spoken=not part, digits="number" in t)
     if n is None or not 0 < n <= MAX_NUMBER:
         return None
-    said = m[1] or ""
     verb = {"d": "double", "r": "rightclick"}.get(said[:1], "click")
-    return Command("pick", meant(n), verb, clicks=said not in ("", "select", "choose", "pick", "say"), part=part)
+    return Command("pick", meant(n), verb, clicks=clicks, part=part)
 
 
 _LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3}) ?([a-d])?", re.I)
@@ -219,9 +238,11 @@ class Board:
     seen: int = 0  # frames changed when the marks were last checked
 
     @classmethod
-    def of(cls, items: Iterable[tuple[Found, str]], now: float, changes: int, **kw) -> Board:
+    def of(
+        cls, items: Iterable[tuple[Found, str]], now: float, changes: int, skip: frozenset[int] = frozenset(), **kw
+    ) -> Board:
         items = list(items)
-        marks = {n: Mark(n, f, near, now, changes) for n, (f, near) in zip(labels(len(items)), items)}
+        marks = {n: Mark(n, f, near, now, changes) for n, (f, near) in zip(labels(len(items), skip), items)}
         return cls(marks, shown_at=now, read_at=now, seen=changes, **kw)
 
     @classmethod
@@ -230,7 +251,8 @@ class Board:
             box = {"x": round(x, 2), "y": round(y, 2), "w": round(w, 2), "h": round(h, 2)}
             return Found(int(x + w / 2), int(y + h / 2), "", "grid", 0.0, element=box)
 
-        return cls.of([(square(*c), "") for c in grid.cells], now, changes, grid=grid, **kw)
+        skip = frozenset() if grid.outer else NOT_LETTERED
+        return cls.of([(square(*c), "") for c in grid.cells], now, changes, skip, grid=grid, **kw)
 
     def places(self) -> dict[int, tuple]:
         """Which number is on what, and where."""

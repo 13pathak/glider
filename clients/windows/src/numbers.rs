@@ -218,7 +218,7 @@ pub fn paint_lines(px: &mut [u8], grid: &Grid, scale: f64) {
 
 const FILL: [f64; 3] = [51.0, 98.0, 255.0]; // Glider's orange, BGR
 const EDGE: [f64; 3] = [255.0, 255.0, 255.0];
-const INK: [f64; 3] = [70.0, 70.0, 70.0];
+const INK: [f64; 3] = [25.0, 25.0, 25.0];
 
 /// Paint the badges' boxes (no text) over premultiplied BGRA, top-down.
 /// Returns which pixels are fully opaque: GDI's text clears their alpha.
