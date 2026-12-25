@@ -1657,7 +1657,9 @@ def cmd_reports(args) -> int:
             case "off":
                 n = reports.turn_off()
                 print(f"Reports are off. The token and {n} unsent file(s) are gone from this computer.")
-                print("If Glider is open, close and open it. What was sent stays on GitHub until you delete it there.")
+                print(
+                    "A Glider that is open stops within seconds. What was sent stays on GitHub until you delete it there."
+                )
             case "show":
                 for path in reports.waiting():
                     print(f"# {path.name}")
@@ -1942,6 +1944,8 @@ def cmd_serve(args):
     reports = Reports(cfg.data_dir)
     if reports.repo:  # the user's own private reports, off unless they turned them on
         cfg.reports = reports
+    else:
+        reports.clear()  # what a Glider that was open when they were turned off left behind
     print(interpreter_line(), flush=True)
     if cfg.provider_note:
         print(f"note: {cfg.provider_note}", flush=True)

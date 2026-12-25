@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +44,7 @@ REVIEWED_FILE = "reviewed.json"
 REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 PUBLIC_REPO = "13pathak/glider"
 
+CHECK_S = 10.0  # how soon a running brain sees that they were turned off
 FIRST_S = 20.0  # after the brain starts: what the last run left behind
 EVERY_S = 30 * 60.0
 SETTLE_S = 3.0  # after Live ends, for its last events
@@ -223,11 +225,21 @@ class Reports:
         self._save(on=False, last=None)
         if _credentials.available():
             _credentials.delete(TARGET)
-        left = [p for p in self.where.glob("*") if p.suffix in (".jsonl", ".raw", ".sealing")]
-        for p in left:
-            with suppress(OSError):
-                p.unlink()
-        return len(left)
+        return self.clear()
+
+    def clear(self) -> int:
+        """Delete every part here. Windows keeps the one a running Glider has
+        open: that brain drops it itself (`run`), or the next one clears it."""
+        for line in self.live:
+            line.drop()
+        self.live = []
+        gone = 0
+        for p in self.where.glob("*"):
+            if p.suffix in (".jsonl", ".raw", ".sealing"):
+                with suppress(OSError):
+                    p.unlink()
+                    gone += 1
+        return gone
 
     def waiting(self) -> list[Path]:
         return sorted(p for p in self.where.glob("*.jsonl") if NAME.fullmatch(p.name))
@@ -253,22 +265,21 @@ class Reports:
     async def run(self) -> None:
         """While the brain runs: send now and then, and when Live ends."""
         self._wake = asyncio.Event()
-        wait = FIRST_S
-        while True:
+        due = time.monotonic() + FIRST_S
+        while self.repo is not None:
             with suppress(TimeoutError):
-                async with asyncio.timeout(wait):
+                async with asyncio.timeout(max(0.0, min(CHECK_S, due - time.monotonic()))):
                     await self._wake.wait()
                 await asyncio.sleep(SETTLE_S)
-            self._wake.clear()
-            wait = EVERY_S
-            if self.repo is None:  # turned off while the brain runs
-                for line in self.live:
-                    line.drop()
-                self.live = []
+                due = time.monotonic()
+            if time.monotonic() < due or self.repo is None:
                 continue
+            self._wake.clear()
+            due = time.monotonic() + EVERY_S
             with suppress(OSError):
                 self.seal()
             await asyncio.to_thread(self.send_quietly)
+        self.clear()  # turned off while the brain runs: nothing more is kept until its next start
 
     # ------------------------------------------------------------- the upload
     def send_quietly(self) -> None:

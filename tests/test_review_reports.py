@@ -69,6 +69,7 @@ def test_new_reports_are_shown_once_and_marked(repos, capsys):
     capsys.readouterr()
     review.main(["show", str(clone)])
     assert capsys.readouterr().out == "nothing new\n"
+    assert git(hub, "ls-tree", "--name-only", review.BRANCH) == "reviewed.json\n"
     assert git(hub, "rev-list", "--count", review.BRANCH).strip() == "1", "it does not hold on to the reports"
 
     upload(src, A, B)  # Glider was quicker than the mark

@@ -27,10 +27,12 @@ UNDOES = re.compile(r"\b(?:no|not that|back|undo|wrong|stop|cancel|again|other o
 
 
 def git(repo: Path, *args: str, text: str | None = None, check: bool = True) -> str:
-    res = subprocess.run(["git", "-C", str(repo), *args], input=text, capture_output=True, text=True, check=False)
+    # Bytes, not text=True: Windows would write "\r\n", and git takes the "\r" for a part of the file's name.
+    data = None if text is None else text.encode()
+    res = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True, check=False)
     if check and res.returncode:
-        raise SystemExit(f"error: git {args[0]} in {repo}: {res.stderr.strip()[:300]}")
-    return res.stdout if res.returncode == 0 else ""
+        raise SystemExit(f"error: git {args[0]} in {repo}: {res.stderr.decode(errors='replace').strip()[:300]}")
+    return res.stdout.decode(errors="replace").replace("\r\n", "\n") if res.returncode == 0 else ""
 
 
 def fetch(repo: Path) -> str:

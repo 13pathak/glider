@@ -204,6 +204,7 @@ def test_turning_it_off_deletes_what_was_waiting(tmp_path):
 def test_a_brain_sends_what_was_left_and_again_when_live_ends(tmp_path, monkeypatch):
     monkeypatch.setattr(reports, "FIRST_S", 0.01)
     monkeypatch.setattr(reports, "SETTLE_S", 0)
+    monkeypatch.setattr(reports, "CHECK_S", 0.01)
     hub = FakeHub()
     r = made(tmp_path, hub)
     first = part(r)
@@ -225,12 +226,11 @@ def test_a_brain_sends_what_was_left_and_again_when_live_ends(tmp_path, monkeypa
         await until(lambda: len(hub.names()) == 2 and not r.waiting())
         sent = "".join(hub.files.values())
         assert '"fail": "moved"' in sent and '"code": "audio"' in sent and "Ann" not in sent
-        r.turn_off()
         s.timeline.heard("click", "pc")
-        r.wake()
-        await until(lambda: s.timeline.closed)
-        assert list((tmp_path / "reports").iterdir()) == []
-        job.cancel()
+        made(tmp_path, hub, on=False).turn_off()  # by the command, in another process
+        async with asyncio.timeout(5):
+            await job
+        assert s.timeline.closed and list((tmp_path / "reports").iterdir()) == []
 
     asyncio.run(run())
 
