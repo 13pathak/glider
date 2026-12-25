@@ -19,7 +19,7 @@
   - removing the package takes the entry and the command away.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File clients/windows/packaging/check-msix.ps1 -Msix clients/windows/packaging/out/Glider-0.4.0-x64.msix
+  powershell -ExecutionPolicy Bypass -File clients/windows/packaging/check-msix.ps1 -Msix clients/windows/packaging/out/Glider-0.5.0-x64.msix
 #>
 param(
   [Parameter(Mandatory = $true)] [string] $Msix

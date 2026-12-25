@@ -118,7 +118,7 @@ then **Run anyway**. `SHA256SUMS` on the release lets you check the file
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
-4. Run `clients\windows\packaging\out\Glider-0.4.0-x64.msi`. To update,
+4. Run `clients\windows\packaging\out\Glider-0.5.0-x64.msi`. To update,
    quit Glider Tray and run the new MSI: it replaces the installed Glider.
 5. Start **Glider Tray** from the Start menu.
 6. Click **Settings**, paste a [Google Gemini key](https://aistudio.google.com/apikey)
