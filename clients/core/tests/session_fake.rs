@@ -417,7 +417,7 @@ fn a_grid_goes_to_the_screen_in_its_own_place() {
     brain.expect("media.frame.meta");
     let marks = json!([[1, 0, 0, 40.5, 20], [2, 40.5, 0, 40.5, 20]]);
     for params in [
-        json!({"marks": marks, "grid": true}),
+        json!({"marks": marks, "grid": true, "parts": true}),
         json!({"marks": marks, "grid": true, "zoom": [0, 0, 81, 20]}),
         json!({"marks": marks}),
         json!({"marks": [], "grid": true}),
@@ -427,8 +427,16 @@ fn a_grid_goes_to_the_screen_in_its_own_place() {
     }
     let shown = shown.borrow();
     let [
-        PointerEvent::Grid { cells, zoom: None },
-        PointerEvent::Grid { zoom: Some(z), .. },
+        PointerEvent::Grid {
+            cells,
+            zoom: None,
+            parts: true,
+        },
+        PointerEvent::Grid {
+            zoom: Some(z),
+            parts: false,
+            ..
+        },
         PointerEvent::Numbers(two),
         PointerEvent::Numbers(none),
     ] = &shown[..]

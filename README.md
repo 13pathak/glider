@@ -192,9 +192,10 @@ sometimes too often:
   down". Right after a move the direction is enough: "a bit more", "left",
   "back". "Too far" goes half of the way back, and again half of that.
 - **Any spot on the screen (Windows).** "Show grid" covers the screen with
-  numbered squares. Say a number and that square opens, magnified, as a finer
-  grid; say another and the mouse goes there, within about 10 pixels ("click
-  12" clicks too). "Back" goes one grid back. "Click here", "double click
+  numbered squares, each with four lettered parts. "53 A" puts the mouse on
+  that part and "click 53 A" clicks there. For something tiny, say a number
+  alone: its square opens, magnified, as a finer grid, and a second number
+  gets within about 10 pixels. "Back" goes one grid back. "Click here", "double click
   here" and "right click here" click where the mouse is. All of it is done on
   your PC and works without internet.
 - **Browser keys, not toolbar clicks.** New tab is Ctrl+T, the address bar

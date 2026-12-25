@@ -67,7 +67,7 @@ To move the mouse by a direction, with nothing named to move it to, as lines of 
     cursor right    cursor left a little    cursor up a lot    cursor far right    cursor top left corner    cursor center    cursor down 200 pixels
   Once for each request. move @"target" is for a thing on the screen.
 To click where the mouse is ("click here"): click here    double click here    right click here
-When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47 (a number they say while it shows)    grid back    hide grid
+When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47B (they read it out: the mouse goes there)    click number 47B (they say click too)    grid 47 (a number alone: that square opens)    grid back    hide grid
 """
     if sys.platform == "win32"
     else ""
@@ -1378,7 +1378,7 @@ class LiveAgent:
         """Do what a number command asks; its status line. The caller holds
         the acting turn. `heard`: the user's own words, not the model's."""
         s = self.s
-        line = f"{cmd.verb} number {cmd.n}" if cmd.kind == "pick" else f"{cmd.kind} numbers"
+        line = f"{cmd.verb} number {cmd.n}{cmd.part}" if cmd.kind == "pick" else f"{cmd.kind} numbers"
         failed = lambda why: f"{line} (error: {why})"  # noqa: E731
         if not self._numbers_ok():
             return failed("this app cannot show numbers")
@@ -1389,6 +1389,8 @@ class LiveAgent:
                 return f"{line} (ok, done already: wait for the user)"
         if cmd.kind in ("grid", "back") or cmd.kind == "pick" and self.board is not None and self.board.grid:
             return await self._grid(cmd, heard)
+        if cmd.part:
+            return failed("only the squares of a grid have letters")
         if cmd.kind == "hide":
             await self.hide_numbers()
             return f"{line} (ok)"
@@ -1457,10 +1459,11 @@ class LiveAgent:
         return await self._press(min(there, key=lambda r: r["w"] * r["h"], default=None), x, y, verb, line)
 
     async def _grid(self, cmd: numbers.Command, heard: bool) -> str:
-        """Show a grid, open one of its squares, or put the mouse in a square
-        of the opened one (and click, when "click" was said)."""
+        """Show a grid, open one of its squares, or put the mouse in a lettered
+        quarter of one or a square of the opened one (and click, when "click"
+        was said)."""
         s, board = self.s, self.board
-        line = f"grid {cmd.n}" if cmd.kind == "pick" else "show grid" if cmd.kind == "grid" else "grid back"
+        line = f"grid {cmd.n}{cmd.part}" if cmd.kind == "pick" else "show grid" if cmd.kind == "grid" else "grid back"
         failed = lambda why: f"{line} (error: {why})"  # noqa: E731
         place = self._mouse()
         if place is None:
@@ -1484,10 +1487,16 @@ class LiveAgent:
             mark = board.marks.get(cmd.n)
             if mark is None:
                 return failed(f"no square has the number {cmd.n}")
+            if cmd.part and board.grid.outer is not None:
+                return failed("these squares have no letters; say a number alone")
             self._picked = (s.clock.now(), cmd.n)
             if board.grid.outer is not None:
                 return await self._to_square(mark.found, cmd, line, heard)
-            shows = board.grid.open(tuple(mark.found.element.values()))
+            cell = tuple(mark.found.element.values())
+            if cmd.part:
+                x, y = grid.quarter(cell, numbers.PARTS.index(cmd.part))
+                return await self._to_square(replace(mark.found, x=x, y=y), cmd, line, heard)
+            shows = board.grid.open(cell)
         was = board
         board = numbers.Board.of_grid(shows, s.clock.now(), s.ring.changes, turns=self._spoken())
         if was is not None and was.grid == shows:

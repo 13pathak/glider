@@ -198,10 +198,10 @@ pub fn event(e: PointerEvent) {
         with(|p| p.status.answered());
         return super::numbers::show(marks, scale_at(at));
     }
-    if let PointerEvent::Grid { cells, zoom } = &e {
+    if let PointerEvent::Grid { cells, zoom, parts } = &e {
         let at = cells.first().map(|m| (m.x, m.y)).unwrap_or_default();
         with(|p| p.status.answered());
-        return super::numbers::show_grid(cells, *zoom, scale_at(at));
+        return super::numbers::show_grid(cells, *zoom, *parts, scale_at(at));
     }
     with(|p| {
         if !p.shown {

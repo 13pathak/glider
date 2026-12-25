@@ -1,10 +1,11 @@
 """ "Show grid": numbered squares over the whole screen, for a spot that has
 no name and no number of its own (a picture, a map, a canvas, a game).
 
-Two numbers reach any spot. The first picks one of about 84 squares; that
-square then opens, magnified by the client, as a grid of 9 by 9, and the
-second number puts the mouse within about 10 pixels of anywhere. No model is
-needed. Which numbers are on screen, and what a number means, is numbers.py's.
+Each of about 84 squares has its quarters lettered: "53B" puts the mouse in
+the middle of one, which is enough for most things. For a smaller target the
+number alone opens its square, magnified by the client, as a grid of 9 by 9,
+and a second number puts the mouse within about 10 pixels of anywhere. No
+model is needed. Which numbers are on screen, and what a number means, is numbers.py's.
 """
 
 from __future__ import annotations
@@ -43,6 +44,12 @@ class Grid:
         right = min(float(self.size[0]), x + w * (1 + AROUND))
         bottom = min(float(self.size[1]), y + h * (1 + AROUND))
         return Grid(self.size, (left, top, right - left, bottom - top), FINE, FINE, self)
+
+
+def quarter(cell: Box, i: int) -> tuple[int, int]:
+    """The middle of a square's quarter: 0 to 3, in reading order."""
+    x, y, w, h = cell
+    return int(x + w * (0.25 + i % 2 / 2)), int(y + h * (0.25 + i // 2 / 2))
 
 
 def whole(size: tuple[int, int]) -> Grid:

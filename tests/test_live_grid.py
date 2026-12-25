@@ -45,6 +45,35 @@ def test_the_grid_is_asked_for():
     assert line("grid 47") == line("grid number 47") == Command("pick", 47) and not line("grid 47").clicks
 
 
+def test_a_part_of_a_square_is_named_with_its_number():
+    for said in (
+        "53A",
+        "53 a.",
+        "53-A",
+        "fifty-three A",
+        "Fifty three a",
+        "number 53 A",
+        "go to number 53A",
+        "53 top left",
+    ):
+        assert command(said, grid=True) == Command("pick", 53, part="A"), said
+        assert not command(said, grid=True).clicks and command(said) is None, said
+    for said, verb in (
+        ("Click 53 B.", "click"),
+        ("double click 53B", "double"),
+        ("right click fifty three b", "rightclick"),
+    ):
+        cmd = command(said, grid=True)
+        assert cmd == Command("pick", 53, verb, part="B") and cmd.clicks, said
+    assert command("Fifty C", grid=True) == Command("pick", 15, part="C")  # no 50 is on screen
+    assert command("click 7 bottom right corner", grid=True).part == "D"
+    for said in ("a", "for a", "to a", "53 e", "play a", "click a", "53 a b", "top left"):
+        assert command(said, grid=True) is None, said
+    assert line("grid 53B") == line("grid 53 b") == Command("pick", 53, part="B") and not line("grid 53B").clicks
+    assert line("click number 53B") == Command("pick", 53, part="B") and line("click number 53B").clicks
+    assert line("click number 53").part == ""
+
+
 @pytest.mark.parametrize(
     "said, verb",
     [
@@ -129,6 +158,52 @@ def test_show_grid_then_two_numbers_then_click(monkeypatch):
         await hears("Click.")
         assert s.ran[-1].startswith("click ") and len(s.ran) == 3 and not s.told
         assert (await agent.tool_act(["click here"]))["note"] == EAR_DID and len(s.ran) == 3
+
+    live(check)
+
+
+def test_a_lettered_part_is_reached_in_one_command(monkeypatch):
+    async def check(s, agent):
+        at, near = screen(monkeypatch, s)
+        drawn, hears = picture(s), ear(agent, s)
+        w, h = s.ring.newest().width, s.ring.newest().height
+        await hears("Show grid.")
+        assert drawn[-1]["parts"] is True
+        x, y, cw, ch = {m[0]: m[1:] for m in drawn[-1]["marks"]}[53]
+        await hears("53B")
+        assert s.ran == [f"move {int(x + cw * 0.75)} {int(y + ch * 0.25)}"] and agent.board is None
+        assert near((x + cw * 0.75) * 1920 / w, (y + ch * 0.25) * 1080 / h), at
+        # The model heard it too, and is late.
+        assert (await agent.tool_act(["grid 53B"]))["ok"] and len(s.ran) == 1
+        await hears("Click.")
+        assert s.ran[-1].startswith("click ") and len(s.ran) == 2
+        await hears("Show grid.")
+        await hears("click 12 C")
+        assert s.ran[-1].startswith("click ") and len(s.ran) == 3 and agent.board is None and not s.told
+        # A number alone still opens its square, which has no letters.
+        await hears("Show grid.")
+        await hears("53")
+        assert agent.board.grid.outer and "parts" not in drawn[-1]
+        await hears("12 A")
+        assert "no letters" in s.told[-1] and len(s.ran) == 3
+
+    live(check)
+
+
+def test_the_model_reaches_a_part_too_but_clicks_only_when_asked(monkeypatch):
+    async def check(s, agent):
+        screen(monkeypatch, s)
+        s.live_act = act = moves_or_clicks(s)
+        says(agent, "Show me a grid")
+        await agent.tool_act(["show grid"])
+        assert not (await agent.tool_act(["grid 53B"]))["ok"] and not act.ran  # nobody said one yet
+        says(agent, "fifty-three B")
+        assert (await agent.tool_act(["click number 53B"]))["ok"] and act.ran[-1].startswith("move ")
+        says(agent, "Show numbers")
+        await agent.tool_act(["show numbers"])
+        says(agent, "one B")
+        out = await agent.tool_act(["click number 1B"])
+        assert not out["ok"] and "only the squares of a grid" in out["error"] and len(act.ran) == 1
 
     live(check)
 

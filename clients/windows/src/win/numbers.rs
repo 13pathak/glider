@@ -61,14 +61,19 @@ pub fn init(instance: HINSTANCE) -> Result<(), String> {
     Ok(())
 }
 
+/// A letter's size in a square's quarter, where a number is 15.
+const LETTER: f64 = 11.5;
+
 /// What the window shows.
 enum Scene<'a> {
     /// Numbers beside their controls.
     Marks(&'a [NumberMark]),
-    /// Numbered squares; `zoom`: the part of the screen they divide, magnified.
+    /// Numbered squares; `zoom`: the part of the screen they divide, magnified;
+    /// `parts`: their quarters lettered.
     Squares {
         cells: &'a [NumberMark],
         zoom: Option<[f64; 4]>,
+        parts: bool,
     },
 }
 
@@ -81,8 +86,8 @@ pub fn show(marks: &[NumberMark], scale: f64) {
 }
 
 /// Show a grid of numbered squares in place of any numbers.
-pub fn show_grid(cells: &[NumberMark], zoom: Option<[f64; 4]>, scale: f64) {
-    put(Scene::Squares { cells, zoom }, scale);
+pub fn show_grid(cells: &[NumberMark], zoom: Option<[f64; 4]>, parts: bool, scale: f64) {
+    put(Scene::Squares { cells, zoom, parts }, scale);
 }
 
 fn put(scene: Scene, scale: f64) {
@@ -149,22 +154,25 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
         } else {
             11.5
         };
-        let font = CreateFontW(
-            -((points * scale).round() as i32),
-            0,
-            0,
-            0,
-            FW_BOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            0,
-            w!("Segoe UI"),
-        );
+        let make = |points: f64| {
+            CreateFontW(
+                -((points * scale).round() as i32),
+                0,
+                0,
+                0,
+                FW_BOLD.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY,
+                0,
+                w!("Segoe UI"),
+            )
+        };
+        let (font, small) = (make(points), make(LETTER));
         let old_font = SelectObject(dc, font.into());
         let text = |n: u32| n.to_string().encode_utf16().collect::<Vec<u16>>();
         let size = |n: u32| {
@@ -172,6 +180,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
             let _ = GetTextExtentPoint32W(dc, &text(n), &mut s);
             (s.cx + (7.0 * scale) as i32, s.cy + (1.0 * scale) as i32)
         };
+        let letter = ((15.0 * scale).round() as i32, (15.0 * scale).round() as i32);
         let whole = [
             GetSystemMetrics(SM_XVIRTUALSCREEN),
             GetSystemMetrics(SM_YVIRTUALSCREEN),
@@ -180,12 +189,12 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
         ];
         let (badges, grid): (Vec<Badge>, Option<Grid>) = match scene {
             Scene::Marks(marks) => (numbers::layout(marks, &size, whole), None),
-            Scene::Squares { cells, zoom } => {
+            Scene::Squares { cells, zoom, parts } => {
                 let at = zoom.unwrap_or_else(|| {
                     let c = &cells[cells.len() / 2];
                     [c.x, c.y, c.w, c.h]
                 });
-                let grid = numbers::grid(cells, zoom, &size, monitor_of(at));
+                let grid = numbers::grid(cells, zoom, parts.then_some(letter), &size, monitor_of(at));
                 (grid.as_ref().map(|g| g.badges.clone()).unwrap_or_default(), grid)
             }
         };
@@ -227,14 +236,17 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                     pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
                 }
             }
-            if let Some(g) = &grid {
-                numbers::paint_lines(pixels, g, scale);
-            }
-            let opaque = numbers::paint_on(pixels, &badges, area, scale);
+            let opaque = match &grid {
+                Some(g) => {
+                    numbers::paint_lines(pixels, g, scale);
+                    numbers::paint_grid(pixels, g, scale)
+                }
+                None => numbers::paint_numbers(pixels, &badges, area, scale),
+            };
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(0x0010_0C0A));
-            for b in &badges {
-                let [l, t, w, h] = b.rect;
+            let write = |rect: [i32; 4], mut text: Vec<u16>| {
+                let [l, t, w, h] = rect;
                 let mut r = RECT {
                     left: l - area[0],
                     top: t - area[1],
@@ -243,10 +255,17 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                 };
                 DrawTextW(
                     dc,
-                    &mut text(b.n),
+                    &mut text,
                     &mut r,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                 );
+            };
+            badges.iter().for_each(|b| write(b.rect, text(b.n)));
+            if let Some(g) = grid.as_ref().filter(|g| !g.letters.is_empty()) {
+                SelectObject(dc, small.into());
+                g.letters
+                    .iter()
+                    .for_each(|b| write(b.rect, vec![numbers::letter(b.n) as u16]));
             }
             let _ = GdiFlush();
             crate::pointer::restore_alpha(pixels, &opaque);
@@ -278,6 +297,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
         });
         SelectObject(dc, old_font);
         let _ = DeleteObject(font.into());
+        let _ = DeleteObject(small.into());
         let _ = DeleteDC(dc);
         done
     }
@@ -336,7 +356,11 @@ pub(crate) mod tests {
                 [v[0], v[1], v[2], v[3]]
             });
             let scene = match std::env::var("GLIDER_NUMBERS_GRID") {
-                Ok(_) => Scene::Squares { cells: &marks, zoom },
+                Ok(_) => Scene::Squares {
+                    cells: &marks,
+                    zoom,
+                    parts: zoom.is_none(),
+                },
                 Err(_) => Scene::Marks(&marks),
             };
             draw(WINDOW.with(|v| v.borrow().unwrap()), scene, 1.0).unwrap();

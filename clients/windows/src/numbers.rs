@@ -72,6 +72,14 @@ pub struct Grid {
     pub rows: Vec<i32>,
     /// A number in the middle of each square.
     pub badges: Vec<Badge>,
+    /// A letter in the middle of each quarter of each square, where "53B"
+    /// clicks; `n` is 1 for A to 4 for D.
+    pub letters: Vec<Badge>,
+}
+
+/// The letter a quarter's badge shows.
+pub fn letter(n: u32) -> char {
+    char::from(b'A' + (n.clamp(1, 4) - 1) as u8)
 }
 
 /// An opened square is magnified this much, and takes at most this part of
@@ -80,10 +88,12 @@ const MAGNIFY: f64 = 4.0;
 const MOST: f64 = 0.8;
 
 /// Lay out the grid of `cells`. `zoom`: the part of the screen they divide,
-/// shown magnified over its own place, inside `monitor`.
+/// shown magnified over its own place, inside `monitor`. `letter`: the size of
+/// a letter's box, when the squares' quarters are lettered.
 pub fn grid(
     cells: &[NumberMark],
     zoom: Option<[f64; 4]>,
+    letter: Option<(i32, i32)>,
     size: &dyn Fn(u32) -> (i32, i32),
     monitor: [i32; 4],
 ) -> Option<Grid> {
@@ -120,28 +130,34 @@ pub fn grid(
         v.dedup_by(|a, b| (*a - *b).abs() <= 2); // one square's end is the next one's start
         v
     };
+    let badge = |n: u32, x: f64, y: f64, (bw, bh): (i32, i32)| Badge {
+        n,
+        rect: [
+            area[0] + ((x - whole[0]) * k).round() as i32 - bw / 2,
+            area[1] + ((y - whole[1]) * k).round() as i32 - bh / 2,
+            bw,
+            bh,
+        ],
+    };
     let badges = cells
         .iter()
-        .map(|c| {
-            let (bw, bh) = size(c.n);
-            let mid = |at: f64, len: f64, from: f64| ((at + len / 2.0 - from) * k).round() as i32;
-            Badge {
-                n: c.n,
-                rect: [
-                    area[0] + mid(c.x, c.w, whole[0]) - bw / 2,
-                    area[1] + mid(c.y, c.h, whole[1]) - bh / 2,
-                    bw,
-                    bh,
-                ],
-            }
-        })
+        .map(|c| badge(c.n, c.x + c.w / 2.0, c.y + c.h / 2.0, size(c.n)))
         .collect();
+    let letters = letter.map_or_else(Vec::new, |size| {
+        let quarter = |c: &NumberMark, i: u32| {
+            let (right, down) = ((i % 2) as f64, (i / 2) as f64);
+            let (x, y) = (c.x + c.w * (0.25 + right / 2.0), c.y + c.h * (0.25 + down / 2.0));
+            badge(i + 1, x, y, size)
+        };
+        cells.iter().flat_map(|c| (0..4).map(move |i| quarter(c, i))).collect()
+    });
     Some(Grid {
         area,
         source: zoom.map(|z| z.map(|v| v.round() as i32)),
         columns: lines(cells.iter().flat_map(|c| [c.x, c.x + c.w]).collect(), whole[0], w),
         rows: lines(cells.iter().flat_map(|c| [c.y, c.y + c.h]).collect(), whole[1], h),
         badges,
+        letters,
     })
 }
 
@@ -175,6 +191,22 @@ pub fn paint_lines(px: &mut [u8], grid: &Grid, scale: f64) {
             (0..w).for_each(|x| dot(x, y + i, colour, alpha));
         }
     }
+    if !grid.letters.is_empty() {
+        // Dots between the quarters.
+        let step = 6 * light;
+        let mut dots = |x: i32, y: i32| {
+            for (i, j) in (0..light).flat_map(|i| (0..light).map(move |j| (i, j))) {
+                dot(x + i, y + j, EDGE, 0.75);
+                dot(x + i + light, y + j, [0.0; 3], 0.4);
+            }
+        };
+        for x in grid.columns.windows(2).map(|c| (c[0] + c[1]) / 2) {
+            (0..h).step_by(step as usize).for_each(|y| dots(x, y));
+        }
+        for y in grid.rows.windows(2).map(|r| (r[0] + r[1]) / 2) {
+            (0..w).step_by(step as usize).for_each(|x| dots(x, y));
+        }
+    }
     if grid.source.is_some() {
         let thick = (3.0 * scale).round() as i32;
         for i in 0..thick {
@@ -186,18 +218,22 @@ pub fn paint_lines(px: &mut [u8], grid: &Grid, scale: f64) {
 
 const FILL: [f64; 3] = [51.0, 98.0, 255.0]; // Glider's orange, BGR
 const EDGE: [f64; 3] = [255.0, 255.0, 255.0];
+const INK: [f64; 3] = [70.0, 70.0, 70.0];
 
-/// Paint the badges' boxes (no text) as premultiplied BGRA, top-down.
-/// Returns the pixels and which of them are fully opaque: GDI's text clears
-/// their alpha.
-pub fn paint(badges: &[Badge], area: [i32; 4], scale: f64) -> (Vec<u8>, Vec<bool>) {
-    let mut px = vec![0u8; (area[2] * area[3]) as usize * 4];
-    let opaque = paint_on(&mut px, badges, area, scale);
-    (px, opaque)
+/// Paint the badges' boxes (no text) over premultiplied BGRA, top-down.
+/// Returns which pixels are fully opaque: GDI's text clears their alpha.
+pub fn paint_numbers(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64) -> Vec<bool> {
+    paint_on(px, badges, area, scale, [FILL, EDGE])
 }
 
-/// The same over a picture that is there already.
-pub fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64) -> Vec<bool> {
+/// Paint a grid's letters, white, and its numbers over `px`.
+pub fn paint_grid(px: &mut [u8], grid: &Grid, scale: f64) -> Vec<bool> {
+    paint_on(px, &grid.letters, grid.area, scale, [EDGE, INK]);
+    paint_numbers(px, &grid.badges, grid.area, scale)
+}
+
+/// Paint boxes in these colours: inside and edge.
+fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64, [fill, rim]: [[f64; 3]; 2]) -> Vec<bool> {
     let (w, h) = (area[2], area[3]);
     let mut opaque: Vec<bool> = px.chunks_exact(4).map(|p| p[3] == 255).collect();
     for b in badges {
@@ -218,7 +254,7 @@ pub fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64) -> 
                 }
                 let edge = (d + 1.2 * scale + 0.5).clamp(0.0, 1.0);
                 let i = (px_y * w + px_x) as usize;
-                let colour = [0, 1, 2].map(|c| FILL[c] + (EDGE[c] - FILL[c]) * edge);
+                let colour = [0, 1, 2].map(|c| fill[c] + (rim[c] - fill[c]) * edge);
                 over(&mut px[i * 4..i * 4 + 4], colour, cover);
                 opaque[i] |= cover >= 1.0;
             }
@@ -292,13 +328,38 @@ mod tests {
 
     #[test]
     fn a_grid_covers_the_screen_with_a_number_in_each_square() {
-        let g = grid(&squares([0.0, 0.0, 1920.0, 1080.0], 12, 7), None, &size, SCREEN).unwrap();
+        let g = grid(&squares([0.0, 0.0, 1920.0, 1080.0], 12, 7), None, None, &size, SCREEN).unwrap();
         assert_eq!((g.area, g.source), (SCREEN, None));
         assert_eq!((g.columns.len(), g.rows.len()), (13, 8));
         assert_eq!((g.columns[1], g.rows[1]), (160, 154));
         let [l, t, w, h] = g.badges[0].rect;
         assert_eq!((l + w / 2, t + h / 2), (80, 77));
-        assert_eq!(grid(&[], None, &size, SCREEN), None);
+        assert!(g.letters.is_empty());
+        assert_eq!(grid(&[], None, None, &size, SCREEN), None);
+    }
+
+    #[test]
+    fn each_quarter_of_a_square_has_its_letter_in_the_middle() {
+        for (w, h) in [(1920, 1080), (1366, 768)] {
+            let cells = squares([0.0, 0.0, w as f64, h as f64], 12, 7);
+            let g = grid(&cells, None, Some((16, 16)), &size, [0, 0, w, h]).unwrap();
+            assert_eq!(g.letters.len(), 4 * 84);
+            assert_eq!(g.letters[..4].iter().map(|b| letter(b.n)).collect::<String>(), "ABCD");
+            let mid = |b: &Badge| (b.rect[0] + 8, b.rect[1] + 8);
+            let (a, b, c) = (mid(&g.letters[0]), mid(&g.letters[1]), mid(&g.letters[2]));
+            assert!((a.0 - w / 48).abs() <= 1 && (a.1 - h / 28).abs() <= 1, "{a:?}");
+            assert!((b.0 - w / 16).abs() <= 1 && b.1 == a.1, "{b:?}");
+            assert!((c.1 - 3 * h / 28).abs() <= 1 && c.0 == a.0, "{c:?}");
+            for (i, l) in g.letters.iter().enumerate() {
+                assert!(g.badges.iter().all(|b| apart(b.rect, l.rect)), "{l:?}");
+                assert!(g.letters[i + 1..].iter().all(|b| apart(b.rect, l.rect)), "{l:?}");
+            }
+            let mut px = vec![0u8; (w * h) as usize * 4];
+            paint_lines(&mut px, &g, 1.0);
+            paint_grid(&mut px, &g, 1.0);
+            let clear = px.chunks_exact(4).filter(|p| p[3] == 0).count();
+            assert!(clear as f64 > 0.8 * (w * h) as f64, "{clear}: the page shows");
+        }
     }
 
     #[test]
@@ -311,7 +372,7 @@ mod tests {
             ([600.0, 300.0, 300.0, 300.0], [0, 0, 1366, 768]),
         ] {
             let cells = squares(region, 9, 9);
-            let g = grid(&cells, Some(region), &size, monitor).unwrap();
+            let g = grid(&cells, Some(region), None, &size, monitor).unwrap();
             let [l, t, w, h] = g.area;
             assert!(l >= monitor[0] && l + w <= monitor[0] + monitor[2], "{g:?}");
             assert!(t >= monitor[1] && t + h <= monitor[1] + monitor[3], "{g:?}");
@@ -331,11 +392,11 @@ mod tests {
     #[test]
     fn a_grid_is_painted_over_the_picture_under_it() {
         let region = [100.0, 100.0, 90.0, 90.0];
-        let g = grid(&squares(region, 9, 9), Some(region), &size, SCREEN).unwrap();
+        let g = grid(&squares(region, 9, 9), Some(region), None, &size, SCREEN).unwrap();
         let (w, h) = (g.area[2] as usize, g.area[3] as usize);
         let mut px = [200u8, 180, 160, 255].repeat(w * h);
         paint_lines(&mut px, &g, 1.0);
-        let opaque = paint_on(&mut px, &g.badges, g.area, 1.0);
+        let opaque = paint_grid(&mut px, &g, 1.0);
         assert!(opaque.iter().all(|o| *o) && px.chunks_exact(4).all(|p| p[3] == 255));
         assert_eq!(px[..4], [51, 98, 255, 255], "the frame");
         let at = |x: i32, y: i32| (y as usize * w + x as usize) * 4;
@@ -347,10 +408,17 @@ mod tests {
             "the picture shows"
         );
         // Without a picture only the lines and the numbers cover the page.
-        let g = grid(&squares([0.0, 0.0, 480.0, 270.0], 12, 7), None, &size, [0, 0, 480, 270]).unwrap();
+        let g = grid(
+            &squares([0.0, 0.0, 480.0, 270.0], 12, 7),
+            None,
+            None,
+            &size,
+            [0, 0, 480, 270],
+        )
+        .unwrap();
         let mut px = vec![0u8; 480 * 270 * 4];
         paint_lines(&mut px, &g, 1.0);
-        paint_on(&mut px, &g.badges, g.area, 1.0);
+        paint_grid(&mut px, &g, 1.0);
         let clear = px.chunks_exact(4).filter(|p| p[3] == 0).count();
         assert!(clear > 480 * 270 / 3, "{clear}");
     }
@@ -369,7 +437,8 @@ mod tests {
         ];
         let area = bounds(&b).unwrap();
         assert_eq!(area, [10, 10, 74, 48]);
-        let (px, opaque) = paint(&b, area, 1.0);
+        let mut px = vec![0u8; 74 * 48 * 4];
+        let opaque = paint_numbers(&mut px, &b, area, 1.0);
         let at = |x: usize, y: usize| (y * 74 + x) * 4;
         assert_eq!(px[at(12, 9)..at(12, 9) + 4], [51, 98, 255, 255]);
         assert!(opaque[at(12, 9) / 4] && !opaque[0]);

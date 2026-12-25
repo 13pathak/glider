@@ -82,12 +82,15 @@ For places without a button: a picture, a map or a game.
 
 | Say | What happens |
 |---|---|
-| "Show grid" | Numbered squares cover the screen. |
+| "Show grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
 | "Hide grid" | They go away. |
 
 | While the grid shows, say | What happens |
 |---|---|
-| "Forty three" | That square opens, larger, with smaller squares in it. |
+| "53 A" | The mouse goes to part A of square 53. |
+| "Click 53 A", "double click 53 A", "right click 53 A" | The mouse goes there and clicks. |
+| "53 top left", "click 53 bottom right" | The same, if a letter is not understood. |
+| "Forty three" | For something tiny: that square opens, larger, with smaller squares in it. |
 | "Twenty five", in the opened square | The mouse goes there. |
 | "Click twenty five", in the opened square | The mouse goes there and clicks. |
 | "Back" | One grid back. |

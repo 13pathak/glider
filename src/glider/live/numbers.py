@@ -53,6 +53,7 @@ class Command:
     verb: str = "click"
     # "Click 12", not only "12": on a grid the one clicks, the other points.
     clicks: bool = field(default=False, compare=False)
+    part: str = ""  # A to D: a quarter of a grid's square
 
 
 _POLITE = re.compile(
@@ -78,6 +79,13 @@ _HIDE = re.compile(
     r"(?:hide|remove|clear|close|turn off|take away)(?: the| all)* (?:numbers|grid)|(?:numbers|grid) off|no (?:numbers|grid)"
 )
 _DROP = re.compile(r"cancel|never ?mind|go away|none(?: of (?:them|these))?|no")
+# A square's quarters, in reading order, by letter or by place.
+PARTS = "ABCD"
+_PLACES = {"top left": "A", "top right": "B", "bottom left": "C", "bottom right": "D"}
+_LETTERS = {"a": "A", "b": "B", "c": "C", "d": "D"}
+_PART = re.compile(
+    rf"(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join([*_LETTERS, *_PLACES])})(?: (?:part|corner))?"
+)
 _PICK = re.compile(
     r"(?:(double[ -]?click|right[ -]?click|click|press|tap|open|select|choose|pick|say)(?: on)? )?"
     r"(?:the )?(?:number |no\.? |option |#)?(.+)"
@@ -145,31 +153,37 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
     t = re.sub(r"^go to (?=(?:the )?number )", "pick ", t)
     if not (m := _PICK.fullmatch(t)):
         return None
-    n = value(m[2], digits="number" in t)
+    number, part = m[2], ""
+    if grid and (p := _PART.fullmatch(re.sub(r"[-,]", " ", number))):
+        number, part = p["n"] or p["said"], p["digit"] or p["part"]
+        part = {**_LETTERS, **_PLACES}[part]
+    n = value(number, spoken=not part, digits="number" in t)
     if n is None or not 0 < n <= MAX_NUMBER:
         return None
     said = m[1] or ""
     verb = {"d": "double", "r": "rightclick"}.get(said[:1], "click")
-    return Command("pick", meant(n), verb, clicks=said not in ("", "select", "choose", "pick", "say"))
+    return Command("pick", meant(n), verb, clicks=said not in ("", "select", "choose", "pick", "say"), part=part)
 
 
-_LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3})", re.I)
-_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3}))", re.I)
+_LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3}) ?([a-d])?", re.I)
+_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3}) ?([a-d])?)", re.I)
 
 
 def line(text: str) -> Command | None:
     """A line of the model's that is about the numbers: `show numbers`,
-    `hide numbers`, `click number 7`, `show grid`, `grid 7`, `grid back`.
+    `hide numbers`, `click number 7`, `show grid`, `grid 7`, `grid 7B`,
+    `grid back`.
     `click 640 320` is a position and `press 7` a key."""
     t = " ".join(text.strip().strip(".").split())
     if (cmd := command(t, shown=False)) is not None:
         return cmd
     if m := _GRID_LINE.fullmatch(t):
-        return Command("back") if m[1] else Command("pick", meant(int(m[2])))
+        return Command("back") if m[1] else Command("pick", meant(int(m[2])), part=(m[3] or "").upper())
     if not (m := _LINE.fullmatch(t)):
         return None
     how = (m[1] or m[2] or "").lower()
-    return Command("pick", meant(int(m[3])), {"double": "double", "": "click"}.get(how, "rightclick"), clicks=True)
+    verb = {"double": "double", "": "click"}.get(how, "rightclick")
+    return Command("pick", meant(int(m[3])), verb, clicks=True, part=(m[4] or "").upper())
 
 
 @dataclass
@@ -230,6 +244,6 @@ class Board:
     def params(self) -> dict:
         if self.grid is not None:
             marks = [[m.n, *m.found.element.values()] for m in self.marks.values()]
-            zoom = {"zoom": [round(v, 2) for v in self.grid.region]} if self.grid.outer else {}
+            zoom = {"zoom": [round(v, 2) for v in self.grid.region]} if self.grid.outer else {"parts": True}
             return {"marks": marks, "grid": True, **zoom}
         return {"marks": [[m.n, *m.rect] for m in self.marks.values() if m.rect]}

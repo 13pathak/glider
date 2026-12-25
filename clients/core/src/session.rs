@@ -126,10 +126,12 @@ pub enum PointerEvent {
     /// "Show numbers": all the numbers on screen from now on (none: they go).
     Numbers(Vec<NumberMark>),
     /// "Show grid": numbered squares, in their place. `zoom`: the part of
-    /// the screen they divide (x, y, w, h), to be shown magnified.
+    /// the screen they divide (x, y, w, h), to be shown magnified. `parts`:
+    /// each square's quarters are lettered A to D.
     Grid {
         cells: Vec<NumberMark>,
         zoom: Option<[f64; 4]>,
+        parts: bool,
     },
     /// What Glider says: a `say` line, for the user to read.
     Said(String),
@@ -155,7 +157,8 @@ const MAX_NUMBERS: usize = 300;
 /// The numbers of controls, or with `params.grid` those of a grid's squares.
 fn numbers_event(ink: &brain::InkDraw, m: &Mapping) -> PointerEvent {
     let cells = number_marks(ink, m);
-    if cells.is_empty() || ink.params.get("grid").and_then(serde_json::Value::as_bool) != Some(true) {
+    let on = |key| ink.params.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    if cells.is_empty() || !on("grid") {
         return PointerEvent::Numbers(cells);
     }
     let zoom = ink
@@ -168,7 +171,11 @@ fn numbers_event(ink: &brain::InkDraw, m: &Mapping) -> PointerEvent {
             let ((x0, y0), (x1, y1)) = (global(m, x, y), global(m, x + w, y + h));
             (w > 0.0 && h > 0.0).then_some([x0, y0, x1 - x0, y1 - y0])
         });
-    PointerEvent::Grid { cells, zoom }
+    PointerEvent::Grid {
+        cells,
+        zoom,
+        parts: on("parts"),
+    }
 }
 
 /// `params.marks` of the brain's numbers; a row that is not one is left out.
