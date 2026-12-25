@@ -27,7 +27,8 @@ ones here are examples.
 | "Next post", "previous post" | One post on or back. |
 | "Scroll to the top", "go to the bottom" | The start or the end of the page. |
 
-Right after a scroll, "next" or "again" does the same once more.
+Right after a scroll, "next", "more" or "again" does the same once more, "a bit
+more" goes a small step on, and "up" or "down" is enough for the other way.
 
 ### Keep scrolling
 
@@ -106,6 +107,15 @@ For places without a button: a picture, a map or a game.
 | "Left", "a bit more", "back" | It goes on from there. |
 | "Too far" | Half of the way back. |
 | "Click" | Clicks there. |
+
+## Browser tabs
+
+| Say, with a browser in front | What happens |
+|---|---|
+| "New tab" | Opens one. |
+| "Next tab", "previous tab", "tab three" | Goes to that tab. |
+| "Close this tab" | Closes the tab you see. With Never ask on, it does so at once. |
+| "Reopen the last tab" | Brings back the one you closed. |
 
 ## Desktops
 

@@ -1,0 +1,45 @@
+"""The browser's tabs: "new tab", "next tab", "close this tab", "tab three".
+
+On 25 Dec 2026 eleven of these waited 1.4 to 1.9 s for the online model. Only a
+whole utterance counts, and only with a browser in front; "close the tab with
+the video" is the model's."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .numbers import WORDS
+
+_POLITE = re.compile(r"^(?:(?:please|glider|hey|now|ok|okay|and|just|can you|could you) )+|(?: (?:please|now))+$")
+_THIS = r"(?:(?:the|this|that|my) )?(?:current )?"
+_KINDS = {
+    "new": r"(?:(?:open|make|start) )?(?:a |another )?new tab|open (?:a|another) tab",
+    "close": rf"close {_THIS}tab",
+    "next": r"(?:(?:go|switch|move) to )?(?:the )?next tab",
+    "previous": r"(?:(?:go|switch|move)(?: back)? to )?(?:the )?prev(?:ious)? tab",
+    "reopen": r"(?:reopen|restore|bring back) (?:the |that |my )?(?:last |closed |last closed )?tab",
+}
+_NTH = re.compile(rf"(?:(?:go|switch|move) to )?(?:the )?tab (?:number )?(?P<n>[1-8]|{'|'.join(list(WORDS)[:8])})")
+_KEYS = {"new": "ctrl+t", "close": "ctrl+w", "next": "ctrl+tab", "previous": "ctrl+shift+tab", "reopen": "ctrl+shift+t"}
+
+
+@dataclass(frozen=True)
+class Ask:
+    kind: str  # new | close | next | previous | reopen | nth
+    keys: str
+
+    @property
+    def line(self) -> str:
+        return f"press {self.keys}"
+
+
+def command(text: str) -> Ask | None:
+    t = " ".join(re.sub(r"[.!?,]+", " ", text.casefold()).split())
+    t = _POLITE.sub("", t)
+    for kind, words in _KINDS.items():
+        if re.fullmatch(words, t):
+            return Ask(kind, _KEYS[kind])
+    if m := _NTH.fullmatch(t):
+        return Ask("nth", f"ctrl+{WORDS.get(m['n']) or int(m['n'])}")
+    return None

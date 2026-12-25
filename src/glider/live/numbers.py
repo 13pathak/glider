@@ -55,7 +55,9 @@ class Command:
     clicks: bool = field(default=False, compare=False)
 
 
-_POLITE = re.compile(r"^(?:(?:please|glider|hey|ok|okay|um+|uh+|now)[ ,]+)+|[ ,]+(?:please|now)$")
+_POLITE = re.compile(
+    r"^(?:(?:please|glider|hey|ok|okay|um+|uh+|now|just|can you|could you)[ ,]+)+|[ ,]+(?:please|now)$"
+)
 _SHOW = re.compile(
     r"(?:(?:show|display|put|give|turn on|bring up)(?: me| up)?(?: the| all)* numbers|numbers(?: on)?|number everything)"
     r"(?: (?:on|for|to) (?:the screen|this page|the page|everything|every button|it))?(?: again)?"
@@ -82,8 +84,9 @@ _PICK = re.compile(
 )
 
 
-def value(text: str, *, spoken: bool = True) -> int | None:
-    """ "104", "one hundred and four", "twenty-one" -> the number, else None."""
+def value(text: str, *, spoken: bool = True, digits: bool = False) -> int | None:
+    """ "104", "one hundred and four", "twenty-one" -> the number, else None.
+    `digits`: "one two" is 12, not a word said twice."""
     t = " ".join(re.sub(r"[-,]", " ", text).split())
     if re.fullmatch(r"\d{1,3}", t):
         return int(t)
@@ -105,6 +108,8 @@ def value(text: str, *, spoken: bool = True) -> int | None:
         return None
     if len(v) == 1:
         return total + v[0]
+    if digits and not total and len(v) == 2 and v[0] < 10 and v[1] < 10 and "and" not in t.split():
+        return 10 * v[0] + v[1]
     if len(v) == 2 and v[0] >= 20 and v[1] < 10:
         return total + v[0] + v[1]
     return None
@@ -133,9 +138,14 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
         return Command("hide")
     if grid and _BACK.fullmatch(t):
         return Command("back")
-    if not shown or not (m := _PICK.fullmatch(t)):
+    if not shown:
         return None
-    n = value(m[2])
+    # "Number 12 click", "go to number 12".
+    t = re.sub(r"^((?:the )?number .+?) (double click|right click|click)$", r"\2 \1", t)
+    t = re.sub(r"^go to (?=(?:the )?number )", "pick ", t)
+    if not (m := _PICK.fullmatch(t)):
+        return None
+    n = value(m[2], digits="number" in t)
     if n is None or not 0 < n <= MAX_NUMBER:
         return None
     said = m[1] or ""

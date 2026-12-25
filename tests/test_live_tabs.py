@@ -1,0 +1,149 @@
+"""Tabs by voice, done on the computer; one click for one request; lines that
+cannot run fail before anything is looked up. From the log of 25 Dec 2026."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from test_live_clicks import el
+from test_live_grid import ear
+from test_live_numbers import live, says
+
+from glider.live import numbers, scroll, tabs
+from glider.live.agent import CLICKED_ONCE, EAR_DID
+from glider.live.numbers import Command
+from glider.live.scroll import Ask
+
+
+@pytest.mark.parametrize(
+    "said, keys",
+    [
+        ("New tab.", "ctrl+t"), ("open a new tab please", "ctrl+t"), ("Close this tab.", "ctrl+w"),
+        ("close the current tab", "ctrl+w"), ("Next tab", "ctrl+tab"), ("go to the previous tab", "ctrl+shift+tab"),
+        ("Reopen the last closed tab", "ctrl+shift+t"), ("tab three", "ctrl+3"), ("switch to tab number 2", "ctrl+2"),
+    ],
+)  # fmt: skip
+def test_tabs_are_understood(said, keys):
+    assert tabs.command(said).keys == keys
+
+
+def test_other_words_close_no_tab():
+    for said in ("close the tab with the video", "close all tabs", "close the other tabs", "don't close this tab",
+                 "close", "close it", "close this", "close the window", "next", "new tab and go to x.com", "tab", "tab 12"):  # fmt: skip
+        assert tabs.command(said) is None, said
+
+
+NOTEPAD = [el("field", "Text editor", 0, 100, 1280, 700), el("button", "Settings", 1200, 60, 40)]
+
+
+def test_a_tab_is_closed_once_whoever_hears_it_first():
+    async def check(s, agent):
+        s.platform = "windows"
+        hears = ear(agent, s)
+        await hears("Close this tab.")
+        assert s.ran == ["press ctrl+w"]
+        assert (await agent.tool_act(["press ctrl+w"]))["note"] == EAR_DID and len(s.ran) == 1
+        # The model was quicker.
+        began = agent.ear.started_t = s.clock.now()
+        agent.ear.starts += 1
+        await asyncio.sleep(0.02)
+        says(agent, "close this tab")
+        assert (await agent.tool_act(["press ctrl+w"]))["ok"] and len(s.ran) == 2
+        await agent._heard_here("Close this tab.", began)
+        assert len(s.ran) == 2
+
+    live(check)
+
+
+def test_only_a_browser_has_tabs():
+    async def check(s, agent):
+        s.platform = "windows"
+        await ear(agent, s)("Close this tab.")
+        assert s.ran == [] and agent._ear_did is None, "the model may know better"
+
+    live(check, NOTEPAD)
+
+
+# ------------------------------------------------------------------ one click
+def test_one_request_is_one_click():
+    async def check(s, agent):
+        says(agent, "click budget news")
+        assert (await agent.tool_act(['click @"Budget 2027: what changes for small firms"']))["done"]
+        for other in ('click @"Rain warning for the coast this weekend"', 'double @"Subscribe now"'):
+            assert (await agent.tool_act([other]))["note"] == CLICKED_ONCE
+        assert len(s.ran) == 1
+        says(agent, "click the rain warning")  # new words
+        assert (await agent.tool_act(['click @"Rain warning for the coast this weekend"']))["done"]
+        assert len(s.ran) == 2
+
+    live(check)
+
+
+def test_a_request_for_more_gets_more():
+    async def check(s, agent):
+        for said in ("click both headlines", "click budget, then rain", "open the settings", "find me the rain news",
+                     "click the budget news and the rain warning"):  # fmt: skip
+            s.ran.clear()
+            says(agent, said)
+            for name in ("Budget 2027: what changes for small firms", "Rain warning for the coast this weekend"):
+                assert (await agent.tool_act([f'click @"{name}"']))["done"], said
+            assert len(s.ran) == 2, said
+
+    live(check)
+
+
+# ------------------------------------------------------------------ bad lines
+def test_a_line_that_cannot_run_is_not_looked_up():
+    async def check(s, agent):
+        looked = []
+
+        async def find(target, wait_s=None):
+            looked.append(target)
+
+        agent._find = find
+        says(agent, "find the thing")
+        out = await agent.tool_act(['click @"Subscribe now" = 4'])
+        assert not out["ok"] and "bad line" in out["error"] and looked == []
+        for line, name in (
+            ('click @"Subscribe now" button.', "Subscribe now"),
+            ('click @"Download" in the second row', "Download in the second row"),
+        ):
+            looked.clear()
+            await agent.tool_act([line])
+            assert looked == [name], line
+
+    live(check)
+
+
+# ------------------------------------------------------------------ more words
+def test_a_number_in_more_words():
+    want = Command("pick", 12)
+    for said in ("can you click number 12", "click number one two", "number 12 click", "go to number 12",
+                 "Could you click number twelve please", "number one two"):  # fmt: skip
+        assert numbers.command(said) == want, said
+    assert numbers.command("number 12 double click") == Command("pick", 12, "double")
+    for said in ("two two", "go to 12", "one two", "go to number 12 on the list", "number 12 is wrong"):
+        assert numbers.command(said) is None, said
+
+
+def test_more_after_a_scroll():
+    for said, ask in {
+        "More.": Ask("down"), "further": Ask("down"), "scroll more": Ask("down"), "up": Ask("up"),
+        "Down": Ask("down"), "a bit more": Ask("down", 1, True), "a little": Ask("down", 1, True),
+    }.items():  # fmt: skip
+        assert scroll.command(said, "down") == ask, said
+        assert scroll.command(said) is None, said
+    for said in ("scroll down more", "scroll down once more", "Scroll down again"):
+        assert scroll.command(said) == Ask("down"), said
+
+
+def test_the_log_says_why_a_number_was_refused():
+    async def check(s, agent):
+        logged = []
+        agent._log_here = lambda event, ok, by, started, **kw: logged.append((event, ok, kw.get("fail")))
+        await ear(agent, s)("show numbers")
+        await ear(agent, s)("99")
+        assert logged[-1] == ("live_number", False, "no_such_number")
+
+    live(check)

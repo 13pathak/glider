@@ -35,7 +35,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quo
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, glide, grid, numbers, scroll, shot
+from . import cursor, desktops, glide, grid, numbers, scroll, shot, tabs
 from .ear import Ear
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
@@ -178,6 +178,24 @@ GLIDE_FRAME_S = 10.0
 GLIDE_HELP = "Say “faster”, “slower”, “wait” or “stop”."
 MOUSE_HELP = "Mouse scroll is on: move the mouse down or up. Click to stop."
 GLIDING = "The page is moving by itself already. Wait for the user."
+# One click was asked for: after it worked, the model gets no other until the
+# user speaks. On 25 Dec 2026 a request of three words was clicked four times.
+ONE_CLICK = re.compile(
+    r"(?:(?:please|glider|hey|now|ok|okay|and|just|can you|could you)[ ,]+)*"
+    r"(?:(?:double|right|left)[ -]?)?(?:click|press|tap|hit|select|choose|pick|like)\b(?P<what>.*)",
+    re.I | re.S,
+)
+SEVERAL = re.compile(
+    r"\b(?:and|then|after|all|each|every|both|twice|thrice|times|again|until|till|keep|several|first|posts|buttons|links"
+    r"|boxes|items)\b|,",
+    re.I,
+)
+ONE_CLICK_WORDS = 7
+CLICKED_ONCE = "Not clicked: the one click the user asked for is done. End your turn and wait for them."
+CLICK_VERBS = ("click", "double", "rightclick")
+# A name, then words outside its quotes: `click @"Save" button`.
+AFTER_NAME = re.compile(r'^((?:click|double|rightclick|move)\s+)@"([^"]+)"[\s,]+([^\W\d_][^"@=#]{0,60}?)[.,;]?$', re.I)
+KIND_WORD = re.compile(r"(?:button|link|tab|icon|field|menu|menu item|item|checkbox|box|image|option)", re.I)
 # How long numbers stay: all of them, or the few a click could have meant.
 NUMBERS_S = 45.0
 # "Next" and "again" go on scrolling this long after a scroll.
@@ -299,6 +317,11 @@ def fail_kind(error: object) -> str:
     low = e.lower()
     for key, kind in (
         ("skipped: interrupted", "interrupted"),
+        ("no longer where its number was", "moved"),
+        ("no control has the number", "no_such_number"),
+        ("no square has the number", "no_such_number"),
+        ("no numbers are on screen", "no_numbers"),
+        ("the user must say", "must_be_said"),
         ("ask which one", "unclear"),
         ("could not find", "not_found"),
         ("unknown ref", "unknown_ref"),
@@ -459,6 +482,11 @@ def named_click(line: str) -> str:
         return line
     name = name.strip()
     return f'{verb} @"{name}"' if name else line
+
+
+def _verb_of(line: str) -> str:
+    word = click_words(line.strip()).split(maxsplit=1)[0].lower() if line.strip() else ""
+    return VERB_ALIASES.get(word, word)
 
 
 def pressed_keys(lines: list[str]) -> list[str]:
@@ -677,6 +705,7 @@ class LiveAgent:
         self._glide_told = False
         self._heard_from = float("inf")  # when the speech `_heard` holds began
         self._ear_from = float("inf")
+        self._clicked = -1  # how often the user had spoken when the model last clicked
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
@@ -1867,12 +1896,19 @@ class LiveAgent:
             return await self._nudge_heard(nudge, started)
         way = scroll.command(text, lately) if cmd is None and ask is None else None
         snap = shot.command(text) if cmd is None and ask is None and way is None and s.takes_shots() else None
-        if any(x is not None for x in (cmd, ask, way, snap)):
+        tab = None
+        if cmd is None and ask is None and way is None and snap is None and s.platform == "windows":
+            tab = tabs.command(text)
+            if tab is not None and not await self._in_browser():
+                tab = None
+        if any(x is not None for x in (cmd, ask, way, snap, tab)):
             await self._end_glide()
         if self.offline:
             await s.emit("live.transcript", role="user", text=text[-400:], final=True)
-            if cmd is None and ask is None and way is None and snap is None:
+            if cmd is None and ask is None and way is None and snap is None and tab is None:
                 return await self._offline_command(text)
+        if tab is not None:
+            return await self._tab_heard(tab, started)
         if snap is not None:
             if self._last_shot > started:
                 return  # the model was quicker
@@ -1923,9 +1959,33 @@ class LiveAgent:
                 status = await self._number(cmd, heard=True) if held else "busy: another action is running"
         ok = not act_failed(status)
         self._ear_did = s.clock.now()
-        self._log_number(cmd, "ear", ok, started)
+        self._log_number(cmd, "ear", status, started)
         if not ok and not (self.board and self.board.confirm):
             self._ear_did = None  # heard wrong, perhaps: the model may do it
+            await s.emit("say", text=ear_says(status))
+
+    async def _in_browser(self) -> bool:
+        """The client does not name the app in front (privacy.rs): its controls
+        say what it is."""
+        query = getattr(self.resolver, "ax_query", None)
+        with contextlib.suppress(Exception):
+            return query is not None and looks_like_browser(await query() or [])
+        return False
+
+    async def _tab_heard(self, ask: tabs.Ask, started: float) -> None:
+        s = self.s
+        async with self.act_lock:
+            # A tab is closed once, whoever is first: looked at with the lock held.
+            if (self.last_act_t or float("-inf")) > started:
+                return
+            self._ear_did = s.clock.now()
+            await self.hide_numbers()
+            with s.live_turn() as held:
+                out = await s.live_act([ask.line]) if held else ["busy: another action is running"]
+            status = out[-1] if out else "no result"
+            self._ear_did = self.last_act_t = self._moved_t = s.clock.now()
+        self._log_here("live_tab", not act_failed(status), "ear", started, kind=ask.kind)
+        if act_failed(status):
             await s.emit("say", text=ear_says(status))
 
     async def _nudge_heard(self, ask: cursor.Ask | cursor.Click, started: float) -> None:
@@ -1949,8 +2009,9 @@ class LiveAgent:
         click = isinstance(ask, cursor.Click)
         self._log_here("live_click" if click else "live_cursor", ok, by, started, how=ask.verb if click else ask.size)
 
-    def _log_number(self, cmd: numbers.Command, by: str, ok: bool, started: float | None = None) -> None:
-        self._log_here("live_number", ok, by, started, kind=cmd.kind)
+    def _log_number(self, cmd: numbers.Command, by: str, status: str, started: float | None = None) -> None:
+        why = {"fail": fail_kind(status)} if act_failed(status) else {}
+        self._log_here("live_number", not why, by, started, kind=cmd.kind, **why)
 
     def _log_here(self, event: str, ok: bool, by: str, started: float | None, **fields) -> None:
         tel = getattr(self.s, "telemetry", None)
@@ -2264,6 +2325,21 @@ class LiveAgent:
         dx, dy = {"up": (0, -px), "down": (0, px), "left": (-px, 0), "right": (px, 0)}[m.group(1).lower()]
         return f"scroll {frame.width // 2} {frame.height // 2} {dx} {dy}"
 
+    @staticmethod
+    def _as_places(line: str):
+        """The line as it will be parsed, with a place for each name."""
+        m = _VERB.match(line)
+        verb = VERB_ALIASES.get(m.group(1).lower(), m.group(1).lower()) if m else ""
+        return parse_line(REF.sub("1 1", line), width=10**6, height=10**6) if verb in REF_VERBS else None
+
+    def _one_click_done(self, batch: tuple[str, ...]) -> bool:
+        """The model clicks again, and the user asked for one click."""
+        if self._clicked != self._spoken() or not any(_verb_of(line) in CLICK_VERBS for line in batch):
+            return False
+        words = (self._ear_text.strip() or self._heard.strip()).rstrip(".!?")
+        m = ONE_CLICK.fullmatch(words)
+        return bool(m and len(words.split()) <= ONE_CLICK_WORDS and not SEVERAL.search(m["what"]))
+
     async def _resolve_line(self, line: str) -> tuple[str | web_targets.Target | None, str | None]:
         """Resolve a reference to a native web target or a command line."""
         if hasattr(self.s, "clear_live_targets"):
@@ -2272,6 +2348,14 @@ class LiveAgent:
         if page is not None:
             return page, None
         line = click_words(line)
+        # A line that cannot run is refused before its name is looked up, which
+        # took 3 to 5 s twice on 25 Dec 2026.
+        if REF.search(line) and isinstance(self._as_places(line), Rejected):
+            if m := AFTER_NAME.match(line.strip()):
+                name = m[2] if KIND_WORD.fullmatch(m[3]) else f"{m[2]} {m[3]}"
+                line = f'{m[1]}@"{name}"'
+            if isinstance(p := self._as_places(line), Rejected):
+                return None, f"bad line {line!r}: {p.reason}"
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
@@ -2390,6 +2474,8 @@ class LiveAgent:
             key = act_key({"lines": batch})
             if skipped := self._repeat(key):
                 return skipped
+            if self._one_click_done(batch):
+                return {"ok": True, "done": [], "repeat": True, "note": CLICKED_ONCE}
             self._last_act = None  # a failure or cancellation must allow a retry
             self._scroll_px = LITTLE_SCROLL_PX if one and LITTLE_SCROLL.search(self._heard) else PAGE_SCROLL_STEP_PX
             # One turn for the whole batch: a typed request, an instant
@@ -2411,7 +2497,7 @@ class LiveAgent:
                             continue
                         status = await self._number(cmd)
                         done.append(status)
-                        self._log_number(cmd, "model", not act_failed(status))
+                        self._log_number(cmd, "model", status)
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
                         continue
@@ -2496,6 +2582,8 @@ class LiveAgent:
             if one:
                 self._scrolled = True
                 self._scroll_px = PAGE_SCROLL_STEP_PX
+            if any(_verb_of(line) in CLICK_VERBS for line in batch):
+                self._clicked = self._spoken()
             if any(line.split(maxsplit=1)[0] not in ("scroll", "wait") for line in key):
                 self._last_act = _LastAct(key, self.s.clock.now())
             return {"ok": True, "done": done}

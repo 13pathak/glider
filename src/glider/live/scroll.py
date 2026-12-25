@@ -63,7 +63,13 @@ _FAR = re.compile(
     rf"{_POLITE}(?:scroll|go|jump|take me)(?: back)?(?: all the way)?(?: up| down)?(?: to)? (?:the )?(?:very )?"
     r"(?P<to>top|bottom|end)(?: of (?:the )?(?:page|feed))?(?: please)?"
 )
-_AGAIN = re.compile(rf"{_POLITE}(?:next(?: one)?|again|once more|one more)(?: please)?")
+_AGAIN = re.compile(
+    rf"{_POLITE}(?:next(?: one)?|again|once more|one more|more|further|(?:scroll|go) (?:more|further|again)"
+    rf"|(?P<way>up|down)|(?P<little>{_LITTLE}))(?: please)?"
+)
+_MORE = re.compile(
+    rf"({_POLITE}(?:scroll|go) (?:up|down)) (?:once more|one more|some more|more|again|further)(?: please)?"
+)
 
 
 def _count(word: str | None) -> int:
@@ -81,6 +87,8 @@ def command(text: str, last: str | None = None) -> Ask | None:
     t = " ".join(re.sub(r"[.!?,]+", " ", text.casefold()).split())
     if len(t) > 70:
         return None
+    if m := _MORE.fullmatch(t):
+        t = m[1]
     if m := _FAR.fullmatch(t):
         return Ask("top" if m["to"] == "top" else "end")
     if m := _POST.fullmatch(t):
@@ -90,8 +98,8 @@ def command(text: str, last: str | None = None) -> Ask | None:
             return None  # "go on"
         up = m["way"] == "up" or m["to"] in ("previous", "last")
         return Ask("up" if up else "down", _count(m["n"]), bool(m["little"] or m["little2"]))
-    if last in ("down", "up") and _AGAIN.fullmatch(t):
-        return Ask(last)
+    if last in ("down", "up") and (m := _AGAIN.fullmatch(t)):
+        return Ask(m["way"] or last, 1, bool(m["little"]))
     return None
 
 

@@ -400,7 +400,7 @@ def test_every_command_on_the_list_is_understood():
     import re
     from pathlib import Path
 
-    from glider.live import cursor, desktops, numbers, shot
+    from glider.live import cursor, desktops, numbers, shot, tabs
     from glider.live.cursor import Ask as Move
 
     text = (Path(__file__).parent.parent / "VOICE-COMMANDS.md").read_text(encoding="utf-8")
@@ -419,7 +419,7 @@ def test_every_command_on_the_list_is_understood():
                 known = cursor.command(said, Move(1, 0)) or cursor.click(said, moved=True)
             else:
                 known = command(said) or numbers.command(said, shown=False) or scroll.command(said)
-                known = known or desktops.command(said) or shot.command(said)
+                known = known or desktops.command(said) or tabs.command(said) or shot.command(said)
                 known = known or cursor.click(said) or cursor.command(said)
             assert known is not None, (heads, said)
     assert seen > 40
