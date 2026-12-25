@@ -33,6 +33,7 @@ from ..audio import local_speech
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quote
 from ..decide.base import Question
+from ..timeline import NOTED, says_wrong
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from . import cursor, desktops, glide, grid, numbers, scroll, shot, tabs
@@ -695,6 +696,7 @@ class LiveAgent:
         # What the user said since they last started speaking (all fragments),
         # and whether a page scroll already ran for it.
         self._heard = ""
+        self._reported = ""  # the part of it that is in the private report
         self._scrolled = False
         self._scroll_px = PAGE_SCROLL_STEP_PX
         self._last_way: tuple[float, str] | None = None  # when, and which way
@@ -741,6 +743,7 @@ class LiveAgent:
                 self.loops.append(asyncio.create_task(self.ear.run()))
 
     async def close(self) -> None:
+        self._report_heard()
         self.closed = True
         self.cancel_tools()
         await self.hide_numbers()
@@ -943,10 +946,11 @@ class LiveAgent:
                 self._last_act = None  # the user spoke: the same act may be wanted again
             if ev.active:
                 self._turns += 1
+                self._report_heard()
                 if self._heard.strip():
                     self._said.append((s.clock.now(), self._heard))
                 self.user_text = ""
-                self._heard = ""
+                self._heard = self._reported = ""
                 # The model's server says so a little late; `Ear` knows when.
                 began = getattr(self.ear, "started_t", float("-inf"))
                 self._heard_from = began if s.clock.now() - began < 2.0 else s.clock.now()
@@ -965,6 +969,7 @@ class LiveAgent:
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self._report_heard()
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -973,6 +978,18 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+
+    def _report_heard(self) -> None:
+        """What the live model heard, once per utterance, in the user's own
+        private report (reports.py) when that is on."""
+        report, text = getattr(self.s, "timeline", None), self._heard.strip()
+        if report is None or not text or text == self._reported:
+            return
+        self._reported = text
+        began = self._heard_from
+        report.heard(text, "live", began if began != float("inf") else None)
+        if self.ear is None and says_wrong(text):
+            report.wrong("live")
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -1886,7 +1903,14 @@ class LiveAgent:
             return
         s = self.s
         self._ear_text, self._ear_from = text, started
+        report = getattr(s, "timeline", None)
+        if report is not None and says_wrong(text):
+            self._ear_did = s.clock.now()  # a remark, not a request: the model does nothing for it
+            report.wrong("pc")
+            return await s.emit("say", text=NOTED)
         if (ask := self._glide_ask(text)) is not None:
+            if report is not None:
+                report.heard(text, "pc", started, known=True)
             return await self._glide_heard(ask, started)
         board = self.board
         cmd = numbers.command(text, shown=board is not None, grid=board is not None and board.grid is not None)
@@ -1901,6 +1925,8 @@ class LiveAgent:
         if cmd is None and ask is None and s.takes_shots():
             nudge = cursor.click(text, after is not None) or cursor.command(text, after)
         if nudge is not None:
+            if report is not None:
+                report.heard(text, "pc", started, known=True)
             await self._end_glide()
             return await self._nudge_heard(nudge, started)
         way = scroll.command(text, lately) if cmd is None and ask is None else None
@@ -1910,7 +1936,10 @@ class LiveAgent:
             tab = tabs.command(text)
             if tab is not None and not await self._in_browser():
                 tab = None
-        if any(x is not None for x in (cmd, ask, way, snap, tab)):
+        known = any(x is not None for x in (cmd, ask, way, snap, tab))
+        if report is not None:
+            report.heard(text, "pc", started, known=known)
+        if known:
             await self._end_glide()
         if self.offline:
             await s.emit("live.transcript", role="user", text=text[-400:], final=True)

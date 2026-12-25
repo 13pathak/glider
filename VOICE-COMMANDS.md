@@ -144,3 +144,9 @@ screen. Gemini finds the words, so this one needs internet.
 
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.
+
+## When Glider gets it wrong
+
+If you turned on private reports (`glider reports on you/repo`), say "that was
+wrong" right after a mistake. Glider marks that moment in the report and does
+nothing else. To undo the step, say so as usual.

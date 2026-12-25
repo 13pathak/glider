@@ -295,8 +295,12 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            reports = getattr(cfg, "reports", None)
+            sending = asyncio.create_task(reports.run()) if reports is not None else None
             try:
                 await asyncio.Future()
             finally:
+                if sending is not None:
+                    sending.cancel()
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()

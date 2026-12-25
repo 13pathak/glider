@@ -25,6 +25,7 @@ from .app_notes import FILE_NAME as NOTES_FILE
 TASKS_FILE = "tasks.sqlite"
 CATALOG_DIR = "catalog"
 RUNS_DIR = "runs"
+REPORTS_DIR = "reports"
 # What telemetry names a session log: YYYYMMDD-HHMMSS-xxxxxx.jsonl.
 LOG_NAME = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}\.jsonl")
 
@@ -163,6 +164,9 @@ def stores(data_dir: str | Path) -> list[Store]:
     if runs.is_dir():
         logs = [p for p in runs.iterdir() if p.is_file() and LOG_NAME.fullmatch(p.name)]
         out.append(Store(RUNS_DIR + "/", f"{len(logs)} timing log(s)", _tree_size(runs)))
+    reports = folder / REPORTS_DIR
+    if reports.is_dir() and (waiting := len(list(reports.iterdir()))):
+        out.append(Store(REPORTS_DIR + "/", f"{waiting} private report(s) not sent yet", _tree_size(reports)))
     return out
 
 

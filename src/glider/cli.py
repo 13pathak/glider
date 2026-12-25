@@ -1582,6 +1582,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_update_parser(sub)  # glider update check|download (design: src/glider/update.py)
 
+    rep = sub.add_parser("reports", help="send a private report of what went wrong to a GitHub repository of yours")
+    rep.add_argument("--config", help="TOML config path")
+    rsub = rep.add_subparsers(dest="reports_cmd")
+    rsub.add_parser("status", help="whether they are on, and how the last upload went (the default)")
+    ron = rsub.add_parser("on", help="turn them on: glider reports on you/glider-logs")
+    ron.add_argument("repo", help="a private, empty GitHub repository of yours, as owner/name")
+    rsub.add_parser("off", help="turn them off, and forget the token and what was not sent yet")
+    rsub.add_parser("show", help="print exactly what the next upload sends")
+    rsub.add_parser("send", help="send what is waiting now")
+    rep.set_defaults(func=cmd_reports)
+
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
     notes.add_argument("--json", action="store_true", help="one JSON object (Glider.app reads it)")
@@ -1612,6 +1623,64 @@ def _running_apps() -> list[tuple[str, str]]:
         if shown and url is not None:
             out.append((str(url.lastPathComponent()), str(shown)))
     return out
+
+
+REPORTS_TOKEN_PAGE = (
+    "https://github.com/settings/personal-access-tokens/new"
+    "?name=Glider+reports&description=Glider+sends+its+private+reports&expires_in=366&contents=write"
+)
+
+
+def cmd_reports(args) -> int:
+    from . import _credentials
+    from .reports import TOKEN_ENV, ReportError, Reports, token
+
+    reports = Reports(_config_from_args(args).data_dir)
+    try:
+        match args.reports_cmd or "status":
+            case "on":
+                secret = os.environ.get(TOKEN_ENV, "").strip()
+                if not secret and not _credentials.available():
+                    raise ReportError(f"Set {TOKEN_ENV} to the token first: only Windows can keep it for you.")
+                if not secret:
+                    import getpass
+
+                    print("Glider needs a GitHub token that reaches only this repository. Make one here:")
+                    print(f"  {REPORTS_TOKEN_PAGE}")
+                    print(f"Under Repository access choose 'Only select repositories' and pick {args.repo}.")
+                    secret = getpass.getpass("Paste the token and press Enter (it stays hidden): ").strip()
+                if not secret:
+                    raise ReportError("No token was pasted, so nothing changed.")
+                reports.turn_on(args.repo, secret)
+                print(f"Reports are on. They go to {reports.repo}, which GitHub says is private.")
+                print("Close and open Glider to start. 'glider reports off' stops them.")
+            case "off":
+                n = reports.turn_off()
+                print(f"Reports are off. The token and {n} unsent file(s) are gone from this computer.")
+                print("If Glider is open, close and open it. What was sent stays on GitHub until you delete it there.")
+            case "show":
+                for path in reports.waiting():
+                    print(f"# {path.name}")
+                    print(path.read_text(encoding="utf-8"), end="")
+                print(
+                    f"# {len(reports.waiting())} report(s) waiting. The session in progress is added when it is sent."
+                )
+            case "send":
+                sent = reports.send()
+                print("Nothing is waiting." if sent is None else f"Sent {sent} report(s).")
+            case _:
+                if not reports.repo:
+                    print("Reports are off: nothing is kept or sent.")
+                    return 0
+                print(f"Reports are on and go to {reports.repo}.")
+                print(f"Token: {'saved' if token() else 'missing, run glider reports on again'}")
+                print(f"Waiting: {len(reports.waiting())}")
+                if last := reports.settings().get("last"):
+                    print(f"Last upload: {last.get('at')}, {'ok' if last.get('ok') else 'failed'}, {last.get('note')}")
+    except (ReportError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_notes(args) -> int:
@@ -1868,6 +1937,11 @@ def cmd_serve(args):
     cfg.kept_local += use_saved_key(cfg, os.environ.get(SAVED_KEY_ENV))
     if getattr(args, "only_named_hosted", False):
         cfg.kept_local += keep_unnamed_local(cfg, "this brain sends data only to hosted services you named")
+    from .reports import Reports
+
+    reports = Reports(cfg.data_dir)
+    if reports.repo:  # the user's own private reports, off unless they turned them on
+        cfg.reports = reports
     print(interpreter_line(), flush=True)
     if cfg.provider_note:
         print(f"note: {cfg.provider_note}", flush=True)

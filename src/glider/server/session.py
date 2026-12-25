@@ -38,6 +38,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..timeline import NOTED, Both, says_wrong
 from ..elements import ElementStore
 from ..types import Frame
 from . import routines
@@ -408,8 +409,17 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+        # The user's own private reports (reports.py): set by `serve` only, and
+        # only when they turned them on.
+        self.timeline = None
+        self._reports = getattr(cfg, "reports", None)
+        if self._reports is not None:
+            self.timeline = self._reports.open(self.clock, self.id)
+            self.telemetry = Both(self.telemetry, self.timeline)
 
     async def emit(self, kind, **data):
+        if self.timeline is not None and kind in ("error", "live.state"):
+            self._note_state(kind, data)
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -671,6 +681,15 @@ class Session:
             except Exception:
                 raise exc from None
 
+    def _note_state(self, kind, data):
+        """An error's code, or Live going on or off, in the private report."""
+        if kind == "error":
+            return self.timeline.event("error", code=data.get("code"))
+        on = bool(data.get("on"))
+        self.timeline.event("live_state", on=on, provider=data.get("provider"), failed="error" in data)
+        if not on:
+            self._reports.wake()  # a good moment to send what there is
+
     async def heard(self, text: str) -> None:
         """A transcript the app made on device after this brain could not
         transcribe the recording: the same path as this brain's own (noise
@@ -696,6 +715,12 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            if self.timeline is not None:
+                if says_wrong(text):
+                    self.timeline.wrong("talk")
+                    await self.emit("say", text=NOTED)
+                    return
+                self.timeline.heard(text, "talk")
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -1929,6 +1954,8 @@ class Session:
 
     async def close(self):
         async with AsyncExitStack() as cleanup:
+            if self.timeline is not None:
+                cleanup.callback(self._reports.wake)
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)

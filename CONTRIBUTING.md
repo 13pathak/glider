@@ -85,7 +85,7 @@ changes, so every change goes through the same steps:
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
 2. **Dry-run stays the default.** Anything that injects input must go through `act/executor.py`, the safety gate and the kill switch.
 3. **No vendor SDKs.** Provider adapters use httpx directly and follow `providers/base.py` (`create(model, config)`, set `self.timing`, never put keys in errors).
-4. **No remote telemetry or analytics,** ever. Local JSONL only.
+4. **No remote telemetry or analytics,** ever. Local JSONL only. The one exception goes to the user, not to us: `glider reports`, off by default, sends to a private repository of their own. A new event or field gets into it only through the allow list in `src/glider/timeline.py`, with a test.
 5. **Pin exact versions** for any new dependency and explain why it is needed.
 6. **No secrets in code, tests, fixtures or git history.**
 

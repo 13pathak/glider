@@ -251,6 +251,9 @@ The [privacy policy](PRIVACY.md) has the full list.
   right-click the tray icon and choose **Stop sharing and ask me again**.
 - **Limit to one app** in **Settings** shares only that app's windows and
   blacks out the rest of the screen.
+- **Private reports, only if you turn them on.** `glider reports on you/repo`
+  sends a timeline of what Glider heard and did to a private GitHub repository
+  of yours, to find out later what went wrong. Off by default.
 - **Nothing else.** There is no telemetry. Run logs stay on the PC and
   record timings, step types, key names and error kinds, never what you typed
   or the names on screen. The Glider window and

@@ -8,7 +8,8 @@ Microsoft Store. It is published by Ram Krishan Pathak, who is "we" below.
 **In short:** Glider sends your screen, your requests and, when you speak to
 it, your voice to the AI service you set it up with, so that the service can
 work out what to do. We run no server and receive none of it. Glider has no
-account, no ads, no analytics and no telemetry.
+account, no ads, no analytics and no telemetry. You can have it send reports
+to a private GitHub repository of your own. That is off unless you turn it on.
 
 ## What Glider sends, and when
 
@@ -61,6 +62,30 @@ model fetches it from Hugging Face. The command-line update check asks GitHub
 for the newest release. Like any website, they see your internet address.
 Neither gets your screen, voice or requests.
 
+### Private reports, if you turn them on
+
+`glider reports on <owner/name>` makes Glider send a report of each session to
+a private GitHub repository that you own. It is off for everyone until then,
+and nothing is kept for it either. We cannot see these reports.
+
+- **In a report:** the words Glider heard while Live voice or push to talk was
+  on, which can include other people and sounds; the kind of each step
+  ("click", "scroll"), shortcut names, whether it worked and how long it took;
+  the kinds of errors; Glider's version.
+- **Left out:** pictures, sound, API keys, text Glider typed, window titles and
+  the names of controls. What you dictate is replaced by the number of words,
+  as in "type [4 words]", and so is everything said about a password or a PIN.
+  Glider recognizes dictation by the words around it, so a sentence can slip
+  through. Do not turn reports on if that would matter.
+- **Before each upload** Glider asks GitHub whether the repository is private,
+  and sends nothing if it is not. `glider reports show` prints what is waiting.
+- **Deleting:** each upload replaces the repository's history and leaves out
+  reports marked as reviewed. GitHub can keep removed data for some time.
+  `glider reports off` stops it and deletes the token and unsent reports from
+  your PC. Delete the repository to remove the rest.
+- [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+  applies to what is stored there.
+
 ## What stays on your computer
 
 - **Glider's folder,** `.glider` in your user folder: which services you
@@ -76,6 +101,8 @@ Neither gets your screen, voice or requests.
 - **Pictures of the screen, your voice and your requests are not saved.** They
   are in memory while Glider works. If you turn on session logs, which are off
   unless you do, they record times, kinds of steps, key names and errors.
+  Private reports, also off unless you turn them on, wait in `.glider\reports`
+  until they are sent.
 
 Windows protects the files as it does the rest of your user folder. Glider
 does not encrypt them.
