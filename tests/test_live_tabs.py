@@ -44,7 +44,8 @@ def test_a_tab_is_closed_once_whoever_hears_it_first():
         await hears("Close this tab.")
         assert s.ran == ["press ctrl+w"]
         assert (await agent.tool_act(["press ctrl+w"]))["note"] == EAR_DID and len(s.ran) == 1
-        # The model was quicker.
+        # The model was quicker. Windows' clock moves 15 ms at a time.
+        await asyncio.sleep(0.05)
         began = agent.ear.started_t = s.clock.now()
         agent.ear.starts += 1
         await asyncio.sleep(0.02)

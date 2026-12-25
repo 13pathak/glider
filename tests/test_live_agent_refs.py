@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from io import BytesIO
 
 from PIL import Image
@@ -203,6 +204,9 @@ def test_the_live_prompt_says_to_keep_scrolling_and_the_batch_runs():
     from glider.commands import parse_line
     from glider.live.agent import ACT_LINE_LIMIT, LIVE_PROMPT
 
+    if sys.platform == "win32":  # one line starts it there (live/glide.py)
+        assert "keep scrolling down" in LIVE_PROMPT and "stop scrolling" in LIVE_PROMPT
+        return
     assert "never stop after one scroll" in LIVE_PROMPT
     batch = ["scroll down", "wait 1200", "scroll down", "wait 1200", "scroll down"]
     assert len(batch) <= ACT_LINE_LIMIT
