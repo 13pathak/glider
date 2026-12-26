@@ -210,11 +210,18 @@ ci-secrets: tools-gitleaks
 # Known vulnerabilities: every exact Python pin (pyproject.toml, all platforms
 # and extras), the DMG's hashed brain lock, the CI tools' lock; then RustSec
 # advisories, licenses and sources (crates.io only) with cargo-deny.
+#
+# One exception: CVE-2026-137940, a crash in Pillow's ImageMath (integer divide
+# or modulo by -1). Pillow 13.0.0 is the newest release and has no fix yet. The
+# brain never uses ImageMath; the first line fails if that changes. Any other
+# advisory still fails. Delete both when a fixed Pillow is out.
+PILLOW_IMAGEMATH := --ignore-vuln CVE-2026-137940
 ci-deps: tools-python tools-cargo-deny
+	@if grep -rn --include='*.py' ImageMath src; then echo "ImageMath is used: see PILLOW_IMAGEMATH in the Makefile"; exit 1; fi
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
-	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
+	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip $(PILLOW_IMAGEMATH) -r .scratch/ci/pins.txt
 	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
+		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip $(PILLOW_IMAGEMATH) -r scripts/brain-lock.txt; fi
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 
