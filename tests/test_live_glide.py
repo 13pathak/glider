@@ -395,31 +395,46 @@ def agent_show():
 
 
 # ------------------------------------------------------------------ the list
-def test_every_command_on_the_list_is_understood():
-    """VOICE-COMMANDS.md, for users: what its tables say must work as said."""
+def _listed(name):
+    """(table heading, phrase) for each command in a file's tables."""
     import re
     from pathlib import Path
 
-    from glider.live import cursor, desktops, numbers, shot, tabs
-    from glider.live.cursor import Ask as Move
-
-    text = (Path(__file__).parent.parent / "VOICE-COMMANDS.md").read_text(encoding="utf-8")
-    heads, seen = "", 0
+    text = (Path(__file__).parent.parent / name).read_text(encoding="utf-8")
+    heads = ""
     for row in re.findall(r"^\| (.+?) \|", text, re.M):
         if '"' not in row:
             heads = row
-            continue
-        for said in re.findall(r'"([^"]+)"', row):
-            seen += 1
-            if "it moves" in heads:
-                known = command(said, on=True)
-            elif "numbers show" in heads or "grid shows" in heads:
-                known = numbers.command(said, shown=True, grid="grid" in heads)
-            elif "Right after a move" in heads:
-                known = cursor.command(said, Move(1, 0)) or cursor.click(said, moved=True)
-            else:
-                known = command(said) or numbers.command(said, shown=False) or scroll.command(said)
-                known = known or desktops.command(said) or tabs.command(said) or shot.command(said)
-                known = known or cursor.click(said) or cursor.command(said)
-            assert known is not None, (heads, said)
+        yield from ((heads, said) for said in re.findall(r'"([^"]+)"', row))
+
+
+@pytest.mark.parametrize("name", ["README.md", "VOICE-COMMANDS.md"])
+def test_every_command_on_the_list_is_understood(name):
+    """For users: what the tables say must work as said."""
+    from glider import instant
+    from glider.live import cursor, desktops, numbers, shot, tabs
+    from glider.live.cursor import Ask as Move
+
+    seen = 0
+    for heads, said in _listed(name):
+        seen += 1
+        if "it moves" in heads:
+            known = command(said, on=True)
+        elif "numbers show" in heads or "grid shows" in heads:
+            known = numbers.command(said, shown=True, grid="grid" in heads)
+        elif "Right after a move" in heads:
+            known = cursor.command(said, Move(1, 0)) or cursor.click(said, moved=True)
+        elif "or type" in heads:
+            known = instant.match(said, platform="windows", app="chrome.exe")
+        else:
+            known = command(said) or numbers.command(said, shown=False) or scroll.command(said)
+            known = known or desktops.command(said) or tabs.command(said) or shot.command(said)
+            known = known or cursor.click(said) or cursor.command(said)
+        assert known is not None, (heads, said)
     assert seen > 40
+
+
+def test_the_readme_lists_every_command():
+    front = {said.casefold() for _, said in _listed("README.md")}
+    guide = {said.casefold() for _, said in _listed("VOICE-COMMANDS.md")}
+    assert guide == front

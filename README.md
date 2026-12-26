@@ -10,6 +10,14 @@
   <a href="https://github.com/13pathak/glider/releases/latest"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11"></a>
 </p>
 
+<p align="center">
+  <a href="#voice-commands">Voice commands</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#safety">Safety</a> ·
+  <a href="PRIVACY.md">Privacy</a>
+</p>
+
 Glider is a voice and screen assistant for Windows. It sits in the
 notification area. You say (or type) what you want, such as "open a new tab
 and go to x.com", "like the top post" or "open the 10th Pre-Board folder",
@@ -43,7 +51,124 @@ OpenRouter or a model on your own machine.
   Reopen the window to see everything that was said and done under
   **Activity** or click **Stop**.
 
-### What the pointer shows
+## Voice commands
+
+You can ask for anything in your own words. The commands below are the special
+ones: short phrases that do one thing at once. Turn on **Live voice**, say one
+by itself, then pause. Other wordings work too.
+
+With a speech model on your PC (`glider speech-model install parakeet:v3`),
+Glider hears them there: quicker, and without internet. The
+[full guide](VOICE-COMMANDS.md) explains each one.
+
+### Stop
+
+Say **"stop"** or press **Esc twice**.
+
+### Numbers: click anything you can see
+
+| Say | What happens |
+|---|---|
+| "Show numbers" | Every button, link and field gets a number. |
+| "Hide numbers" | They go away. |
+
+| While numbers show, say | What happens |
+|---|---|
+| "Seven", "click seven" | Clicks number 7. |
+| "Right click seven", "double click seven" | The same with another click. |
+| "Cancel" | The numbers go away. |
+
+### Grid: reach any spot on the screen
+
+| Say | What happens |
+|---|---|
+| "Show grid", "open grid" | Numbered squares cover the screen, each with parts A, B, C and D. |
+| "Hide grid" | They go away. |
+
+| While the grid shows, say | What happens |
+|---|---|
+| "53 A" | Moves the mouse to part A of square 53. |
+| "Click 53 A", "double click 53 A", "right click 53 A" | Clicks the button in that part. |
+| "Click 53 A top left", "53 A bottom" | Exactly that point of the part. |
+| "53 top left", "click 53 bottom right" | Parts A and D by their place, if a letter is not understood. |
+| "Forty three" | Opens that square, larger, with smaller squares in it. |
+| "Twenty five", "click twenty five" | In the opened square: goes there, or clicks there. |
+| "Back" | One grid back. |
+
+### Scrolling
+
+| Say | What happens |
+|---|---|
+| "Scroll down", "scroll up" | The next or the last post, or nearly a screen. |
+| "Scroll down a little" | A small step. |
+| "Scroll down three posts" | Several at once, up to 10. |
+| "Next post", "previous post" | One post on or back. |
+| "Scroll to the top", "go to the bottom" | The start or the end of the page. |
+| "Keep scrolling", "keep scrolling up", "auto scroll" | The page moves until you say "stop". |
+| "Scroll slowly" | The same, at a slower pace. |
+| "Mouse scroll" | The page follows your mouse: below the middle it goes down, above it up. |
+
+| While it moves, say | What happens |
+|---|---|
+| "Faster", "slower", "much faster" | Changes the pace. |
+| "Up", "down" | Goes the other way. |
+| "Wait", "go on" | Pauses, and continues. |
+| "Stop" | Ends it. |
+
+### Mouse
+
+| Say | What happens |
+|---|---|
+| "Click here", "double click here", "right click here" | Clicks where the mouse is. |
+| "Move cursor right", "move cursor up a little" | A step, or a small one. |
+| "Move cursor far left", "move cursor to the top right corner" | To an edge or a corner. |
+| "Move cursor to the center" | To the middle of the screen. |
+| "Move cursor down 200 pixels" | Exactly that far. |
+
+| Right after a move, say | What happens |
+|---|---|
+| "Left", "a bit more", "back" | Goes on from there. |
+| "Too far" | Half of the way back. |
+| "Click" | Clicks there. |
+
+### Browser tabs, desktops and screenshots
+
+| Say | What happens |
+|---|---|
+| "New tab", "close this tab" | Opens or closes a tab. |
+| "Next tab", "previous tab", "tab three" | Goes to that tab. |
+| "Reopen the last tab" | Brings back the one you closed. |
+| "Switch desktop", "next desktop", "previous desktop", "desktop two" | Changes the Windows desktop. |
+| "Take a screenshot" | Saves the whole screen in Pictures > Screenshots and copies it. |
+
+For a part of a page, put the mouse where it starts and say "take a screenshot
+from here to", then the last few words you want.
+
+### Apps, keys and pages
+
+You can also type these, or say them with push to talk.
+
+| Say or type | What happens |
+|---|---|
+| "Open Notepad", "open youtube.com" | Opens an app, a folder or a website. |
+| "Type hello" | Types it where the text cursor is. |
+| "Press control S" | Presses those keys. |
+| "Go back", "go forward", "reload" | The browser's page. |
+| "Find on this page" | Opens the browser's find bar. |
+| "Zoom in", "zoom out" | Larger or smaller. |
+| "Undo" | Undoes the last thing. |
+
+### Buttons by their name
+
+"Click Subscribe", "click Download for Invoice 24" or "like the second post".
+If more than one fits, Glider puts numbers on those: say the one you mean.
+
+### When Glider gets it wrong
+
+With private reports on (`glider reports on you/repo`), "that was wrong" marks
+the mistake in the report. It does not undo anything.
+
+## What the pointer shows
 
 <p align="center">
   <img src="assets/pointer-symbols.png" width="760" alt="Glider's pointer in nine states: listening, hearing you, working it out, acting, needs you, paused, moving, clicked here, and something to read">
@@ -65,12 +190,7 @@ The pointer is not your mouse: clicks go through it, and it is never in a
 screenshot. To hide it, open **Settings** and clear **Show Glider’s pointer
 and drawings**.
 
-### What you can say
-
-[Voice commands](VOICE-COMMANDS.md) lists the special commands, such as "show
-numbers", "show grid", "keep scrolling" and "click here".
-
-### Picking a button on a web page
+## Picking a button on a web page
 
 Keep the page in front and name the visible
 button and its item. Try “Click Download for Invoice 24”, “Click Add to

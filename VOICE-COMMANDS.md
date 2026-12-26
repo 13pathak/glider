@@ -4,7 +4,7 @@ Glider understands ordinary requests, such as "open YouTube and search for
 rain sounds". The commands on this page are the special ones: short phrases
 that do one thing at once. They work while **Live voice** is on, on Windows.
 
-The commands in the tables are heard on your PC when a speech model is
+Nearly all commands in the tables are heard on your PC when a speech model is
 downloaded (`glider speech-model install parakeet:v3`), so they are quick, use
 no Gemini quota and work without internet. Without that model, Gemini hears
 them, which takes a little longer.
@@ -82,7 +82,7 @@ For places without a button: a picture, a map or a game.
 
 | Say | What happens |
 |---|---|
-| "Show grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
+| "Show grid", "open grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
 | "Hide grid" | They go away. |
 
 Where Glider finds no button, as in a picture, "click 53 A" clicks the middle
@@ -144,6 +144,21 @@ others once a letter follows.
 For a part of a page, put the mouse where it starts and say "take a screenshot
 from here to", then the last few words you want. Both ends must be on the
 screen. Gemini finds the words, so this one needs internet.
+
+## Apps, keys and pages
+
+You can also type these, or say them with push to talk. In Live voice they go
+to the online model.
+
+| Say or type | What happens |
+|---|---|
+| "Open Notepad", "open youtube.com" | Opens an app, a folder or a website. |
+| "Type hello" | Types it where the text cursor is. |
+| "Press control S" | Presses those keys. |
+| "Go back", "go forward", "reload" | The browser's page. |
+| "Find on this page" | Opens the browser's find bar. |
+| "Zoom in", "zoom out" | Larger or smaller. |
+| "Undo" | Undoes the last thing. |
 
 ## Buttons by their name
 
