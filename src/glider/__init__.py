@@ -1,6 +1,6 @@
 """Glider: open-source, model-agnostic voice-and-screen computer-use agent for macOS and Windows."""
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 from .legacy import adopt_env as _adopt_env
 

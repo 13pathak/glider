@@ -85,13 +85,18 @@ For places without a button: a picture, a map or a game.
 | "Show grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
 | "Hide grid" | They go away. |
 
+Where Glider finds no button, as in a picture, "click 53 A" clicks the middle
+of the part. A button on a line belongs to the part that holds most of it, or
+to both when they hold about as much.
+
 The grid leaves out a few numbers, such as 8 and 20, because they sound like
 others once a letter follows.
 
 | While the grid shows, say | What happens |
 |---|---|
-| "53 A" | The mouse goes to part A of square 53. |
-| "Click 53 A", "double click 53 A", "right click 53 A" | The mouse goes there and clicks. |
+| "53 A" | The mouse goes to part A of square 53, onto the button there. |
+| "Click 53 A", "double click 53 A", "right click 53 A" | The button in that part is clicked. If there are several, they get numbers: say one. |
+| "Click 53 A top left", "53 A bottom" | Exactly that point of the part, whatever is there: top left, top, top right, left, middle, right, bottom left, bottom or bottom right. |
 | "53 top left", "click 53 bottom right" | The same, if a letter is not understood. |
 | "Forty three" | For something tiny: that square opens, larger, with smaller squares in it. |
 | "Twenty five", in the opened square | The mouse goes there. |

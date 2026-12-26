@@ -36,7 +36,7 @@ from ..decide.base import Question
 from ..timeline import NOTED, says_wrong
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, glide, grid, numbers, scroll, shot, tabs
+from . import cursor, desktops, glide, grid, numbers, scroll, shot, snap, tabs
 from .ear import Ear
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
@@ -68,7 +68,7 @@ To move the mouse by a direction, with nothing named to move it to, as lines of 
     cursor right    cursor left a little    cursor up a lot    cursor far right    cursor top left corner    cursor center    cursor down 200 pixels
   Once for each request. move @"target" is for a thing on the screen.
 To click where the mouse is ("click here"): click here    double click here    right click here
-When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47B (they read it out: the mouse goes there)    click number 47B (they say click too)    grid 47 (a number alone: that square opens)    grid back    hide grid
+When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47B (they read it out: the mouse goes there)    grid 47B top left (they name a point of it: top left, top, middle, bottom right ...)    click number 47B (they say click too)    click number 47B top left    grid 47 (a number alone: that square opens)    grid back    hide grid
 """
     if sys.platform == "win32"
     else ""
@@ -225,6 +225,7 @@ HIDE_WORDS = re.compile(
 SHOW_WORDS = re.compile(r"\b(?:show|display|put|give|bring|again|refresh|redo|update|numbers|grid)\b", re.I)
 CLICK_SAID = re.compile(r"\b(?:click|tap|press|open|hit)\b", re.I)
 GRID_S = 60.0  # how long a grid stays
+POINT_WAIT_S = 0.5  # for an app to say what is in a part that is only pointed at
 NO_MOUSE = "the mouse is used by voice only while Glider sees the whole screen and may use it"
 OFFLINE_CLICK = re.compile(r"(?:please )?(?:click|tap|press|open)(?: on)?(?: the)? ([^\"]{2,80})$", re.I)
 OFFLINE_ONLY = "That needs Live's model. Without it: “show numbers”, “click” and a name, “scroll down”, “go back”."
@@ -687,6 +688,7 @@ class LiveAgent:
         self._last_shot = float("-inf")  # when the model last took a screenshot
         self._model_moved = float("-inf")  # and moved the mouse by a direction
         self._picked: tuple[float, int] = (float("-inf"), 0)  # the last square: when, its number
+        self._snapped = ""  # what the last part of a square stood for: one | asked | middle | spot
         self._last_move: tuple[float, cursor.Ask, int] | None = None  # when, what, how far
         self._said: list[tuple[float, str]] = []  # what the user said lately
         self.offline = getattr(backend, "offline", False) is True
@@ -1402,7 +1404,8 @@ class LiveAgent:
         if cmd.kind == "pick" and not heard and self._picked[1] == cmd.n:
             # The model's call for a square that is picked already, late: on
             # the grid that opened since, its number is another place.
-            if s.clock.now() - self._picked[0] < REPEAT_S:
+            read = self.board is not None and not self.board.grid and not self._unread(self.board)
+            if not read and s.clock.now() - self._picked[0] < REPEAT_S:
                 return f"{line} (ok, done already: wait for the user)"
         if cmd.kind in ("grid", "back") or cmd.kind == "pick" and self.board is not None and self.board.grid:
             return await self._grid(cmd, heard)
@@ -1465,13 +1468,13 @@ class LiveAgent:
         self._said.clear()
         return status if act_failed(status) else f"{line} (ok)"
 
-    async def _press_at(self, x: int, y: int, verb: str, line: str) -> str:
+    async def _press_at(self, x: int, y: int, verb: str, line: str, rows: list[dict] | None = None) -> str:
         """Click a point of the screen, whatever is there. What a control says
         it is only stops a click that cannot be undone: an app that does not
-        answer is clicked."""
-        rows = None
-        with contextlib.suppress(Exception):
-            rows = await self.s.clickable()
+        answer is clicked. `rows`: what it has said already."""
+        if rows is None:
+            with contextlib.suppress(Exception):
+                rows = await self.s.clickable()
         there = [r for r in rows or [] if 0 <= x - r["x"] < r["w"] and 0 <= y - r["y"] < r["h"]]
         return await self._press(min(there, key=lambda r: r["w"] * r["h"], default=None), x, y, verb, line)
 
@@ -1480,7 +1483,9 @@ class LiveAgent:
         quarter of one or a square of the opened one (and click, when "click"
         was said)."""
         s, board = self.s, self.board
-        line = f"grid {cmd.n}{cmd.part}" if cmd.kind == "pick" else "show grid" if cmd.kind == "grid" else "grid back"
+        self._snapped = ""
+        where = f"{cmd.part} {cmd.spot}".strip()
+        line = f"grid {cmd.n}{where}" if cmd.kind == "pick" else "show grid" if cmd.kind == "grid" else "grid back"
         failed = lambda why: f"{line} (error: {why})"  # noqa: E731
         place = self._mouse()
         if place is None:
@@ -1511,8 +1516,8 @@ class LiveAgent:
                 return await self._to_square(mark.found, cmd, line, heard)
             cell = tuple(mark.found.element.values())
             if cmd.part:
-                x, y = grid.quarter(cell, numbers.PARTS.index(cmd.part))
-                return await self._to_square(replace(mark.found, x=x, y=y), cmd, line, heard)
+                part = grid.quarter(cell, numbers.PARTS.index(cmd.part))
+                return await self._to_part(part, cmd, line, heard)
             shows = board.grid.open(cell)
         was = board
         board = numbers.Board.of_grid(shows, s.clock.now(), s.ring.changes, turns=self._spoken())
@@ -1521,11 +1526,44 @@ class LiveAgent:
         await self._put(board)
         return f"{line} (ok, {len(board.marks)} squares are on screen: wait for the user to say one)"
 
-    async def _to_square(self, spot: Found, cmd: numbers.Command, line: str, heard: bool) -> str:
+    async def _to_part(self, part: grid.Box, cmd: numbers.Command, line: str, heard: bool) -> str:
+        """Put the mouse on the control in this part of the screen, or click
+        it. Several to click: number them, and the user says which. None, or a
+        point of the part was named: go by the place alone."""
         s = self.s
-        # "Twelve" only points. The model writes "click" for both.
-        if cmd.clicks and (heard or CLICK_SAID.search(f"{self._heard} {self._ear_text}")):
-            status = await self._press_at(spot.x, spot.y, cmd.verb, line)
+        x, y = grid.spot(part, cmd.spot or "middle")
+        self._snapped = "spot" if cmd.spot else "middle"
+        if cmd.spot:
+            return await self._to_square(Found(x, y, "", "grid", 0.0), cmd, line, heard)
+        click = self._means_click(cmd, heard)
+        rows = None
+        with contextlib.suppress(Exception):  # pointing does not wait for a slow app
+            async with asyncio.timeout(None if click else POINT_WAIT_S):
+                rows = await s.clickable()
+        frame = s.ring.newest()
+        rows = rows or []
+        there = snap.meant(rows, part, (frame.width, frame.height)) if frame is not None else []
+        if len(there) == 1:
+            self._snapped = "one"
+            x, y = snap.point(there[0], part, rows)
+        elif there and click:
+            self._snapped = "asked"
+            items = [(Found(*snap.point(r, part, rows), describe(r), "ax", 0.0, element=r), "") for r in there]
+            now, turns = s.clock.now(), self._spoken()
+            await self._put(numbers.Board.of(items, now, s.ring.changes, everything=True, verb=cmd.verb, turns=turns))
+            return f"{line} (error: {len(there)} things are there, say the number of one; wait for the user)"
+        return await self._to_square(Found(x, y, "", "grid", 0.0), cmd, line, heard, rows)
+
+    def _means_click(self, cmd: numbers.Command, heard: bool) -> bool:
+        """ "Twelve" only points. The model writes "click" for both."""
+        return cmd.clicks and bool(heard or CLICK_SAID.search(f"{self._heard} {self._ear_text}"))
+
+    async def _to_square(
+        self, spot: Found, cmd: numbers.Command, line: str, heard: bool, rows: list[dict] | None = None
+    ) -> str:
+        s = self.s
+        if self._means_click(cmd, heard):
+            status = await self._press_at(spot.x, spot.y, cmd.verb, line, rows)
         else:
             await self.hide_numbers()
             out = await s.live_act([f"move {spot.x} {spot.y}"])
@@ -2049,7 +2087,9 @@ class LiveAgent:
 
     def _log_number(self, cmd: numbers.Command, by: str, status: str, started: float | None = None) -> None:
         why = {"fail": fail_kind(status)} if act_failed(status) else {}
-        self._log_here("live_number", not why, by, started, kind=cmd.kind, **why)
+        self._log_here(
+            "live_number", not why, by, started, kind=cmd.kind, **why, **({"how": self._snapped} if cmd.part else {})
+        )
 
     def _log_here(self, event: str, ok: bool, by: str, started: float | None, **fields) -> None:
         tel = getattr(self.s, "telemetry", None)

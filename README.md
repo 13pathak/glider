@@ -118,7 +118,7 @@ then **Run anyway**. `SHA256SUMS` on the release lets you check the file
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
-4. Run `clients\windows\packaging\out\Glider-0.5.1-x64.msi`. To update,
+4. Run `clients\windows\packaging\out\Glider-0.5.2-x64.msi`. To update,
    quit Glider Tray and run the new MSI: it replaces the installed Glider.
 5. Start **Glider Tray** from the Start menu.
 6. Click **Settings**, paste a [Google Gemini key](https://aistudio.google.com/apikey)
@@ -193,11 +193,12 @@ sometimes too often:
   "back". "Too far" goes half of the way back, and again half of that.
 - **Any spot on the screen (Windows).** "Show grid" covers the screen with
   numbered squares, each with four lettered parts. "53 A" puts the mouse on
-  that part and "click 53 A" clicks there. For something tiny, say a number
-  alone: its square opens, magnified, as a finer grid, and a second number
-  gets within about 10 pixels. "Back" goes one grid back. "Click here", "double click
-  here" and "right click here" click where the mouse is. All of it is done on
-  your PC and works without internet.
+  that part and "click 53 A" clicks the button there; when there are several,
+  they get numbers. "Click 53 A top left" clicks exactly that point. For
+  something tiny, say a number alone: its square opens, magnified, as a finer
+  grid, and a second number gets within about 10 pixels. "Back" goes one grid
+  back. "Click here", "double click here" and "right click here" click where
+  the mouse is. All of it is done on your PC and works without internet.
 - **Browser keys, not toolbar clicks.** New tab is Ctrl+T, the address bar
   Ctrl+L, back Alt+Left; a click aimed at the new-tab button is turned into
   Ctrl+T, so it never lands on an extension.

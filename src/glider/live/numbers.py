@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
-from .grid import Grid
+from .grid import SPOTS, Grid
 from .resolve import Found
 
 ROUND = frozenset(range(30, 100, 10))
@@ -54,6 +54,7 @@ class Command:
     # "Click 12", not only "12": on a grid the one clicks, the other points.
     clicks: bool = field(default=False, compare=False)
     part: str = ""  # A to D: a quarter of a grid's square
+    spot: str = ""  # "top left": a point in that part
 
 
 _POLITE = re.compile(
@@ -86,7 +87,9 @@ PARTS = "ABCD"
 # voices, 2800 clips). Without these no clip named another square on screen.
 NOT_LETTERED = frozenset({4, 6, 7, 8, 9, 20})
 _PLACES = {"top left": "A", "top right": "B", "bottom left": "C", "bottom right": "D"}
-_PLACES |= {"toplet": "A", "top lift": "A", "top let": "A", "bottom net": "C"}  # heard for them
+_CORNERS_HEARD = {"toplet": "top left", "top lift": "top left", "top let": "top left", "bottom net": "bottom left"}
+_PLACES |= {heard: _PLACES[place] for heard, place in _CORNERS_HEARD.items()}
+_SPOTS = {name: name for name in SPOTS} | _CORNERS_HEARD | {"center": "middle", "centre": "middle"}
 _LETTERS = {"a": "A", "b": "B", "c": "C", "d": "D"}
 # What was written for a letter after a number, and never for another one.
 _LETTERS |= {"eight": "A", "8": "A", "p": "B", "v": "B", "sea": "C", "see": "C"}
@@ -95,11 +98,14 @@ _UNSURE = {"day": "A"}
 _BY_NAME = {**_LETTERS, **_UNSURE, **_PLACES}
 # Numbers written wrong in front of a letter.
 _BEFORE_PART = (
-    (re.compile(r"^clifty (?=\w+ [abcd]$)"), "click fifty "),
-    (re.compile(r"^((?:click )?)a te[ea][nm] (?=[abcd]$)"), r"\1eighteen "),
-    (re.compile(r"^((?:click )?)a ?[dtv]? ?(?:six|6) ?(?=[abcd]$)"), r"\1eighty six "),
+    (re.compile(r"^clifty (?=\w+ [abcd]\b)"), "click fifty "),
+    (re.compile(r"^((?:click )?)a te[ea][nm] (?=[abcd]\b)"), r"\1eighteen "),
+    (re.compile(r"^((?:click )?)a ?[dtv]? ?(?:six|6) ?(?=[abcd]\b)"), r"\1eighty six "),
 )
-_PART = re.compile(rf"(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join(_BY_NAME)})(?: (?:part|corner))?")
+_SPOT = rf"(?: (?:(?:at|in|on|to) )?(?:the )?(?P<spot>{'|'.join(_SPOTS)})(?: (?:part|corner|side|edge))?)?"
+_PART = re.compile(
+    rf"(?:(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join(_BY_NAME)})(?: (?:part|corner))?){_SPOT}"
+)
 _PICK = re.compile(
     r"(?:(double[ -]?click|right[ -]?click|click|clip|flick|press|tap|open|select|choose|pick|say)(?: on)? )?"
     r"(?:the )?(?:number |no\.? |option |#)?(.+)"
@@ -169,11 +175,11 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
         t = wrong.sub(right, t)
     if not (m := _PICK.fullmatch(t)):
         return None
-    said, number, part = m[1] or "", m[2], ""
+    said, number, part, spot = m[1] or "", m[2], "", ""
     clicks = said not in ("", "select", "choose", "pick", "say")
     # "Eighty eight" is a number, "fifty three eight" is 53A.
-    if grid and value(number) is None and (p := _PART.fullmatch(re.sub(r"[-,]", " ", number))):
-        number, part = p["n"] or p["said"], p["digit"] or p["part"]
+    if grid and value(number) is None and (p := _PART.fullmatch(" ".join(re.sub(r"[-,]", " ", number).split()))):
+        number, part, spot = p["n"] or p["said"], p["digit"] or p["part"], _SPOTS.get(p["spot"], "")
         if clicks and part in _UNSURE:
             return None
         part = _BY_NAME[part]
@@ -181,11 +187,14 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
     if n is None or not 0 < n <= MAX_NUMBER:
         return None
     verb = {"d": "double", "r": "rightclick"}.get(said[:1], "click")
-    return Command("pick", meant(n), verb, clicks=clicks, part=part)
+    return Command("pick", meant(n), verb, clicks=clicks, part=part, spot=spot)
 
 
-_LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3}) ?([a-d])?", re.I)
-_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3}) ?([a-d])?)", re.I)
+_LINE = re.compile(
+    r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3})(?: ?([a-d])(?: (?:the )?(.+))?)?",
+    re.I,
+)
+_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3})(?: ?([a-d])(?: (?:the )?(.+))?)?)", re.I)
 
 
 def line(text: str) -> Command | None:
@@ -197,12 +206,17 @@ def line(text: str) -> Command | None:
     if (cmd := command(t, shown=False)) is not None:
         return cmd
     if m := _GRID_LINE.fullmatch(t):
-        return Command("back") if m[1] else Command("pick", meant(int(m[2])), part=(m[3] or "").upper())
-    if not (m := _LINE.fullmatch(t)):
+        if m[1]:
+            return Command("back")
+        n, part, spot, how, clicks = m[2], m[3], m[4], "", False
+    elif m := _LINE.fullmatch(t):
+        n, part, spot, how, clicks = m[3], m[4], m[5], (m[1] or m[2] or "").lower(), True
+    else:
         return None
-    how = (m[1] or m[2] or "").lower()
+    if spot and (spot := _SPOTS.get(spot.lower())) is None:
+        return None
     verb = {"double": "double", "": "click"}.get(how, "rightclick")
-    return Command("pick", meant(int(m[3])), verb, clicks=True, part=(m[4] or "").upper())
+    return Command("pick", meant(int(n)), verb, clicks=clicks, part=(part or "").upper(), spot=spot or "")
 
 
 @dataclass
