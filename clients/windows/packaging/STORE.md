@@ -13,8 +13,10 @@ happens in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-gam
    `main` whose **msi** job is green (that job installs and runs the package),
    download **glider-store-package** and unzip it once. Upload the
    `.msix` inside as it is. It is unsigned on purpose.
-3. Take one to four screenshots of Glider at work, as PNG, at least
-   1366 x 768. Leave private windows out of them.
+3. Add [the listing picture](store/glider-request.png) under Desktop
+   screenshots. Glider hides its window from screen capture, so a new picture
+   needs a build whose window is not excluded. PNG, at least 1366 x 768, with
+   no private windows in it.
 4. Turn on Issues in the repository's settings. The support link and Glider's
    "Report a problem" menu both open them.
 5. Make a Gemini API key only for Microsoft's testers, with a low spending
@@ -28,7 +30,7 @@ happens in [Partner Center](https://partner.microsoft.com/dashboard/apps-and-gam
 | Properties | Category **Productivity**. Privacy policy `https://github.com/13pathak/glider/blob/main/PRIVACY.md`. Website `https://github.com/13pathak/glider`. Support `https://github.com/13pathak/glider/issues`. It accesses personal information: **yes**. If a declaration about live generative AI is listed, tick it. |
 | Age ratings | Answer the questions as they are. Glider shows no content of its own, but it can open any site. |
 | Packages | The `.msix`. |
-| Store listing (English) | The texts below and your screenshots. |
+| Store listing (English) | The texts below and the picture. |
 | Submission options | Why it needs `runFullTrust`, below. The box appears once the package is uploaded. |
 | Additional Testing Information | The notes for certification, below. Add the testers' key under Credentials with the name `Gemini key`. |
 
