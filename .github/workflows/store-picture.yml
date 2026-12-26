@@ -48,7 +48,7 @@ jobs:
           $exe.FullName
           $p = Start-Process $exe.FullName -PassThru
           Start-Sleep 8
-          $w = [W]::FindWindow("GliderTray", $null)
+          $w = [W]::FindWindow("GliderTray", "Glider")
           if ($w -eq [IntPtr]::Zero) { throw "no Glider window" }
           [void][W]::SetWindowPos($w, [IntPtr]::new(-1), 200, 0, 0, 0, 1)
           New-Item -ItemType Directory -Force store-picture | Out-Null
