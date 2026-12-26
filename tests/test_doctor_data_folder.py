@@ -7,6 +7,7 @@ store that cannot be read named as such rather than silently skipped.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -74,10 +75,16 @@ def test_a_folder_other_users_can_read_is_reported_as_shared(tmp_path):
     assert "shared" in text and "other users can read it" in text
 
 
-def test_a_folder_that_cannot_be_written_is_reported(tmp_path):
+def test_a_folder_that_cannot_be_written_is_reported(tmp_path, monkeypatch):
     locked = tmp_path / "data"
     locked.mkdir()
     os.chmod(locked, 0o500)
+    if os.name == "nt" or os.geteuid() == 0:
+        # Mode bits stop neither Windows nor root: refuse the file as the OS would.
+        def refuse(**_):
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        monkeypatch.setattr(datadir.tempfile, "mkstemp", refuse)
     try:
         text = joined(datadir.report(locked))
     finally:
@@ -87,8 +94,11 @@ def test_a_folder_that_cannot_be_written_is_reported(tmp_path):
 
 def test_reporting_writes_nothing(tmp_path):
     AppNotes.in_data_dir(tmp_path).add("Mail", "sign with Best, Sam")
+    mode = stat.S_IMODE(tmp_path.stat().st_mode)
     before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     datadir.report(tmp_path)
     after = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     assert before == after
-    assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
+    assert stat.S_IMODE(tmp_path.stat().st_mode) == mode
+    if os.name != "nt":  # Windows has no such mode: the profile's access rules apply
+        assert mode == 0o700

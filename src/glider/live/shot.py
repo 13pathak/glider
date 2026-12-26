@@ -138,6 +138,9 @@ def grab(rect: tuple[int, int, int, int]):
 
 def folder() -> Path:
     """Where Windows keeps screenshots, wherever the user moved that."""
+    usual = Path.home() / "Pictures" / "Screenshots"
+    if sys.platform != "win32":
+        return usual
     import ctypes
     import uuid
 
@@ -148,7 +151,7 @@ def folder() -> Path:
             return Path(out.value)
         finally:
             ctypes.WinDLL("ole32").CoTaskMemFree(out)
-    return Path.home() / "Pictures" / "Screenshots"
+    return usual
 
 
 def save(img, where: Path | None = None) -> Path:

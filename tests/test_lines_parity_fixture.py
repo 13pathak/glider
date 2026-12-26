@@ -218,10 +218,11 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
-def test_event_plans_and_mappings_are_the_same():
+def test_event_plans_and_mappings_are_the_same(monkeypatch):
     from glider.act import events
     from glider.act.mapping import Mapping
 
+    host(monkeypatch, False)  # the fixture has a Mac's key codes
     act = fixture()["act"]
     assert len(act["plans"]) >= 40
     fields = ("kind", "x", "y", "button", "click_state", "keycode", "key", "flags", "text", "dx", "dy", "ms")

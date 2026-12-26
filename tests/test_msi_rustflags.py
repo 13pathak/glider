@@ -7,8 +7,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_check_msi import pe
 
+ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
+CHECK = Path("scripts/ci/check_msi.py")  # the script runs it on the client and the tray
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
@@ -17,12 +20,14 @@ SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 def test_msi_restores_rustflags(tmp_path, original, outcome):
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
+    shutil.copyfile(ROOT / SCRIPT, script)
+    (tmp_path / CHECK).parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / CHECK, tmp_path / CHECK)
     client = tmp_path / "clients/target/release/glider-windows.exe"
     client.parent.mkdir(parents=True)
-    client.write_bytes(b"fixture")
-    client.with_name("glider-tray.exe").write_bytes(b"fixture")
-    env = dict(os.environ, CARGO_OUTCOME=outcome)
+    client.write_bytes(pe(["KERNEL32.dll"]))
+    client.with_name("glider-tray.exe").write_bytes(pe(["KERNEL32.dll"]))
+    env = dict(os.environ, CARGO_OUTCOME=outcome, HOST_PYTHON=sys.executable)
     if original is None:
         env.pop("RUSTFLAGS", None)
     else:
@@ -42,7 +47,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64) -HostPython $env:HOST_PYTHON
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
         if ($observed -notlike '*--remap-path-prefix=*=glider*--remap-path-prefix=*=cargo*') {
