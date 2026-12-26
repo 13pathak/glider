@@ -81,35 +81,85 @@ CASE_S = 10.0
 STALL_S = 120.0
 
 
-def _sweep(say) -> None:
+# The tries of one case run within a second, and a shared CI machine can be
+# busy for longer. So a slow case is timed again after the sweep, with a pause
+# before each time, by the same limits: a slow pattern is slow every time.
+AGAIN = 3
+PAUSE_S = 2.0
+
+
+def _faults(label: str, check, prefix: str, unit: str) -> list[str]:
+    """What is slow about one case; nothing for a linear and fast one."""
+    start = time.perf_counter()
+    aborted = next((n for n in DATA["sizes"] if _ms(check, prefix + unit * n, 1) > ABORT_MS), None)
+    if aborted is not None:
+        return [f"{label} x {aborted}: over {ABORT_MS} ms"]
+    found = []
+    small_n, big_n = DATA["sizes"][-2:]
+    pairs = [(prefix + unit * small_n, prefix + unit * big_n, "x 40 to x 80")]
+    half_text = _whole(prefix, unit, DATA["cap"] // 2)
+    cap_text = _whole(prefix, unit, DATA["cap"])
+    # Only runs with the same answer compare: a match ends early.
+    if bool(check(half_text)) == bool(check(cap_text)):
+        pairs.append((half_text, cap_text, "half cap to cap"))
+    for small, big, what in pairs:
+        grown = _grows(check, small, big)
+        if grown:
+            found.append(f"{label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
+    if all(_ms(check, cap_text, runs) > CAP_MS for runs in TRIES):
+        found.append(f"{label}: over {CAP_MS} ms at the cap")
+    took = time.perf_counter() - start
+    if took > CASE_S:
+        found.append(f"{label}: the case took {took:.1f} s")
+    return found
+
+
+def _sweep(say, checks=CHECKS, prefixes=None, units=None) -> None:
     say("ready")
-    for prefix in DATA["prefixes"]:
-        for unit in DATA["units"]:
-            for name, check in CHECKS.items():
-                label = f"{name} {prefix!a} + {unit!a}"
-                say(f"case {label}")
-                start = time.perf_counter()
-                aborted = next((n for n in DATA["sizes"] if _ms(check, prefix + unit * n, 1) > ABORT_MS), None)
-                if aborted is not None:
-                    say(f"slow {label} x {aborted}: over {ABORT_MS} ms")
-                    continue
-                small_n, big_n = DATA["sizes"][-2:]
-                pairs = [(prefix + unit * small_n, prefix + unit * big_n, "x 40 to x 80")]
-                half_text = _whole(prefix, unit, DATA["cap"] // 2)
-                cap_text = _whole(prefix, unit, DATA["cap"])
-                # Only runs with the same answer compare: a match ends early.
-                if bool(check(half_text)) == bool(check(cap_text)):
-                    pairs.append((half_text, cap_text, "half cap to cap"))
-                for small, big, what in pairs:
-                    grown = _grows(check, small, big)
-                    if grown:
-                        say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
-                if all(_ms(check, cap_text, runs) > CAP_MS for runs in TRIES):
-                    say(f"slow {label}: over {CAP_MS} ms at the cap")
-                took = time.perf_counter() - start
-                if took > CASE_S:
-                    say(f"slow {label}: the case took {took:.1f} s")
+    slow = []
+    for prefix in prefixes or DATA["prefixes"]:
+        for unit in units or DATA["units"]:
+            for name, check in checks.items():
+                case = (f"{name} {prefix!a} + {unit!a}", check, prefix, unit)
+                say(f"case {case[0]}")
+                if _faults(*case):
+                    slow.append(case)
+    for case in slow:
+        say(f"case {case[0]}")
+        for _ in range(AGAIN):
+            time.sleep(PAUSE_S)
+            found = _faults(*case)
+            if not found:
+                break
+        for fault in found:
+            say(f"slow {fault}")
     say("done")
+
+
+def test_a_slow_pattern_fails_and_a_busy_moment_does_not(monkeypatch):
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "PAUSE_S", 0.0)
+    monkeypatch.setattr(here, "TRIES", (1, 2))
+    sweep = {"prefixes": [""], "units": ["ab"]}
+
+    def slow(text: str) -> None:
+        time.sleep(len(text) ** 2 / 1e8)  # quadratic, 40 ms at the cap
+
+    said: list[str] = []
+    _sweep(said.append, {"slow": slow}, **sweep)
+    assert [s for s in said if s.startswith("slow ")] and said[-1] == "done"
+
+    # As slow for the whole first look at a case, and fast after it.
+    looks = []
+
+    def faults(label, check, prefix, unit):
+        looks.append(label)
+        return [f"{label}: over {CAP_MS} ms at the cap"] if len(looks) == 1 else []
+
+    monkeypatch.setattr(here, "_faults", faults)
+    said = []
+    _sweep(said.append, {"busy": slow}, **sweep)
+    assert len(looks) == 2 and not [s for s in said if s.startswith("slow ")]
 
 
 def test_every_deny_pattern_stays_linear_on_adversarial_repeats():

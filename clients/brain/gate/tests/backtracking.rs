@@ -7,7 +7,7 @@
 //! release build must finish in a few ms at the cap.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glider_gate::deny::{deny_text, normalize_for_deny, windows_asks, windows_deny_text};
 use serde_json::Value;
@@ -61,6 +61,39 @@ fn deny(t: &str) -> bool {
     deny_text(&normalize_for_deny(t))
 }
 
+/// The tries of one case run within a second, and a shared CI machine can be
+/// busy for longer. So a slow case is timed again, with a pause before each
+/// time, by the same limits: a slow pattern is slow every time.
+const AGAIN: usize = 3;
+const PAUSE: Duration = Duration::from_secs(2);
+
+/// What is slow about one case (nothing for a linear and fast one), and its
+/// time at the cap.
+fn faults(label: &str, check: Check, prefix: &str, unit: &str, sizes: &[usize], cap: usize) -> (Vec<String>, f64) {
+    let text = |n: usize| format!("{prefix}{}", unit.repeat(n));
+    if let Some(&n) = sizes.iter().find(|&&n| ms(check, &text(n), 1) > ABORT_MS) {
+        return (vec![format!("{label} x {n}: over {ABORT_MS} ms")], 0.0);
+    }
+    let mut found = vec![];
+    let last = sizes.len() - 1;
+    let mut pairs = vec![(text(sizes[last - 1]), text(sizes[last]), "x 40 to x 80")];
+    let (half_text, cap_text) = (whole(prefix, unit, cap / 2), whole(prefix, unit, cap));
+    // Only runs with the same answer compare: a match ends early.
+    if check(&half_text) == check(&cap_text) {
+        pairs.push((half_text, cap_text.clone(), "half cap to cap"));
+    }
+    for (small, big, what) in pairs {
+        if let Some((s, b)) = grows(check, &small, &big) {
+            found.push(format!("{label}: {what} {s:.2} -> {b:.2} ms"));
+        }
+    }
+    let at_cap = ms(check, &cap_text, TRIES[0]);
+    if !cfg!(debug_assertions) && TRIES.iter().all(|&runs| ms(check, &cap_text, runs) > CAP_MS) {
+        found.push(format!("{label}: {at_cap:.1} ms at the cap"));
+    }
+    (found, at_cap)
+}
+
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -95,30 +128,19 @@ fn every_deny_pattern_stays_linear_on_adversarial_repeats() {
         for unit in strs("units") {
             for (name, check) in checks {
                 let label = format!("{name} {prefix:?} + {unit:?}");
-                let text = |n: usize| format!("{prefix}{}", unit.repeat(n));
-                if let Some(&n) = sizes.iter().find(|&&n| ms(check, &text(n), 1) > ABORT_MS) {
-                    slow.push(format!("{label} x {n}: over {ABORT_MS} ms"));
-                    continue;
-                }
-                let last = sizes.len() - 1;
-                let mut pairs = vec![(text(sizes[last - 1]), text(sizes[last]), "x 40 to x 80")];
-                let (half_text, cap_text) = (whole(&prefix, &unit, cap / 2), whole(&prefix, &unit, cap));
-                // Only runs with the same answer compare: a match ends early.
-                if check(&half_text) == check(&cap_text) {
-                    pairs.push((half_text, cap_text.clone(), "half cap to cap"));
-                }
-                for (small, big, what) in pairs {
-                    if let Some((s, b)) = grows(check, &small, &big) {
-                        slow.push(format!("{label}: {what} {s:.2} -> {b:.2} ms"));
-                    }
-                }
-                let at_cap = ms(check, &cap_text, TRIES[0]);
+                let look = || faults(&label, check, &prefix, &unit, &sizes, cap);
+                let (mut found, at_cap) = look();
                 if at_cap > worst.0 {
                     worst = (at_cap, label.clone());
                 }
-                if !cfg!(debug_assertions) && TRIES.iter().all(|&runs| ms(check, &cap_text, runs) > CAP_MS) {
-                    slow.push(format!("{label}: {at_cap:.1} ms at the cap"));
+                for _ in 0..AGAIN {
+                    if found.is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(PAUSE);
+                    found = look().0;
                 }
+                slow.extend(found);
             }
         }
     }
