@@ -731,6 +731,7 @@ class LiveAgent:
         self._last_shot = float("-inf")  # when the model last took a screenshot
         self._model_moved = float("-inf")  # and moved the mouse by a direction
         self._picked: tuple[float, int] = (float("-inf"), 0)  # the last square: when, its number
+        self._model_picked: tuple[float, int] = (float("-inf"), 0)  # the model's last click on a number
         self._snapped = ""  # what the last part of a square stood for: one | asked | middle | spot
         self._last_move: tuple[float, cursor.Ask, int] | None = None  # when, what, how far
         # Where Glider last left the mouse, in the screen's own pixels, and
@@ -2410,8 +2411,9 @@ class LiveAgent:
             shown = self.board
             if shown is not None and (shown.read_at if ask.kind == "pick" else shown.shown_at) > started:
                 return  # the model was quicker
-            if shown is None and ask.kind == "pick" and self.last_act_t is not None and self.last_act_t >= started:
-                return  # the same, on the numbers that stay
+            if shown is None and ask.kind == "pick" and self._model_picked[1] == ask.n:
+                if self._model_picked[0] >= started:
+                    return  # the same, on the numbers that stay
             self._ear_did = s.clock.now()
             with s.live_turn() as held:
                 status = await self._number(ask, heard=True) if held else "busy: another action is running"
@@ -3078,6 +3080,8 @@ class LiveAgent:
                         status = await self._number(cmd)
                         done.append(status)
                         self._log_number(cmd, "model", status)
+                        if cmd.kind == "pick" and not act_failed(status):
+                            self._model_picked = (self.s.clock.now(), cmd.n)
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
                         continue

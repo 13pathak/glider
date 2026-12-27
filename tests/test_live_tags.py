@@ -239,6 +239,31 @@ def test_a_number_that_came_up_after_the_words_or_changed_hands_is_not_clicked()
     staying(check)
 
 
+def test_a_second_click_said_before_the_first_was_done_is_done_too():
+    async def check(s, agent):
+        t = s.clock.now()
+        await agent._heard_here("click two", t)
+        await agent._heard_here("click three", t)
+        assert len(s.ran) == 2
+        # But not the one the model has done for the same words.
+        says(agent, "click three")
+        await agent.tool_act(["click number 3"])
+        await agent._heard_here("click three", t)
+        assert len(s.ran) == 3
+
+    staying(check)
+
+
+def test_the_tag_of_a_link_that_wraps_is_on_its_own_line():
+    async def check(s, agent):
+        assert s.drawn[-1] == [[1, 100, 142, 36, 18], [2, 100, 200, 90, 18]]
+
+    staying(
+        check,
+        [el("link", "Planting trees in dry places", 100, 120, 600, 40), el("link", "Terms of use", 100, 200, 90, 18)],
+    )
+
+
 def test_the_model_clicks_only_a_number_the_user_said():
     async def check(s, agent):
         says(agent, "open the second story")

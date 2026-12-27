@@ -278,7 +278,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
         let (points, pad) = match scene {
             Scene::Squares { .. } => (15.0, 7.0),
             Scene::Marks(_) => (11.5, 7.0),
-            Scene::Staying { .. } => (10.0, 5.0),
+            Scene::Staying { .. } => (10.0, 6.0),
         };
         // Some(clear) for the numbers that stay.
         let quiet = match scene {

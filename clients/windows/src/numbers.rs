@@ -57,7 +57,8 @@ pub fn layout(marks: &[NumberMark], size: &dyn Fn(u32) -> (i32, i32), screen: [i
 
 /// Put each number that stays on a corner of its control, where it covers the
 /// least: inside a big control (a card, a picture, a wide field), else across
-/// the corner or beside it, clear of the other controls when there is room.
+/// the corner or beside it, clear of the other controls when there is room. A
+/// control one line high begins with its text: there it only touches the corner.
 pub fn corners(marks: &[NumberMark], size: &dyn Fn(u32) -> (i32, i32), screen: [i32; 4]) -> Vec<Badge> {
     let boxes: Vec<[i32; 4]> = marks
         .iter()
@@ -73,17 +74,19 @@ pub fn corners(marks: &[NumberMark], size: &dyn Fn(u32) -> (i32, i32), screen: [
         let across = (x - w / 2, y - h / 2);
         let first = if mw >= 4 * w && mh >= 3 * h {
             (x + 1, y + 1)
+        } else if mh < 2 * h {
+            (x - w + 3, y - h / 2)
         } else {
             across
         };
         let spots = [
             first,
+            across,
             (x - w - 1, y + (mh - h) / 2),
             (x, y - h),
             (x + mw - w / 2, y - h / 2),
             (x + mw + 1, y + (mh - h) / 2),
             (x, y + mh),
-            across,
         ]
         .map(|(l, t)| {
             [
@@ -451,6 +454,9 @@ mod tests {
             assert!(apart(b.rect, mid), "{b:?}");
         }
         assert_eq!(out[13].rect[..2], [41, 221], "in the corner of a card");
+        // A link one line high: its first letter stays free.
+        let link = corners(&[mark(137, 300.0, 300.0, 60.0, 18.0)], &size, SCREEN);
+        assert!(link[0].rect[0] + link[0].rect[2] <= 303, "{link:?}");
         // No room at all: still one number each, on the screen.
         let crowd: Vec<NumberMark> = (0..300)
             .map(|i| mark(i + 1, (i % 30) as f64 * 20.0, (i / 30) as f64 * 14.0, 20.0, 14.0))

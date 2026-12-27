@@ -20,7 +20,7 @@ from PIL import Image, ImageChops
 
 from . import numbers
 from .numbers import MAX_NUMBER, Mark, labels
-from .resolve import Found, describe, role_of
+from .resolve import Found, describe, role_of, wrapped
 from .said import name_of
 
 if TYPE_CHECKING:
@@ -36,6 +36,7 @@ SLOW_S = 0.8  # a read this slow leaves old numbers on a page that has moved
 RETIRED_S = 10.0  # before a number is given to another control
 NEAR_PX = 3
 THUMB = 320
+LINE_PX = 18  # of text: where the last line of a link begins
 MOVED = 0.25  # this share of the numbered places looks different
 
 Key = tuple[str, str]
@@ -130,6 +131,13 @@ def renumber(marks: dict[int, Mark], rows: list[dict], now: float, retired: Iter
     return out
 
 
+def place(m: Mark) -> list[int]:
+    """What the tag goes on: of a link that wraps, its own last line. The top
+    of its box is the text before it (seen on a page, 27 Dec 2026)."""
+    x, y, w, h = _at(m.found.element or {})
+    return [x, y + h - LINE_PX, min(w, 2 * LINE_PX), LINE_PX] if wrapped(m.found.element or {}) else [x, y, w, h]
+
+
 class Tags:
     def __init__(self, agent: LiveAgent):
         self.agent = agent
@@ -182,7 +190,7 @@ class Tags:
 
     async def _draw(self, marks: dict[int, Mark]) -> None:
         self.shown = bool(marks)
-        places = [[m.n, *m.rect] for m in marks.values() if m.rect]
+        places = [[m.n, *place(m)] for m in marks.values()]
         await self.agent.s.emit("ink.draw", shape="numbers", params={"marks": places, "quiet": True})
 
     # -------------------------------------------------------------- reading
