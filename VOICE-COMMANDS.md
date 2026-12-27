@@ -178,7 +178,7 @@ If more than one fits, Glider puts numbers on those: say the one you mean.
 | "Forget my voice" | What it learned is deleted. |
 
 Your PC may write your "show grid" as "sugar grid". Glider then remembers that
-this is how you say it. It also learns by itself, when Gemini has understood
+this is how you say it, after it heard it twice. It also learns by itself, when Gemini has understood
 the same words twice. It learns only these nine commands, never a click, and
 the list stays on your PC (`voice-learned.json` in the `.glider` folder).
 

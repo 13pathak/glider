@@ -23,7 +23,7 @@ from ..audio.vad import EnergyVAD
 
 # A command is short. Longer speech is for the model and is not transcribed.
 MAX_S = 6.0
-LOOK_MS, ACT_MS, HANGOVER_MS = 120, 200, 400
+LOOK_MS, ACT_MS, AGAIN_MS, HANGOVER_MS = 120, 200, 240, 400
 RATE = 24_000
 
 
@@ -33,12 +33,14 @@ class _Said:
     started: float
     pause: int  # the pause it was cut in
     ended: bool
+    again: bool = False  # the second look in this pause
 
 
 class Ear:
     """`early(text, started)` does it in the pause, if that is safe, and says
-    whether it did. `knows(text)`: a command, so no second transcription is
-    needed. `began()`: the user starts to speak."""
+    whether it did. `knows(text)`: a command, so the end needs no
+    transcription. `careful(text)`: one that goes by a letter at its end, which
+    a cut after 120 ms got wrong twice in 56 clips: it is read again first. `began()`: the user starts to speak."""
 
     def __init__(
         self,
@@ -48,11 +50,13 @@ class Ear:
         *,
         early: Callable[[str, float], Awaitable[bool]] | None = None,
         knows: Callable[[str], bool] | None = None,
+        careful: Callable[[str], bool] | None = None,
         began: Callable[[], None] | None = None,
     ):
         self.heard, self.now = heard, now
         self.transcribe = transcribe
         self.early, self.knows, self.began = early, knows or (lambda text: False), began
+        self.careful = careful or (lambda text: False)
         self.vad = EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS)
         self.started_t = float("-inf")  # when the user last began to speak
         self.starts = 0  # and how often they have
@@ -60,6 +64,7 @@ class Ear:
         self.q: asyncio.Queue[_Said] = asyncio.Queue(maxsize=4)
         self._pause = 0  # counts the pauses; speech after one ends it
         self._quiet = False  # in one now
+        self._looked_again = False
         self._sure = asyncio.Event()  # it has lasted ACT_MS, or is over
         self._acted_in = float("-inf")  # the utterance (its start) something was done in early
 
@@ -101,10 +106,15 @@ class Ear:
                 self._put(_Said(said, self.started_t, self._pause, False))
         if silent >= ACT_MS:
             self._sure.set()
+        if silent >= AGAIN_MS and not self._looked_again:
+            self._looked_again = True
+            said = self.vad.utterance()
+            if len(said) <= MAX_S * RATE * 2:
+                self._put(_Said(said, self.started_t, self._pause, False, again=True))
 
     def _speaks(self) -> None:
         self._pause += 1
-        self._quiet = False
+        self._quiet = self._looked_again = False
         self._sure.set()  # whoever waits in the old pause sees that it is over
         self._sure = asyncio.Event()
 
@@ -122,10 +132,12 @@ class Ear:
         read, text, done = -1, "", -1  # the pause last read, its words, the last one acted in
         while True:
             said = await self.q.get()
-            if said.ended and done == said.pause:
+            if done == said.pause:
                 continue
             if not said.ended and said.pause != self._pause:
                 continue  # they went on: the rest is coming
+            if said.again and not (read == said.pause and self.careful(text)):
+                continue
             known = said.ended and read == said.pause and self.knows(text)
             sure = self._sure
             if not known:
@@ -134,7 +146,7 @@ class Ear:
                 except Exception as exc:
                     self.errors.append(f"local speech: {type(exc).__name__}")
                     continue
-            if not text.strip():
+            if said.again or not text.strip():
                 continue
             try:
                 if said.ended:

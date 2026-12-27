@@ -4,7 +4,9 @@
 nothing else is kept with the command it was said for:
 
 - in a lesson ("learn my voice"): Glider names a command, the user says it;
-- by itself: twice the same hearing, and the model then did that command.
+- by itself: the model did that command after the hearing.
+
+Twice the same, or once when it is written nearly like the command.
 
 Only commands that can be undone are learned, never a click. The file stays on
 this computer and holds nothing but such hearings.
@@ -30,12 +32,17 @@ PHRASES = (
 )  # fmt: skip
 MOST = 60  # hearings kept
 WORDS = 4  # in one
-ALIKE = 0.5  # how alike a hearing and its command must be written
+ALIKE, CLOSE = 0.58, 0.8  # how alike a hearing and its command must be written; enough at once
 TWICE = 2
-# Words people say to someone else, or to answer: never a command.
+# Words people say to someone else, or to answer. With one of them it is talk:
+# distorted test voices had "hi Greg", "so good" and "your number" learned.
 TALK = frozenset(
-    "yes yeah okay sure right thanks thank you hello sorry really good great nice well what why who how maybe please "
-    "never always nothing something anything everything here there this that".split()
+    "yes yeah yep okay ok sure right thanks thank hello hi hey bye sorry really good great nice cool fine well what why "
+    "who how when where which maybe please never always nothing something anything everything here there this that these "
+    "those that's it's it is are was were be been i i'm i'll you your you're he his she her we our they their them my me "
+    "mine no not don't can't so too very just then than and or but if of for from with about in at a an the do does did "
+    "have has had will would could should can may call calling called tell told say said think know want need see saw got "
+    "school home work today tomorrow true later wait one two three".split()
 )
 
 
@@ -61,7 +68,7 @@ def means(text: str) -> tuple | None:
     return ("stop", None) if is_stop(text) else None
 
 
-def _alike(a: str, b: str) -> float:
+def alike(a: str, b: str) -> float:
     return SequenceMatcher(None, a.replace(" ", ""), b.replace(" ", ""), autojunk=False).ratio()
 
 
@@ -71,10 +78,10 @@ def learnable(text: str, phrase: str) -> bool:
     words = t.split()
     if phrase not in PHRASES or not words or len(words) > WORDS or len(t) > 40 or len(t) < 4:
         return False
-    if set(words) <= TALK or re.search(r"\d", t) or means(t) is not None:
+    if set(words) & TALK or re.search(r"\d", t) or means(t) is not None:
         return False
-    near = _alike(t, phrase)
-    return near >= ALIKE and near >= max(_alike(t, p) for p in PHRASES)
+    near = alike(t, phrase)
+    return near >= ALIKE and near >= max(alike(t, p) for p in PHRASES)
 
 
 class Learned:
@@ -93,7 +100,7 @@ class Learned:
         return self.known.get(plain(text), text)
 
     def add(self, text: str, phrase: str) -> bool:
-        """Heard when the user was asked to say `phrase`."""
+        """From now on `text` is `phrase`."""
         t = plain(text)
         if not learnable(t, phrase):
             return False
@@ -109,12 +116,13 @@ class Learned:
         return t in self.known
 
     def noticed(self, text: str, phrase: str) -> bool:
-        """The model did `phrase` for what was heard here as `text`."""
+        """The user said `phrase`, and it was heard here as `text`. Whether
+        that is learned now."""
         t = plain(text)
         if t in self.known or not learnable(t, phrase):
             return False
         was, n = self.seen.get(t, (phrase, 0))
-        if was == phrase and n + 1 >= TWICE:
+        if alike(t, phrase) >= CLOSE or was == phrase and n + 1 >= TWICE:
             return self.add(t, phrase)
         self.seen[t] = [phrase, n + 1 if was == phrase else 1]
         while len(self.seen) > MOST:
@@ -179,7 +187,7 @@ class Lesson:
         self.tries += 1
         if means(self.learned.meant(text)) == means(phrase):
             self.right += 1
-        elif self.learned.add(text, phrase):
+        elif self.learned.noticed(text, phrase):
             self.right += 1
             self.new += 1
         if self.right < TIMES and self.tries < TRIES:

@@ -508,7 +508,7 @@ def pressed_keys(lines: list[str]) -> list[str]:
 
 # Read when the user begins to speak (_get_ready), and used up to so long after.
 READY_S = 3.0
-UNREAD_PAGES = 3  # slow ones nobody scrolled: no more until the next scroll
+SLOW_PAGE_S = 0.6  # from about 0.7 s on, the read delays other commands (27 Dec 2026)
 NOTICE_S = 8.0  # the model does what was said this soon, or it was for something else
 NUMBER_PHRASES = {"grid": "show grid", "show": "show numbers"}
 GLIDE_PHRASES = {("on", 0): "keep scrolling", ("pace", 1): "faster", ("pace", -1): "slower"}
@@ -519,17 +519,13 @@ class _Ready:
 
     def __init__(self, t: float, changes: int, act_t: float | None, read, page: bool = False, full: bool = False):
         self.t, self.changes, self.act_t, self.page, self.full = t, changes, act_t, page, full
-        self.slow = False
         self.task = asyncio.create_task(self._run(read))
 
     async def _run(self, read) -> list[dict] | None:
-        t0 = time.monotonic()
         try:
             return await read()
         except Exception:
             return None  # read again when it is needed
-        finally:
-            self.slow = time.monotonic() - t0 > 0.3
 
 
 @dataclass
@@ -719,7 +715,7 @@ class LiveAgent:
         self.lesson: learned.Lesson | None = None
         self._unused: tuple[str, float] | None = None  # heard here last and no command: the words, when
         self._ready: _Ready | None = None
-        self._unread_pages = 0  # slow pages read ahead for nothing, in a row
+        self._page_read_s = 0.0  # how long the page last took to say where things are
         self._wheel_t: float | None = None  # when the wheel first turned for this scroll
         self._last_desktop = float("-inf")  # when the model last switched one
         self._last_shot = float("-inf")  # when the model last took a screenshot
@@ -778,7 +774,12 @@ class LiveAgent:
         ]
         if self._numbers_ok():
             self.ear = Ear.local(
-                self._heard_here, self.s.clock.now, early=self.early.heard, knows=self._knows, began=self._get_ready
+                self._heard_here,
+                self.s.clock.now,
+                early=self.early.heard,
+                knows=self._knows,
+                careful=self._careful,
+                began=self._get_ready,
             )
             if self.ear is not None:
                 self.loops.append(asyncio.create_task(self.ear.run()))
@@ -1349,10 +1350,10 @@ class LiveAgent:
     def _get_ready(self) -> None:
         """The user starts to speak: read now what a command would need first.
         On 27 Dec 2026 a long article took 0.7 s to say where things are, and
-        1.8 s before the first scroll on it."""
-        s, was = self.s, self._ready
-        if was is not None and was.page and was.slow:
-            self._unread_pages += 1
+        1.8 s before the first scroll on it. The client does one thing at a
+        time, so a slow read holds up the sound and any other command: a slow
+        page is read ahead only for a user who is scrolling it."""
+        s = self.s
         self._drop_ready()
         if self.closed or self.act_lock.locked() or self.glide is not None:
             return
@@ -1361,10 +1362,13 @@ class LiveAgent:
                 self._ready = _Ready(s.clock.now(), s.ring.changes, self.last_act_t, s.clickable)
             return
         reads = getattr(s, "reads_pages", None)
-        if reads is None or reads() is not True or self._unread_pages >= UNREAD_PAGES:
+        if reads is None or reads() is not True:
+            return
+        scrolling = self._last_way is not None and s.clock.now() - self._last_way[0] < SCROLL_ON_S
+        if self._page_read_s > SLOW_PAGE_S and not scrolling:
             return
         full = self._scroller is None or not self._scroller.measured
-        self._ready = _Ready(s.clock.now(), 0, self.last_act_t, lambda: s.areas(full), page=True, full=full)
+        self._ready = _Ready(s.clock.now(), 0, self.last_act_t, lambda: self._read_page(full), page=True, full=full)
 
     def _drop_ready(self) -> None:
         if self._ready is not None:
@@ -1384,8 +1388,14 @@ class LiveAgent:
 
     async def _areas(self, full: bool = False) -> list[dict] | None:
         rows = await self._read_ahead(True, full)
-        self._unread_pages = 0
-        return rows if rows else await self.s.areas(full)
+        return rows if rows else await self._read_page(full)
+
+    async def _read_page(self, full: bool) -> list[dict] | None:
+        t0 = time.monotonic()
+        try:
+            return await self.s.areas(full)
+        finally:
+            self._page_read_s = time.monotonic() - t0
 
     async def _clickable(self) -> list[dict] | None:
         rows = await self._read_ahead(False)
@@ -2060,6 +2070,11 @@ class LiveAgent:
     def _knows(self, text: str) -> bool:
         """Whether `text` is a command here. In a lesson nothing is."""
         return self.lesson is None and self._asked(self.learned.meant(text)) is not None
+
+    def _careful(self, text: str) -> bool:
+        """A square of the grid: "53 A" must not be taken for another."""
+        kind, ask = self._asked(self.learned.meant(text)) or ("", None)
+        return kind == "number" and ask.kind == "pick" and self.board is not None and self.board.grid is not None
 
     async def _heard_here(self, text: str, started: float, early: bool = False) -> None:
         """An utterance `Ear` transcribed on this computer. Numbers are done

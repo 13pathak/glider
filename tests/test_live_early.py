@@ -21,7 +21,7 @@ LOUD, QUIET = b"\x00\x20\x00\xe0" * (RATE // 50), b"\0\0" * (RATE // 25)  # 40 m
 
 
 # ------------------------------------------------------------------ the ear
-def ears(check, words, acts=True, knows=True):
+def ears(check, words, acts=True, knows=True, careful=False):
     """`words(seconds)`: what the speech model writes for so much sound."""
 
     async def run():
@@ -38,7 +38,9 @@ def ears(check, words, acts=True, knows=True):
             log.append(("early", text, round(clock[0] - started, 2)))
             return acts
 
-        ear = Ear(heard, lambda: clock[0], transcribe, early=early, knows=lambda text: knows)
+        ear = Ear(
+            heard, lambda: clock[0], transcribe, early=early, knows=lambda text: knows, careful=lambda text: careful
+        )
         task = asyncio.create_task(ear.run())
         await asyncio.sleep(0)
 
@@ -81,6 +83,15 @@ def test_a_click_waits_for_the_end_but_is_read_by_then():
         assert log[2][:2] == ("whole", "click 53 A") and log.count("read") == 1
 
     ears(check, lambda s: "click 53 A", acts=False)
+
+
+def test_a_square_of_the_grid_is_read_twice():
+    async def check(ear, talk, log):
+        await talk((LOUD, 0.6), (QUIET, 0.6))
+        assert log.count("read") == 2 and log[-1][:2] == ("whole", "click 53 A")
+
+    # The first look, after 120 ms, cuts off the letter.
+    ears(check, lambda s: "click 53 A" if s > 0.95 else "click 53", acts=False, careful=True)
 
 
 def test_what_the_pause_did_not_tell_is_read_again_whole():
@@ -312,17 +323,17 @@ def test_a_click_in_the_grid_uses_the_list_only_while_nothing_changed(monkeypatc
     live(check)
 
 
-def test_slow_pages_nobody_scrolls_are_not_read_for_ever():
+def test_a_slow_page_is_read_ahead_only_while_it_is_scrolled():
     async def check(s, agent):
         site = Site(POSTS, 66)
         on(site, s, agent)
-        for _ in range(6):
-            agent._get_ready()
-            if agent._ready is None:
-                break
-            agent._ready.slow = True
+        agent._get_ready()
+        assert agent._ready is not None
+        agent._drop_ready()
+        agent._page_read_s = 1.1  # it holds up the sound, and "show grid"
+        agent._get_ready()
         assert agent._ready is None
-        await agent._heard_here("scroll down", s.clock.now())
+        agent._last_way = (s.clock.now(), "down")
         agent._get_ready()
         assert agent._ready is not None
 
@@ -332,7 +343,7 @@ def test_slow_pages_nobody_scrolls_are_not_read_for_ever():
 # ------------------------------------------------------------------ the voice
 @pytest.mark.parametrize(
     "text, phrase",
-    [("Sugar grid.", "show grid"), ("Hey bread", "hide grid"), ("Show members", "show numbers"),
+    [("Sugar grid.", "show grid"), ("Hide bread", "hide grid"), ("Show members", "show numbers"),
      ("Scroll town", "scroll down"), ("Keep strolling", "keep scrolling"), ("Pastor", "faster")],
 )  # fmt: skip
 def test_a_hearing_is_learned(text, phrase):
@@ -346,7 +357,7 @@ def test_a_hearing_is_learned(text, phrase):
 
 def test_what_means_something_is_never_learned():
     for text in ("scroll up", "click seven", "53 A", "close this tab", "next", "stop", "yes", "Okay.", "thank you", "no",
-                 "what is the weather", "the", "show me the way to the station", "delete it"):  # fmt: skip
+                 "what is the weather", "hi Greg", "so good", "your number", "cool", "school", "that's true", "call up", "the", "show me the way to the station", "delete it"):  # fmt: skip
         for phrase in PHRASES:
             assert not learnable(text, phrase), (text, phrase)
     assert not learnable("scroll dup", "scroll down"), "nearer to another"
@@ -363,7 +374,9 @@ def test_a_lesson_from_end_to_end():
     lesson, t = Lesson(file, 0.0), 0.0
     assert "show grid" in lesson.ask()
     assert "Again" in lesson.heard("Sugar grid", t)
-    assert "hide grid" in lesson.heard("show grid", t)
+    assert file.known == {}, "once is not enough for so little alike"
+    assert "Again" in lesson.heard("Sugar grid", t) and file.known
+    assert "hide grid" in lesson.heard("Sugar grid", t)
     for _ in range(3):
         assert "Again" in lesson.heard("something else entirely", t)
     assert "show numbers" in lesson.heard("something else entirely", t), "it does not insist"
@@ -383,11 +396,11 @@ def test_learn_my_voice_in_live(monkeypatch):
         assert "show grid" in s.told[-1]
         assert not await say("Show grid.") and agent.board is None, "said to be learned"
         assert (await agent.tool_act(["show grid"]))["note"] == EAR_DID and agent.board is None
-        await say("Sugar grid.")
+        await say("Snow grid.")
         assert "hide grid" in s.told[-1]
         await say("Cancel.")
         assert agent.lesson is None
-        assert await say("Sugar grid.") and agent.board.grid
+        assert await say("Snow grid.") and agent.board.grid
         await say("Forget my voice.")
         assert agent.learned.known == {}
 
