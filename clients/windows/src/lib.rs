@@ -31,6 +31,7 @@ pub mod keys;
 pub mod numbers;
 pub mod pointer;
 pub mod saved_key;
+pub mod tags;
 pub mod text;
 pub mod tray;
 pub mod uia;

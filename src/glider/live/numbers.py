@@ -280,6 +280,8 @@ class Mark:
     near: str = ""  # what tells it from others with its name
     at: float = 0.0  # when it was read, and the frames changed by then
     changes: int = 0
+    # It has a number, and only "show numbers" shows it (tags.py).
+    aside: bool = False
 
     @property
     def rect(self) -> list[int] | None:

@@ -359,9 +359,10 @@
         "frame": {"$ref": "#/$defs/Size"},
         "spots": {"type": "array", "maxItems": 8, "description": "Only with ax.text, in answer to `text`: each place it shows, top to bottom, as one rectangle per line of it in frame pixels. Never the text itself. Absent when the app in front cannot be read this way.", "items": {"type": "array", "items": {"$ref": "#/$defs/Rect"}}},
         "selected": {"type": "boolean", "description": "Only with `spots`: the page's selection is exactly the text asked for."},
-        "full_screen": {"type": "boolean", "description": "Only in answer to `clickable`: the app in front covers its whole display (a film, a game, a slide show), so numbers nobody asked for stay away. Absent: no."}
+        "full_screen": {"type": "boolean", "description": "Only in answer to `clickable`: the app in front covers its whole display (a film, a game, a slide show), so numbers nobody asked for stay away. Absent: no."},
+        "page": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Only in answer to `clickable`: where the app shows its page or document (x, y, w, h in frame pixels; the largest one). What is outside it is the app's own bar. Absent: it has none."}
       },
-      "examples": [{"query_id": "ax_2", "app": null, "elements": [], "frame": [1280, 800], "spots": [[[310, 426, 859, 32], [296, 470, 112, 32]]], "selected": false}, {"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}, {"query_id": "ax_3", "app": null, "elements": [], "frame": [1280, 800], "full_screen": true}]
+      "examples": [{"query_id": "ax_2", "app": null, "elements": [], "frame": [1280, 800], "spots": [[[310, 426, 859, 32], [296, 470, 112, 32]]], "selected": false}, {"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}, {"query_id": "ax_3", "app": null, "elements": [], "frame": [1280, 800], "full_screen": true}, {"query_id": "ax_4", "app": null, "elements": [], "frame": [1280, 800], "page": [0, 86, 1280, 714]}]
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",

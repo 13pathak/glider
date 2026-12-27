@@ -357,6 +357,9 @@ pub struct AxResult {
     /// Answers `clickable`: the app in front covers its whole display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_screen: Option<bool>,
+    /// Answers `clickable`: where the app's page is (x, y, w, h).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<[i64; 4]>,
 }
 
 // ------------------------------------------------------------------ brain -> client

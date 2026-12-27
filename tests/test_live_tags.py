@@ -14,7 +14,7 @@ from test_live_numbers import live, says
 from glider.live.agent import KEPT, NOT_KEPT
 from glider.live.numbers import Command, command, line
 from glider.live.numbers import says as has
-from glider.live.tags import renumber
+from glider.live.tags import ASIDE_FROM, places, renumber
 from glider.types import Frame
 
 
@@ -121,6 +121,67 @@ def test_a_button_named_with_a_number_has_that_number():
     # Also when that number was on something else.
     marks = renumber(renumber({}, keys[:1], 1.0), [keys[0], keys[3]], 2.0)
     assert marks[1].found.element["title"] == "1" and marks[2].found.element["title"] == "Clear"
+
+
+PAGE = [0, 86, 1280, 714]
+BAR = [
+    el("tab", "Home / X", 40, 5, 200, 30),
+    el("button", "Reload", 60, 45, 24, 24),
+    el("field", "Address and search bar", 150, 45, 600, 28),
+]
+
+
+def shown(marks):
+    return {m.found.element["title"]: m.n for m in marks.values() if not m.aside}
+
+
+def test_a_browsers_own_bar_shows_no_numbers_and_the_page_has_the_short_ones():
+    marks = renumber({}, [*BAR, *page(0)], 1.0, page=PAGE)
+    hidden = {m.found.element["title"]: m.n for m in marks.values() if m.aside}
+    # page() has two controls in the bar's place too.
+    assert hidden.keys() == {"Home / X", "Reload", "Address and search bar", "Home", "Search"}
+    assert sorted(m.n for m in marks.values() if not m.aside) == list(range(1, len(page(0)) - 1))
+    assert min(hidden.values()) > ASIDE_FROM
+    # They keep them, and "show numbers" shows them.
+    again = renumber(marks, [*BAR, *page(30)], 2.0, page=PAGE)
+    assert hidden.items() <= {m.found.element["title"]: m.n for m in again.values() if m.aside}.items()
+
+
+def test_an_app_that_is_no_browser_shows_all_its_numbers():
+    ribbon = [el("button", "Bold", 60, 45, 24, 24), el("field", "Email address", 150, 45, 600, 28)]
+    assert not any(m.aside for m in renumber({}, [*ribbon, *page(0)], 1.0, page=PAGE).values())
+    assert not any(m.aside for m in renumber({}, [*BAR, *page(0)], 1.0).values())
+
+
+def test_a_person_in_a_post_has_one_number():
+    post = [
+        el("link", "", 100, 200, 40, 40),
+        el("link", "Ann Lee", 148, 200, 60, 20),
+        el("link", "@annlee", 212, 200, 60, 20),
+        el("link", "2h", 290, 200, 20, 20),
+        el("link", "@bob", 148, 240, 40, 20),  # in the post's text
+    ]
+    marks = renumber({}, post, 1.0)
+    assert [m.found.element["title"] for m in marks.values() if not m.aside] == ["", "2h", "@bob"]
+    # No picture: the name has it. Also with the handle below the name.
+    marks = renumber({}, post[1:3], 1.0)
+    assert list(shown(marks)) == ["Ann Lee"]
+    below = [el("link", "Ann Lee", 900, 300, 60, 20), el("link", "@annlee", 900, 320, 60, 20)]
+    assert list(shown(renumber({}, below, 1.0))) == ["Ann Lee"]
+
+
+def test_one_that_comes_out_of_hiding_gets_a_new_number():
+    handle = el("link", "@annlee", 212, 200, 60, 20)
+    was = renumber({}, [el("link", "Ann Lee", 148, 200, 60, 20), handle], 1.0)
+    now = renumber(was, [handle], 2.0)
+    assert [(m.n <= ASIDE_FROM, m.at) for m in now.values()] == [(True, 2.0)]
+
+
+def test_the_rows_of_a_menu_are_no_links_that_wrap():
+    menu = [
+        el("link", name, 10, 100 + 50 * i, 190, 50) for i, name in enumerate(("Home", "Notifications", "Bookmarks"))
+    ]
+    assert [p[1:] for p in places(renumber({}, menu, 1.0).values())] == [[10, 100 + 50 * i, 190, 50] for i in range(3)]
 
 
 # ------------------------------------------------------------------ on screen
@@ -262,6 +323,23 @@ def test_the_tag_of_a_link_that_wraps_is_on_its_own_line():
         check,
         [el("link", "Planting trees in dry places", 100, 120, 600, 40), el("link", "Terms of use", 100, 200, 90, 18)],
     )
+
+
+def test_a_number_that_does_not_show_is_not_clicked_until_it_does():
+    async def check(s, agent):
+        s.page = PAGE
+        agent.tags.start()
+        await asyncio.sleep(0.25)
+        assert [m[0] for m in s.drawn[-1]] == [1, 2, 3, 4]
+        hidden = max(agent.tags.marks)
+        await agent._heard_here(f"click {hidden}", s.clock.now())
+        assert not s.ran
+        await agent._heard_here("show numbers", s.clock.now())
+        assert hidden in [m[0] for m in s.drawn[-1]]
+        await agent._heard_here(f"click {hidden}", s.clock.now())
+        assert len(s.ran) == 1
+
+    staying(check, [*BAR, *(dict(r, y=r["y"] + 100) for r in NEWS)], on=False)
 
 
 def test_the_model_clicks_only_a_number_the_user_said():

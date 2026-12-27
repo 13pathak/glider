@@ -116,8 +116,12 @@ on" work here too.
 Tick **Keep numbers on screen in Live** in **Settings**, or say "always show
 numbers". It is off until you do, and Glider remembers your choice.
 
-- The numbers are small and faint. They get clear while you speak and hide
-  while you scroll.
+- The numbers are small, in a tint of the page's own colour, and sit just before
+  what they belong to, where the page is empty. They turn orange while you
+  speak and hide while you scroll.
+- In a browser only the page has them. Tabs, bookmarks and the browser's own
+  buttons keep theirs out of sight: "show numbers" shows them too. A person in
+  a post has one number, not one each for picture, name and handle.
 - A button keeps its number for as long as it is there. What scrolls into view
   gets new ones.
 - Say "click" with the number: "click 115". A number alone may mean something

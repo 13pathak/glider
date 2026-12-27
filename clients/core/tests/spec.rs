@@ -210,6 +210,7 @@ fn client_payloads_fit_the_spec() {
             spots: Some(vec![vec![[1, 2, 3, 4]]]),
             selected: Some(false),
             full_screen: Some(true),
+            page: Some([0, 1, 9, 9]),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

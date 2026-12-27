@@ -974,6 +974,7 @@ impl<T: Transport> Client<T> {
                             selected: found.as_ref().map(|f| f.selected),
                             spots: found.map(|f| f.spots),
                             full_screen: None,
+                            page: None,
                         },
                     )?;
                     return Ok(());
@@ -996,14 +997,17 @@ impl<T: Transport> Client<T> {
                             spots: None,
                             selected: None,
                             full_screen: None,
+                            page: None,
                         },
                     )?;
                     return Ok(());
                 }
+                let mut page = None;
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
                         Ok(tree) => {
                             let rows = if q.clickable {
+                                page = privacy::page(&tree, target, m.frame);
                                 let mut rows = privacy::clickable(&tree, target, m.frame);
                                 if q.areas {
                                     rows.extend(privacy::areas(&tree, target, m.frame));
@@ -1051,6 +1055,7 @@ impl<T: Transport> Client<T> {
                         spots: None,
                         selected: None,
                         full_screen: (q.clickable && self.b.input.full_screen()).then_some(true),
+                        page,
                     },
                 )?;
             }

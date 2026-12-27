@@ -365,6 +365,7 @@ class Session:
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.keep_numbers = False  # the user's setting: numbers on screen all the time (live/tags.py)
         self.full_screen = False  # the app in front covers the screen, by the last `clickable`
+        self.page: list[int] | None = None  # and where its page is: the rest is its own bar
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -1806,6 +1807,9 @@ class Session:
         key = "ax_" + uuid.uuid4().hex
         reply = await self.request(key, "ax.query", 2.0, query_id=key, clickable=True)
         self.full_screen = bool(reply) and reply.get("full_screen") is True
+        page = reply.get("page") if reply else None
+        fits = isinstance(page, list) and len(page) == 4 and all(type(v) is int for v in page)
+        self.page = page if fits else None
         return [e for e in reply.get("elements", []) if isinstance(e, dict)] if reply else None
 
     def reads_pages(self) -> bool:

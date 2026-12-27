@@ -1685,7 +1685,7 @@ class LiveAgent:
             if not numbers.says(self._words_said(), n):
                 return failed("the user must say that number themselves; ask and wait")
         was = self.tags.marks.get(n)
-        if was is None or was.at > began:
+        if was is None or was.aside or was.at > began:
             return failed(f"no control has the number {n} now")
         rows = await s.clickable()
         if not rows:

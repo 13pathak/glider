@@ -11,17 +11,18 @@ use std::time::Instant;
 use glider_client_core::session::NumberMark;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FW_BOLD, GdiFlush, GetDC,
-    GetMonitorInfoW, GetTextExtentPoint32W, HALFTONE, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor,
-    StretchBlt, TRANSPARENT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FONT_WEIGHT, FW_BOLD, FW_SEMIBOLD,
+    GdiFlush, GetDC, GetMonitorInfoW, GetTextExtentPoint32W, HALFTONE, HBITMAP, HDC, HFONT, HGDIOBJ,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject,
+    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchBlt, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-use crate::numbers::{self, Badge, Grid, Quiet};
+use crate::numbers::{self, Badge, Grid};
+use crate::tags::{self, Picture, Quiet, Tag};
 
 thread_local! {
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
@@ -30,7 +31,7 @@ thread_local! {
 
 /// The numbers that stay on screen, while the window shows them.
 struct Staying {
-    marks: Vec<NumberMark>,
+    tags: Vec<Tag>,
     scale: f64,
     quiet: Quiet,
     start: Instant,
@@ -96,12 +97,13 @@ pub fn init(instance: HINSTANCE) -> Result<(), String> {
 const LETTER: f64 = 11.5;
 
 /// What the window shows.
+#[derive(Clone, Copy)]
 enum Scene<'a> {
     /// Numbers beside their controls.
     Marks(&'a [NumberMark]),
-    /// The numbers that stay, on their controls' corners; `clear`: easy to
-    /// read, for a user who is speaking.
-    Staying { marks: &'a [NumberMark], clear: bool },
+    /// The numbers that stay, where the page is empty; `clear`: easy to read,
+    /// for a user who is speaking.
+    Staying { tags: &'a [Tag], clear: bool },
     /// Numbered squares; `zoom`: the part of the screen they divide, magnified;
     /// `parts`: their quarters lettered.
     Squares {
@@ -128,17 +130,20 @@ pub fn show_quiet(marks: Vec<NumberMark>, scale: f64) {
     STAYING.with(|s| {
         let mut s = s.borrow_mut();
         let was = s.take();
+        let before = was.as_ref().map(|w| w.tags.as_slice()).unwrap_or_default();
+        // SAFETY: a copy of the screen in GDI objects made and freed there.
+        let tags = unsafe { settled(&marks, scale, before) };
         let mut now = match was {
             // Drawn already: nothing to do but to bring them back.
-            Some(was) if was.marks == marks && was.scale == scale => was,
+            Some(was) if was.tags == tags && was.scale == scale => was,
             Some(was) => Staying {
-                marks,
+                tags,
                 scale,
                 drawn: None,
                 ..was
             },
             None => Staying {
-                marks,
+                tags,
                 scale,
                 quiet: Quiet::default(),
                 start: Instant::now(),
@@ -187,7 +192,7 @@ fn update() {
         unsafe {
             if wanted != s.drawn {
                 match wanted {
-                    Some(clear) => put(Scene::Staying { marks: &s.marks, clear }, s.scale),
+                    Some(clear) => put(Scene::Staying { tags: &s.tags, clear }, s.scale),
                     None => {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
@@ -265,6 +270,145 @@ fn monitor_of(r: [f64; 4]) -> [i32; 4] {
     [m.left, m.top, m.right - m.left, m.bottom - m.top]
 }
 
+fn font(points: f64, weight: FONT_WEIGHT, scale: f64) -> HFONT {
+    // SAFETY: a new font; the caller deletes it.
+    unsafe {
+        CreateFontW(
+            -((points * scale).round() as i32),
+            0,
+            0,
+            0,
+            weight.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+fn digits(n: u32) -> Vec<u16> {
+    n.to_string().encode_utf16().collect()
+}
+
+/// A number's box: its text, and room at the sides and above and below.
+///
+/// SAFETY: `dc` is live and has the font selected.
+unsafe fn boxed(dc: HDC, n: u32, [side, tall]: [f64; 2], scale: f64) -> (i32, i32) {
+    let mut s = SIZE::default();
+    // SAFETY: as above; the size is this frame's.
+    unsafe {
+        let _ = GetTextExtentPoint32W(dc, &digits(n), &mut s);
+    }
+    (s.cx + (side * scale) as i32, s.cy + (tall * scale) as i32)
+}
+
+/// Every display together (left, top, width, height).
+fn displays() -> [i32; 4] {
+    // SAFETY: plain metrics.
+    unsafe {
+        [
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        ]
+    }
+}
+
+/// A 32-bit picture, top-down, selected into `dc`: what was there before, and
+/// its pixels.
+///
+/// SAFETY: `dc` is a live memory DC. The pixels live as long as the bitmap.
+unsafe fn canvas<'a>(dc: HDC, w: i32, h: i32) -> Option<(HBITMAP, HGDIOBJ, &'a mut [u8])> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: as above.
+    unsafe {
+        let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        if bits.is_null() {
+            let _ = DeleteObject(bitmap.into());
+            return None;
+        }
+        let old = SelectObject(dc, bitmap.into());
+        Some((
+            bitmap,
+            old,
+            std::slice::from_raw_parts_mut(bits as *mut u8, (w * h) as usize * 4),
+        ))
+    }
+}
+
+/// The font, and the room around the digits, of the numbers that stay.
+const STAY_POINTS: f64 = 10.0;
+const STAY_ROOM: [f64; 2] = [7.0, 0.0];
+
+/// Where the numbers that stay go, by what the screen shows there now. The
+/// picture never leaves this function; Glider's own windows are not in it.
+///
+/// SAFETY: only GDI objects made and freed here.
+unsafe fn settled(marks: &[NumberMark], scale: f64, was: &[Tag]) -> Vec<Tag> {
+    let whole = displays();
+    let room = (40.0 * scale) as i32;
+    let edge = |v: &dyn Fn(&NumberMark) -> f64| {
+        marks
+            .iter()
+            .map(v)
+            .fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v)))
+    };
+    let (l, t) = (edge(&|m| m.x).0 as i32 - room, edge(&|m| m.y).0 as i32 - room);
+    let (r, b) = (
+        edge(&|m| m.x + m.w).1 as i32 + room,
+        edge(&|m| m.y + m.h).1 as i32 + room,
+    );
+    let (l, t) = (l.max(whole[0]), t.max(whole[1]));
+    let (w, h) = (r.min(whole[0] + whole[2]) - l, b.min(whole[1] + whole[3]) - t);
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    // SAFETY: as above.
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let mut out = Vec::new();
+        if let Some((bitmap, old, px)) = canvas(dc, w, h) {
+            // A copy that fails leaves the picture empty: every place is free.
+            let _ = BitBlt(dc, 0, 0, w, h, Some(screen), l, t, SRCCOPY);
+            let _ = GdiFlush();
+            let pic = Picture {
+                area: [l, t, w, h],
+                px: px.to_vec(),
+            };
+            let font = font(STAY_POINTS, FW_SEMIBOLD, scale);
+            let old_font = SelectObject(dc, font.into());
+            out = tags::settle(marks, &|n| boxed(dc, n, STAY_ROOM, scale), &pic, scale, was);
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(font.into());
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        out
+    }
+}
+
 /// SAFETY: `hwnd` is this thread's layered window.
 unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
     unsafe {
@@ -275,53 +419,18 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
             return None;
         }
         // A square has room for a number that is read from further away.
-        let (points, pad) = match scene {
-            Scene::Squares { .. } => (15.0, 7.0),
-            Scene::Marks(_) => (11.5, 7.0),
-            Scene::Staying { .. } => (10.0, 6.0),
+        let (points, weight) = match scene {
+            Scene::Squares { .. } => (15.0, FW_BOLD),
+            Scene::Marks(_) => (11.5, FW_BOLD),
+            Scene::Staying { .. } => (STAY_POINTS, FW_SEMIBOLD),
         };
-        // Some(clear) for the numbers that stay.
-        let quiet = match scene {
-            Scene::Staying { clear, .. } => Some(clear),
-            _ => None,
-        };
-        let make = |points: f64| {
-            CreateFontW(
-                -((points * scale).round() as i32),
-                0,
-                0,
-                0,
-                FW_BOLD.0 as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
-                0,
-                w!("Segoe UI"),
-            )
-        };
-        let (font, small) = (make(points), make(LETTER));
+        let (font, small) = (font(points, weight, scale), font(LETTER, FW_BOLD, scale));
         let old_font = SelectObject(dc, font.into());
-        let text = |n: u32| n.to_string().encode_utf16().collect::<Vec<u16>>();
-        let size = |n: u32| {
-            let mut s = SIZE::default();
-            let _ = GetTextExtentPoint32W(dc, &text(n), &mut s);
-            let tall = if quiet.is_some() { 0.0 } else { 1.0 };
-            (s.cx + (pad * scale) as i32, s.cy + (tall * scale) as i32)
-        };
+        let size = |n: u32| boxed(dc, n, [7.0, 1.0], scale);
         let letter = ((15.0 * scale).round() as i32, (15.0 * scale).round() as i32);
-        let whole = [
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        ];
         let (badges, grid): (Vec<Badge>, Option<Grid>) = match scene {
-            Scene::Marks(marks) => (numbers::layout(marks, &size, whole), None),
-            Scene::Staying { marks, .. } => (numbers::corners(marks, &size, whole), None),
+            Scene::Marks(marks) => (numbers::layout(marks, &size, displays()), None),
+            Scene::Staying { tags, .. } => (tags.iter().map(|t| t.badge).collect(), None),
             Scene::Squares { cells, zoom, parts } => {
                 let at = zoom.unwrap_or_else(|| {
                     let c = &cells[cells.len() / 2];
@@ -337,26 +446,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
             .or_else(|| numbers::bounds(&badges))
             .filter(|a| a[2] > 0 && a[3] > 0);
         let done = area.and_then(|area| {
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: area[2],
-                    biHeight: -area[3], // top-down
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-            if bits.is_null() {
-                let _ = DeleteObject(bitmap.into());
-                return None;
-            }
-            let old = SelectObject(dc, bitmap.into());
-            let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (area[2] * area[3]) as usize * 4);
+            let (bitmap, old, pixels) = canvas(dc, area[2], area[3])?;
             if let Some([x, y, w, h]) = grid.as_ref().and_then(|g| g.source) {
                 // Glider's own windows are not in it, this one included.
                 let screen = GetDC(None);
@@ -369,17 +459,19 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                     pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
                 }
             }
-            let opaque = match (&grid, quiet) {
+            let opaque = match (&grid, scene) {
                 (Some(g), _) => {
                     numbers::paint_lines(pixels, g, scale);
                     numbers::paint_grid(pixels, g, scale)
                 }
-                (None, Some(clear)) => numbers::paint_quiet(pixels, &badges, area, scale, clear),
-                (None, None) => numbers::paint_numbers(pixels, &badges, area, scale),
+                (None, Scene::Staying { tags, clear }) => tags::paint(pixels, tags, area, scale, clear),
+                (None, _) => numbers::paint_numbers(pixels, &badges, area, scale),
             };
             SetBkMode(dc, TRANSPARENT);
-            let ink = if quiet == Some(false) { 0x00FF_FFFF } else { 0x0010_0C0A };
-            SetTextColor(dc, COLORREF(ink));
+            let ink = |[b, g, r]: [f64; 3]| {
+                SetTextColor(dc, COLORREF((b as u32) << 16 | (g as u32) << 8 | r as u32));
+            };
+            ink(tags::CLEAR_INK);
             let write = |rect: [i32; 4], mut text: Vec<u16>| {
                 let [l, t, w, h] = rect;
                 let mut r = RECT {
@@ -395,7 +487,12 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                 );
             };
-            badges.iter().for_each(|b| write(b.rect, text(b.n)));
+            for (i, b) in badges.iter().enumerate() {
+                if let Scene::Staying { tags, clear: false } = scene {
+                    ink(tags[i].ink);
+                }
+                write(b.rect, digits(b.n));
+            }
             if let Some(g) = grid.as_ref().filter(|g| !g.letters.is_empty()) {
                 SelectObject(dc, small.into());
                 g.letters
@@ -409,11 +506,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: if quiet == Some(false) {
-                    numbers::QUIET_ALPHA
-                } else {
-                    255
-                },
+                SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let shown = UpdateLayeredWindow(
@@ -502,6 +595,7 @@ pub(crate) mod tests {
                 let v: Vec<f64> = z.split_whitespace().map(|v| v.parse().unwrap()).collect();
                 [v[0], v[1], v[2], v[3]]
             });
+            let stay;
             let scene = match std::env::var("GLIDER_NUMBERS_GRID") {
                 Ok(_) => Scene::Squares {
                     cells: &marks,
@@ -510,10 +604,13 @@ pub(crate) mod tests {
                 },
                 // GLIDER_NUMBERS_QUIET: "clear", or anything else for faint.
                 Err(_) => match std::env::var("GLIDER_NUMBERS_QUIET") {
-                    Ok(how) => Scene::Staying {
-                        marks: &marks,
-                        clear: how == "clear",
-                    },
+                    Ok(how) => {
+                        stay = settled(&marks, 1.0, &[]);
+                        Scene::Staying {
+                            tags: &stay,
+                            clear: how == "clear",
+                        }
+                    }
                     Err(_) => Scene::Marks(&marks),
                 },
             };

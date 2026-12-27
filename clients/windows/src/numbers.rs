@@ -3,9 +3,7 @@
 //! that screen capture leaves out. What a number stands for is the brain's to
 //! know.
 //!
-//! The numbers that stay on screen all the time (a setting) are quieter:
-//! [`corners`] places them, [`paint_quiet`] draws them and [`Quiet`] says when
-//! they are away.
+//! The numbers that stay on screen all the time (a setting) are in `tags`.
 
 use glider_client_core::session::NumberMark;
 
@@ -16,7 +14,7 @@ pub struct Badge {
     pub rect: [i32; 4],
 }
 
-fn apart(a: [i32; 4], b: [i32; 4]) -> bool {
+pub(crate) fn apart(a: [i32; 4], b: [i32; 4]) -> bool {
     a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
 }
 
@@ -54,109 +52,6 @@ pub fn layout(marks: &[NumberMark], size: &dyn Fn(u32) -> (i32, i32), screen: [i
     }
     out
 }
-
-/// Put each number that stays on a corner of its control, where it covers the
-/// least: inside a big control (a card, a picture, a wide field), else across
-/// the corner or beside it, clear of the other controls when there is room. A
-/// control one line high begins with its text: there it only touches the corner.
-pub fn corners(marks: &[NumberMark], size: &dyn Fn(u32) -> (i32, i32), screen: [i32; 4]) -> Vec<Badge> {
-    let boxes: Vec<[i32; 4]> = marks
-        .iter()
-        .map(|m| [m.x, m.y, m.w, m.h].map(|v| v.round() as i32))
-        .collect();
-    let holds = |out: [i32; 4], i: [i32; 4]| {
-        out[0] <= i[0] && out[1] <= i[1] && out[0] + out[2] >= i[0] + i[2] && out[1] + out[3] >= i[1] + i[3]
-    };
-    let mut out: Vec<Badge> = Vec::with_capacity(marks.len());
-    for (m, &own) in marks.iter().zip(&boxes) {
-        let (w, h) = size(m.n);
-        let [x, y, mw, mh] = own;
-        let across = (x - w / 2, y - h / 2);
-        let first = if mw >= 4 * w && mh >= 3 * h {
-            (x + 1, y + 1)
-        } else if mh < 2 * h {
-            (x - w + 3, y - h / 2)
-        } else {
-            across
-        };
-        let spots = [
-            first,
-            across,
-            (x - w - 1, y + (mh - h) / 2),
-            (x, y - h),
-            (x + mw - w / 2, y - h / 2),
-            (x + mw + 1, y + (mh - h) / 2),
-            (x, y + mh),
-        ]
-        .map(|(l, t)| {
-            [
-                l.clamp(screen[0], (screen[0] + screen[2] - w).max(screen[0])),
-                t.clamp(screen[1], (screen[1] + screen[3] - h).max(screen[1])),
-                w,
-                h,
-            ]
-        });
-        let free = |r: &[i32; 4]| out.iter().all(|b| apart(*r, b.rect));
-        // What it sits in is not in the way; its neighbours are.
-        let clear = |r: &[i32; 4]| boxes.iter().all(|&b| b == own || holds(b, own) || apart(*r, b));
-        let rect = spots
-            .iter()
-            .find(|r| free(r) && clear(r))
-            .or_else(|| spots.iter().find(|r| free(r)))
-            .unwrap_or(&spots[0]);
-        out.push(Badge { n: m.n, rect: *rect });
-    }
-    out
-}
-
-/// Whether the numbers that stay show now, and how clearly. Times in seconds.
-///
-/// A scroll takes them away at once: they would hang over the wrong controls
-/// until the brain has read the page again. The next ones bring them back, or
-/// [`Quiet::BACK_S`] when nothing moved and none come.
-#[derive(Debug, Default)]
-pub struct Quiet {
-    scrolled: Option<f64>,
-    speaks: Option<f64>,
-}
-
-impl Quiet {
-    /// Numbers that come this soon after a scroll were read during it.
-    pub const STILL_S: f64 = 0.2;
-    pub const BACK_S: f64 = 1.5;
-    /// "The user stopped speaking" can fail to come.
-    pub const SPEAKS_S: f64 = 10.0;
-
-    pub fn scroll(&mut self, now: f64) {
-        self.scrolled = Some(now);
-    }
-
-    /// New numbers came.
-    pub fn fresh(&mut self, now: f64) {
-        self.scrolled = self.scrolled.filter(|t| now - t < Self::STILL_S);
-    }
-
-    pub fn speaks(&mut self, on: bool, now: f64) {
-        self.speaks = on.then_some(now);
-    }
-
-    pub fn away(&self, now: f64) -> bool {
-        self.scrolled.is_some_and(|t| now - t < Self::BACK_S)
-    }
-
-    /// Easy to read, for a user who is saying one.
-    pub fn clear(&self, now: f64) -> bool {
-        self.speaks.is_some_and(|t| now - t < Self::SPEAKS_S)
-    }
-
-    /// Time alone may still change what shows.
-    pub fn waits(&self, now: f64) -> bool {
-        self.away(now) || self.clear(now)
-    }
-}
-
-/// How much of the page covers a number that stays: 0 is not there at all.
-pub const QUIET_ALPHA: u8 = 150;
 
 /// The part of the screen the badges cover (left, top, width, height).
 pub fn bounds(badges: &[Badge]) -> Option<[i32; 4]> {
@@ -323,34 +218,36 @@ pub fn paint_lines(px: &mut [u8], grid: &Grid, scale: f64) {
     }
 }
 
-const FILL: [f64; 3] = [51.0, 98.0, 255.0]; // Glider's orange, BGR
+pub(crate) const FILL: [f64; 3] = [51.0, 98.0, 255.0]; // Glider's orange, BGR
 const EDGE: [f64; 3] = [255.0, 255.0, 255.0];
 const INK: [f64; 3] = [25.0, 25.0, 25.0];
-const SOFT: [f64; 3] = [165.0, 165.0, 165.0];
 
 /// Paint the badges' boxes (no text) over premultiplied BGRA, top-down.
 /// Returns which pixels are fully opaque: GDI's text clears their alpha.
 pub fn paint_numbers(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64) -> Vec<bool> {
-    paint_on(px, badges, area, scale, [FILL, EDGE])
-}
-
-/// Paint the numbers that stay: dark with a light edge, for white digits; in
-/// Glider's colour while the user speaks.
-pub fn paint_quiet(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64, clear: bool) -> Vec<bool> {
-    let colours = if clear { [FILL, EDGE] } else { [INK, SOFT] };
-    paint_on(px, badges, area, scale, colours)
+    let mut opaque: Vec<bool> = px.chunks_exact(4).map(|p| p[3] == 255).collect();
+    paint_on(px, badges, area, scale, [FILL, EDGE], &mut opaque);
+    opaque
 }
 
 /// Paint a grid's letters, white, and its numbers over `px`.
 pub fn paint_grid(px: &mut [u8], grid: &Grid, scale: f64) -> Vec<bool> {
-    paint_on(px, &grid.letters, grid.area, scale, [EDGE, INK]);
+    let mut opaque = vec![false; px.len() / 4];
+    paint_on(px, &grid.letters, grid.area, scale, [EDGE, INK], &mut opaque);
     paint_numbers(px, &grid.badges, grid.area, scale)
 }
 
-/// Paint boxes in these colours: inside and edge.
-fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64, [fill, rim]: [[f64; 3]; 2]) -> Vec<bool> {
+/// Paint boxes in these colours: inside and edge. Notes the pixels they cover
+/// fully.
+pub(crate) fn paint_on(
+    px: &mut [u8],
+    badges: &[Badge],
+    area: [i32; 4],
+    scale: f64,
+    [fill, rim]: [[f64; 3]; 2],
+    opaque: &mut [bool],
+) {
     let (w, h) = (area[2], area[3]);
-    let mut opaque: Vec<bool> = px.chunks_exact(4).map(|p| p[3] == 255).collect();
     for b in badges {
         let [l, t, bw, bh] = b.rect;
         let radius = (4.0 * scale).min(bh as f64 / 2.0);
@@ -375,7 +272,6 @@ fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64, [fill, 
             }
         }
     }
-    opaque
 }
 
 #[cfg(test)]
@@ -429,77 +325,6 @@ mod tests {
             assert!(l >= 0 && t >= 0 && l + w <= 1920 && t + h <= 1080, "{b:?}");
         }
         assert_eq!(bounds(&[]), None);
-    }
-
-    #[test]
-    fn numbers_that_stay_keep_off_other_controls() {
-        // A toolbar with gaps, a wide field, and a card with a button in it.
-        let mut marks: Vec<NumberMark> = (0..12)
-            .map(|i| mark(i + 1, 40.0 + i as f64 * 60.0, 60.0, 34.0, 30.0))
-            .collect();
-        marks.push(mark(13, 40.0, 140.0, 700.0, 40.0));
-        marks.push(mark(14, 40.0, 220.0, 400.0, 300.0));
-        marks.push(mark(15, 60.0, 460.0, 90.0, 30.0));
-        let out = corners(&marks, &size, SCREEN);
-        for (i, b) in out.iter().enumerate() {
-            assert!(out[i + 1..].iter().all(|o| apart(b.rect, o.rect)), "{b:?}");
-            for m in &marks {
-                let r = [m.x as i32, m.y as i32, m.w as i32, m.h as i32];
-                let inside = b.n == 15 && m.n == 14;
-                assert!(m.n == b.n || inside || apart(b.rect, r), "{b:?} is on {m:?}");
-            }
-            // Never over the middle of its own control, where its name is.
-            let m = &marks[i];
-            let mid = [(m.x + m.w / 2.0) as i32, (m.y + m.h / 2.0) as i32, 1, 1];
-            assert!(apart(b.rect, mid), "{b:?}");
-        }
-        assert_eq!(out[13].rect[..2], [41, 221], "in the corner of a card");
-        // A link one line high: its first letter stays free.
-        let link = corners(&[mark(137, 300.0, 300.0, 60.0, 18.0)], &size, SCREEN);
-        assert!(link[0].rect[0] + link[0].rect[2] <= 303, "{link:?}");
-        // No room at all: still one number each, on the screen.
-        let crowd: Vec<NumberMark> = (0..300)
-            .map(|i| mark(i + 1, (i % 30) as f64 * 20.0, (i / 30) as f64 * 14.0, 20.0, 14.0))
-            .collect();
-        let out = corners(&crowd, &size, SCREEN);
-        assert_eq!(out.len(), 300);
-        assert!(out.iter().all(|b| b.rect[0] >= 0 && b.rect[1] >= 0));
-    }
-
-    #[test]
-    fn numbers_that_stay_go_away_while_the_page_moves() {
-        let mut q = Quiet::default();
-        assert!(!q.away(0.0) && !q.waits(0.0));
-        q.scroll(1.0);
-        q.fresh(1.1); // read while it moved
-        assert!(q.away(1.1) && q.waits(1.1));
-        q.scroll(1.2);
-        q.fresh(1.6);
-        assert!(!q.away(1.6), "the page is still and they are new");
-        // Nothing moved, at the end of a page: none come, and they are back.
-        q.scroll(5.0);
-        assert!(q.away(6.4) && !q.away(6.6));
-    }
-
-    #[test]
-    fn numbers_that_stay_are_clear_while_the_user_speaks() {
-        let mut q = Quiet::default();
-        q.speaks(true, 1.0);
-        assert!(q.clear(1.0) && q.clear(8.0) && !q.clear(12.0));
-        q.speaks(false, 2.0);
-        assert!(!q.clear(2.0));
-        let b = [Badge {
-            n: 1,
-            rect: [0, 0, 24, 14],
-        }];
-        let middle = (7 * 24 + 12) * 4;
-        let paint = |clear| {
-            let mut px = vec![0u8; 24 * 14 * 4];
-            assert!(paint_quiet(&mut px, &b, [0, 0, 24, 14], 1.0, clear)[middle / 4]);
-            px[middle..middle + 4].to_vec()
-        };
-        assert_eq!(paint(false), [25, 25, 25, 255]);
-        assert_eq!(paint(true), [51, 98, 255, 255]);
     }
 
     fn squares(region: [f64; 4], cols: u32, rows: u32) -> Vec<NumberMark> {
