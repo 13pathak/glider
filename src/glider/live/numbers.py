@@ -190,6 +190,11 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
     return Command("pick", meant(n), verb, clicks=clicks, part=part, spot=spot)
 
 
+def drops(text: str) -> bool:
+    """ "No", "cancel": words that take numbers away, and mean more elsewhere."""
+    return _DROP.fullmatch(" ".join(re.sub(r"[.!?,]+", " ", text.casefold()).split())) is not None
+
+
 _LINE = re.compile(
     r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3})(?: ?([a-d])(?: (?:the )?(.+))?)?",
     re.I,

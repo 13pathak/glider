@@ -85,6 +85,24 @@ def test_a_click_waits_for_the_end_but_is_read_by_then():
     ears(check, lambda s: "click 53 A", acts=False)
 
 
+def test_what_the_first_look_missed_is_done_after_the_second():
+    async def check(ear, talk, log):
+        ear.knows = lambda text: text == "show grid"
+        early = ear.early
+
+        async def if_known(text, started):
+            return ear.knows(text) and await early(text, started)
+
+        ear.early = if_known
+        await talk((LOUD, 0.6), (QUIET, 0.24))
+        assert log[:2] == ["read", "read"], log
+        assert log[2][:2] == ("early", "show grid")
+        await talk((QUIET, 0.6))
+        assert len(log) == 3
+
+    ears(check, lambda s: "show grid" if s > 1.05 else "show")
+
+
 def test_a_square_of_the_grid_is_read_twice():
     async def check(ear, talk, log):
         await talk((LOUD, 0.6), (QUIET, 0.6))
@@ -97,7 +115,7 @@ def test_a_square_of_the_grid_is_read_twice():
 def test_what_the_pause_did_not_tell_is_read_again_whole():
     async def check(ear, talk, log):
         await talk((LOUD, 0.6), (QUIET, 0.6))
-        assert log.count("read") == 2 and log[-1][:2] == ("whole", "shogrid")
+        assert log.count("read") == 3 and log[-1][:2] == ("whole", "shogrid")
 
     ears(check, lambda s: "shogrid", acts=False, knows=False)
 
@@ -280,6 +298,10 @@ def test_a_grid_stays_for_its_number_and_goes_for_other_words(monkeypatch):
         assert len(drawn) == 1
         await say("Show grid.", "Show grid. 53 A.")
         assert s.ran[-1].startswith("move ") and agent.board is None
+        await say("Show grid.")
+        assert await say("High grid.") and agent.board is None
+        await say("Show grid.")
+        assert not await say("Cancel.") and agent.board is None, "done, but only at the end"
         await say("Show grid.", "Show grid lines in this sheet")
         assert agent.board is None and agent._ear_did is None
         await say("Show grid.", "Show numbers")

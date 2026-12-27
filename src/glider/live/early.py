@@ -46,6 +46,9 @@ class Early:
             return ("glide", g) if g.kind in ("on", "mouse", "stop", "wait", "pace") else None
         # As if no numbers showed: "no" and "cancel" alone may go on.
         n = numbers.command(text, shown=False)
+        if n is None and a.board is not None and a.board.grid and not numbers.drops(text):
+            n = numbers.command(text, grid=True)  # "high grid"
+            n = n if n is not None and n.kind == "hide" else None
         if n is not None:
             return ("numbers", n)
         # One word may be the first of two: "next" is a scroll, "next tab" not.

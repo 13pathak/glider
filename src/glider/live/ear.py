@@ -32,8 +32,8 @@ MAX_S = 6.0
 HANGOVER_MS = 500
 LOOK_MS, ACT_MS = 120, 200
 # Live has time for extra trailing audio before the endpoint: what goes by its
-# last letter, or by a name, is read again with more of it, and so is all when
-# nothing is done early.
+# last letter, or by a name, or was no command yet ("show grid", 4 times in 28)
+# is read again with more of it, and so is all when nothing is done early.
 LIVE_PAUSE_MS = 240
 RATE = 24_000
 
@@ -220,7 +220,7 @@ class Ear:
             return  # done already, or they went on: the rest is coming
         read, text = self._read
         read = read == said.pause
-        if said.again and not (read and self.careful(text)):
+        if said.again and read and self.knows(text) and not self.careful(text):
             return
         sure = self._sure
         if not (said.ended and read and self.knows(text)):
@@ -231,7 +231,7 @@ class Ear:
                 return
             self._read = said.pause, text
         task = asyncio.current_task()
-        if said.again or not text.strip() or task is None or task.cancelling():
+        if not text.strip() or task is None or task.cancelling():
             return
         try:
             if said.ended:
