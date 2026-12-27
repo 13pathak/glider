@@ -1,15 +1,17 @@
-//! The safety check the tray's Settings open with, kept in
-//! `~/.glider/tray-settings.json`.
+//! What the tray's Settings open with, kept in `~/.glider/tray-settings.json`:
+//! the safety check, and whether numbers stay on screen.
 //!
 //! Everyone starts with Never ask, also after an update, until they pick
 //! something else: that is kept. The Drive question says when Never ask is
-//! on, before anything is done.
+//! on, before anything is done. Numbers that stay are off until the user
+//! turns them on, there or by voice.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use glider_client_core::consent;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::tray::SAFETY_CHOICES;
 
@@ -28,6 +30,9 @@ struct Stored {
     #[serde(default)]
     picked: bool,
 }
+
+/// Whether numbers stay on every control while Live runs.
+const NUMBERS: &str = "keep_numbers";
 
 /// `~/.glider/tray-settings.json`. None: no home folder.
 pub fn default_path() -> Option<PathBuf> {
@@ -73,16 +78,41 @@ fn write(path: Option<&Path>, index: usize, picked: bool) -> Result<(), String> 
         safety_check: choice.1.into(),
         picked,
     };
-    let text = serde_json::to_string_pretty(&stored).expect("a string serializes");
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(path, text))
-        .map_err(|e| {
-            format!(
-                "Glider could not keep the safety check for the next start in {}: {e}",
-                path.display()
-            )
-        })
+    let stored = serde_json::to_value(stored).expect("a string serializes");
+    change(path, stored).map_err(|e| {
+        format!(
+            "Glider could not keep the safety check for the next start in {}: {e}",
+            path.display()
+        )
+    })
+}
+
+/// Put these settings in the file and leave the others as they are.
+fn change(path: &Path, new: Value) -> std::io::Result<()> {
+    let mut all = settings(path);
+    if let Value::Object(new) = new {
+        all.extend(new);
+    }
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    std::fs::write(path, format!("{:#}", Value::Object(all)))
+}
+
+/// Everything in the file; nothing when it cannot be read.
+fn settings(path: &Path) -> Map<String, Value> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Whether numbers stay on screen while Live runs: only when the user said so.
+pub fn numbers_stay(path: Option<&Path>) -> bool {
+    path.is_some_and(|p| settings(p).get(NUMBERS) == Some(&Value::Bool(true)))
+}
+
+/// Keep that for the next start.
+pub fn keep_numbers(path: Option<&Path>, on: bool) -> Result<(), String> {
+    path.ok_or_else(|| "there is no home folder".to_string())
+        .and_then(|p| change(p, json!({ NUMBERS: on })).map_err(|e| format!("{}: {e}", p.display())))
+        .map_err(|e| format!("Glider could not keep the setting for numbers for the next start: {e}"))
 }
 
 #[cfg(test)]
@@ -137,6 +167,25 @@ mod tests {
             keep(Some(&path), index).unwrap();
             assert_eq!(started(&path), choice.1);
         }
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn numbers_stay_only_when_the_user_says_so_and_nothing_else_changes() {
+        let d = home("numbers");
+        let path = d.join(FILE);
+        assert!(!numbers_stay(Some(&path)) && !numbers_stay(None));
+        assert_eq!(started(&path), "never_ask");
+        assert!(!numbers_stay(Some(&path)));
+        keep_numbers(Some(&path), true).unwrap();
+        assert!(numbers_stay(Some(&path)));
+        assert_eq!(started(&path), "never_ask");
+        keep(Some(&path), index_of("careful").unwrap()).unwrap();
+        assert!(numbers_stay(Some(&path)), "another setting was changed");
+        keep_numbers(Some(&path), false).unwrap();
+        assert!(!numbers_stay(Some(&path)));
+        assert_eq!(started(&path), "careful");
+        assert!(keep_numbers(None, true).is_err());
         std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
     }
 

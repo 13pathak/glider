@@ -59,6 +59,7 @@ const ID_KEY: i32 = 109;
 const ID_KEY_SAVE: i32 = 110;
 const ID_KEY_REMOVE: i32 = 111;
 const ID_KEY_PAGE: i32 = 112;
+const ID_KEEP_NUMBERS: i32 = 113;
 const ID_ALLOW: i32 = 120;
 const ID_DENY: i32 = 121;
 const TIMER_CONFIRM: usize = 2;
@@ -146,6 +147,7 @@ struct Ui {
     live: HWND,
     safety: HWND,
     show_pointer: HWND,
+    keep_numbers: HWND,
     settings: HWND,
     heading: HWND,
     key_label: HWND,
@@ -496,6 +498,19 @@ fn selected_safety(ui: &Ui) -> Option<String> {
     // SAFETY: a combo box this thread owns.
     let index = unsafe { SendMessageW(ui.safety, CB_GETCURSEL, None, None) }.0;
     usize::try_from(index).ok().and_then(tray::safety_check)
+}
+
+fn checked(button: HWND) -> bool {
+    // SAFETY: a check box this thread owns.
+    unsafe { SendMessageW(button, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED
+}
+
+/// The numbers that stay were turned on or off, in Settings or by voice.
+fn numbers_kept(on: bool) {
+    log_line(tray::keep_numbers_line(on));
+    if let Err(e) = crate::kept_safety::keep_numbers(crate::kept_safety::default_path().as_deref(), on) {
+        log_line(&e);
+    }
 }
 
 fn set_running(ui: &Ui, running: bool) {
@@ -1008,6 +1023,7 @@ fn live_clicked() {
     let args = match tray::live_args(Some(&private), DRIVE_OK.get()) {
         Ok(a) => runner::Args {
             safety_check: selected_safety(&ui),
+            keep_numbers: checked(ui.keep_numbers),
             ..a
         },
         Err(e) => {
@@ -1331,6 +1347,14 @@ fn drain_worker() {
                 seconds,
                 reply,
             } => ask_user(summary, seconds, reply),
+            Worker::Pointer(PointerEvent::KeepNumbers(on)) => {
+                if let Some(ui) = UI.get() {
+                    let state = if on { BST_CHECKED } else { 0 };
+                    // SAFETY: a check box this thread owns.
+                    unsafe { SendMessageW(ui.keep_numbers, BM_SETCHECK, Some(WPARAM(state)), None) };
+                }
+                numbers_kept(on);
+            }
             Worker::Pointer(e) => super::pointer::event(e),
             Worker::Voice(reply) => {
                 let args = UI.get().and_then(|ui| {
@@ -1416,9 +1440,14 @@ extern "system" fn wndproc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ID_KEY_PAGE => open_page(saved_key::KEY_PAGE_URL),
                     ID_SHOW_POINTER if ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
                         if let Some(ui) = UI.get() {
-                            let on = SendMessageW(ui.show_pointer, BM_GETCHECK, None, None).0 as usize == BST_CHECKED;
+                            let on = checked(ui.show_pointer);
                             let running = RX.with(|rx| rx.borrow().is_some());
                             super::pointer::set_enabled(on, running);
+                        }
+                    }
+                    ID_KEEP_NUMBERS if ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED => {
+                        if let Some(ui) = UI.get() {
+                            numbers_kept(checked(ui.keep_numbers));
                         }
                     }
                     ID_SAFETY if ((wparam.0 >> 16) & 0xFFFF) as u32 == CBN_SELCHANGE => {

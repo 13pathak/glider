@@ -49,6 +49,8 @@ class Early:
         if n is None and a.board is not None and not numbers.drops(text):
             n = numbers.command(text, grid=a.board.grid is not None)  # "high grid", "high numbers"
             n = n if n is not None and n.kind == "hide" else None
+        if n is not None and (n.kind == "keep" or n.kind == "hide" and a.tags.on):
+            return None  # it changes a setting
         if n is not None:
             return ("numbers", n)
         # One word may be the first of two: "next" is a scroll, "next tab" not.

@@ -103,12 +103,28 @@ on" work here too.
 |---|---|
 | "Show numbers" | Every button, link and field gets a number. |
 | "Hide numbers" | They go away. |
+| "Always show numbers", "keep the numbers on screen" | They stay, small and faint, so "click 12" works at any time. "Hide numbers" turns this off. |
 
 | While numbers show, say | What happens |
 |---|---|
 | "Seven", "click seven" | Number 7 is clicked. |
 | "Right click seven", "double click seven" | The same with another click. |
 | "Cancel" | The numbers go away. |
+
+### Numbers that stay on screen
+
+Tick **Keep numbers on screen in Live** in **Settings**, or say "always show
+numbers". It is off until you do, and Glider remembers your choice.
+
+- The numbers are small and faint. They get clear while you speak and hide
+  while you scroll.
+- A button keeps its number for as long as it is there. What scrolls into view
+  gets new ones.
+- Say "click" with the number: "click 115". A number alone may mean something
+  else then.
+- There are none over a full-screen video or game, or while Glider scrolls by
+  itself.
+- "Hide numbers" turns them off, and "always show numbers" on again.
 
 If a number lands on something like Send, Delete or Pay that you did not ask
 for, Glider asks you to say "one" first.

@@ -124,6 +124,8 @@ pub struct FakeInput {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     /// The app instance in front (`Input::frontmost`).
     pub front: Rc<RefCell<Option<TargetBinding>>>,
+    /// It covers the whole display (`Input::full_screen`).
+    pub full_screen: Rc<RefCell<bool>>,
 }
 
 impl Input for FakeInput {
@@ -160,6 +162,9 @@ impl Input for FakeInput {
     }
     fn frontmost(&self) -> Option<TargetBinding> {
         *self.front.borrow()
+    }
+    fn full_screen(&self) -> bool {
+        *self.full_screen.borrow()
     }
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         let ups = self.held.borrow().release_events();
@@ -206,6 +211,7 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub front: Rc<RefCell<Option<TargetBinding>>>,
+    pub full_screen: Rc<RefCell<bool>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -237,6 +243,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         front: input.front.clone(),
+        full_screen: input.full_screen.clone(),
         alive: probe.alive.clone(),
     };
     (

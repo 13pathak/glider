@@ -74,6 +74,7 @@ Say **"stop"** or press **Esc twice**.
 |---|---|
 | "Show numbers" | Every button, link and field gets a number. |
 | "Hide numbers" | They go away. |
+| "Always show numbers", "keep the numbers on screen" | They stay, small and faint, so "click 12" works at any time. "Hide numbers" turns this off. |
 
 | While numbers show, say | What happens |
 |---|---|
@@ -355,8 +356,9 @@ Live turns itself off after 4 hours.
 
 - **Say "show numbers".** In Live, every button, link and field gets a
   number: say "seven" to click number 7, "right click seven", or "hide
-  numbers". When Glider is not sure which button you mean, it numbers just
-  those. Numbers work offline with a
+  numbers". To have them there all the time, tick **Keep numbers on screen
+  in Live** in **Settings** or say "always show numbers". When Glider is not
+  sure which button you mean, it numbers just those. Numbers work offline with a
   [downloaded speech model](VOICE-COMMANDS.md#faster-speech-recognition-on-windows).
 - **Press Esc twice to stop.** Glider releases any keys it holds. Moving
   the mouse or typing lets you take over.

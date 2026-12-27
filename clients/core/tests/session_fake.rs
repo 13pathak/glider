@@ -491,6 +491,58 @@ fn numbers_go_to_the_screen_and_everything_clickable_is_listed_for_them() {
 }
 
 #[test]
+fn numbers_that_stay_are_a_setting_the_user_can_change_by_voice() {
+    use glider_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
+    use glider_client_core::session::PointerEvent;
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("glider-test/0.1");
+    cfg.keep_numbers = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glider/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    assert_eq!(brain.expect("session.create")["keep_numbers"], true);
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = shown.clone();
+    c.set_pointer(Box::new(move |e| sink.borrow_mut().push(e)));
+    *h.front.borrow_mut() = Some(APP);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    // A film says so; an ordinary window says nothing.
+    for (full, said) in [(true, json!(true)), (false, Value::Null)] {
+        *h.full_screen.borrow_mut() = full;
+        brain.say("ax.query", json!({"query_id": "n", "clickable": true}));
+        c.pump(T).unwrap();
+        assert_eq!(brain.expect("ax.result")["full_screen"], said);
+    }
+    // After a scroll, Glider's own too, the screen is looked at once more.
+    let at = |kind, tag| UserEvent { kind, tag, t: 1.0 };
+    assert!(!c.screen_settled());
+    c.on_user_event(at(UserEventKind::MouseMove, 0)).unwrap();
+    std::thread::sleep(Duration::from_millis(220));
+    assert!(!c.screen_settled(), "a moved mouse changes nothing");
+    c.on_user_event(at(UserEventKind::Scroll, EVENT_TAG)).unwrap();
+    assert!(!c.screen_settled(), "it may still be moving");
+    std::thread::sleep(Duration::from_millis(220));
+    assert!(c.screen_settled() && !c.screen_settled(), "once");
+    brain.say(
+        "ink.draw",
+        json!({"shape": "numbers", "params": {"quiet": true, "marks": [[7, 0, 0, 40, 20]]}}),
+    );
+    brain.say("settings.changed", json!({"keep_numbers": false}));
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    let shown = shown.borrow();
+    assert!(matches!(&shown[0], PointerEvent::QuietNumbers(m) if m[0].n == 7));
+    assert_eq!(shown[1], PointerEvent::KeepNumbers(false));
+    c.on_user_event(at(UserEventKind::Scroll, 0)).unwrap();
+    std::thread::sleep(Duration::from_millis(220));
+    assert!(!c.screen_settled(), "off: no more looks than before");
+}
+
+#[test]
 fn a_scroll_asks_only_where_the_posts_are() {
     let (mut c, mut brain, h) = session(Mode::Drive, false);
     *h.front.borrow_mut() = Some(APP);

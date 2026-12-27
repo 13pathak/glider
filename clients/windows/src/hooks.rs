@@ -57,6 +57,19 @@ pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
     [esc(t), esc(t + 0.01)]
 }
 
+/// Page Up and Page Down.
+const VK_PAGES: [u32; 2] = [0x21, 0x22];
+
+/// The page under the numbers that stay is about to move: a turn of the wheel
+/// (Glider's own too) or a page key.
+pub fn moves_page(e: &UserEvent, vk: u32) -> bool {
+    match e.kind {
+        UserEventKind::Scroll => true,
+        UserEventKind::KeyDown { .. } => VK_PAGES.contains(&vk),
+        _ => false,
+    }
+}
+
 /// Input that stops a typed line in drive mode: a key or button press or a
 /// scroll by the user, not the agent's own tagged input. Releases and plain
 /// pointer moves do not count.
@@ -194,6 +207,16 @@ mod tests {
         assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
         assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
+    }
+
+    #[test]
+    fn a_wheel_and_the_page_keys_move_the_page() {
+        assert!(moves_page(&mouse(WM_MOUSEWHEEL, 0, 0.0).unwrap(), 0));
+        assert!(moves_page(&mouse(WM_MOUSEWHEEL, EXTRA_INFO, 0.0).unwrap(), 0));
+        assert!(moves_page(&keyboard(WM_KEYDOWN, 0x22, 0, 0.0).unwrap(), 0x22));
+        assert!(!moves_page(&keyboard(WM_KEYDOWN, 0x41, 0, 0.0).unwrap(), 0x41));
+        assert!(!moves_page(&keyboard(WM_KEYUP, 0x22, 0, 0.0).unwrap(), 0x22));
+        assert!(!moves_page(&mouse(WM_LBUTTONDOWN, 0, 0.0).unwrap(), 0));
     }
 
     #[test]

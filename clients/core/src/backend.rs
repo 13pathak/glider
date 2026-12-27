@@ -116,6 +116,11 @@ pub trait Input {
     fn frontmost(&self) -> Option<TargetBinding> {
         None
     }
+    /// The window in front covers its whole display (a film, a game, a slide
+    /// show). A maximized window does not. False: not known.
+    fn full_screen(&self) -> bool {
+        false
+    }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release
     /// all` and exit. A backend whose post fails part way through also

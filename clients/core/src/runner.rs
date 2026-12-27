@@ -43,6 +43,9 @@ pub struct Args {
     pub live: bool,
     /// `safety_check` in session.create (SAFETY_CHECKS). None: careful.
     pub safety_check: Option<String>,
+    /// `keep_numbers` in session.create: numbers stay on every control
+    /// while Live runs (a tray setting).
+    pub keep_numbers: bool,
     /// `--live-audio FILE`: a WAV file plays as the microphone in a Live
     /// run (a client that has a file microphone; Windows does), for tests.
     pub live_audio: Option<String>,
@@ -74,6 +77,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         drive_consent: false,
         live: false,
         safety_check: None,
+        keep_numbers: false,
         live_audio: None,
     };
     let mut it = args.iter();
@@ -365,6 +369,7 @@ fn run_request(
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
     cfg.safety_check = a.safety_check.clone();
+    cfg.keep_numbers = a.keep_numbers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -699,7 +704,8 @@ fn live_loop<T: Transport>(
             printed = 1;
         }
         // A frame right after an action: the model checks its result on it.
-        if acted || last_frame.elapsed() >= every {
+        // And one when the user has scrolled, for the numbers that stay.
+        if c.screen_settled() || acted || last_frame.elapsed() >= every {
             c.capture_once()?;
             last_frame = Instant::now();
         }

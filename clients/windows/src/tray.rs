@@ -101,6 +101,16 @@ pub fn safety_check(index: usize) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The setting for numbers that stay (`kept_safety::numbers_stay`).
+pub const KEEP_NUMBERS_LABEL: &str = "Keep numbers on screen in Live (say “click 12”)";
+pub fn keep_numbers_line(on: bool) -> &'static str {
+    if on {
+        "Numbers stay on screen while Live is on. Say “hide numbers” to turn this off."
+    } else {
+        "Numbers show only when you ask. Say “always show numbers” to keep them on screen."
+    }
+}
+
 /// Drive consent is session-local and separate from sharing the screen.
 pub const DRIVE_CONSENT_TITLE: &str = "Let Glider drive?";
 pub const DRIVE_CONSENT_TEXT: &str = "Glider will move your mouse and type on your keyboard. \

@@ -54,6 +54,7 @@ pub mod ev {
     pub const LIVE_STATE: &str = "live.state";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
+    pub const SETTINGS_CHANGED: &str = "settings.changed";
     pub const AX_QUERY: &str = "ax.query";
 }
 
@@ -78,7 +79,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -93,6 +94,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_STATE,
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
+    ev::SETTINGS_CHANGED,
     ev::AX_QUERY,
 ];
 
@@ -205,6 +207,9 @@ pub struct SessionCreate {
     /// anything but careful; session.created says which one applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safety_check: Option<String>,
+    /// The user's setting: numbers stay on every control while Live runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_numbers: Option<bool>,
     /// The owner proof of a client whose launcher started the brain: a
     /// fresh nonce and HMAC-SHA256(token, "glider owner app\n" + nonce).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,6 +354,9 @@ pub struct AxResult {
     /// Whether the page's selection is exactly that text now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
+    /// Answers `clickable`: the app in front covers its whole display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_screen: Option<bool>,
 }
 
 // ------------------------------------------------------------------ brain -> client
@@ -493,6 +501,7 @@ pub enum BrainEvent {
     LiveTranscript(brain::LiveTranscript),
     InkDraw(brain::InkDraw),
     LiveActivity(brain::LiveActivity),
+    SettingsChanged(brain::SettingsChanged),
     Other(String),
 }
 
@@ -525,6 +534,7 @@ impl BrainEvent {
             ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
             ev::INK_DRAW => BrainEvent::InkDraw(data(&env)?),
             ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
+            ev::SETTINGS_CHANGED => BrainEvent::SettingsChanged(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

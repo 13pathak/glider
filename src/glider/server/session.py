@@ -363,6 +363,8 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        self.keep_numbers = False  # the user's setting: numbers on screen all the time (live/tags.py)
+        self.full_screen = False  # the app in front covers the screen, by the last `clickable`
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -488,6 +490,10 @@ class Session:
             or not 0 <= displays[0]["id"] <= 0xFFFFFFFF
         ):
             raise ValueError("invalid display")
+        keep = data.get("keep_numbers")
+        if keep is not None and type(keep) is not bool:
+            raise ValueError("invalid keep_numbers")
+        self.keep_numbers = keep is True
         self.modes = MODES.intersection(modes) | {"dry-run"}
         self.consent = self.drive_consent(data.get("drive_consent"))
         self.mode = data.get("mode", "dry-run")
@@ -1799,6 +1805,7 @@ class Session:
         does something to, in frame px. None: no answer."""
         key = "ax_" + uuid.uuid4().hex
         reply = await self.request(key, "ax.query", 2.0, query_id=key, clickable=True)
+        self.full_screen = bool(reply) and reply.get("full_screen") is True
         return [e for e in reply.get("elements", []) if isinstance(e, dict)] if reply else None
 
     def reads_pages(self) -> bool:

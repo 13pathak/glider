@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "settings.changed", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -114,6 +114,7 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
+        {"if": {"properties": {"type": {"const": "settings.changed"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SettingsChanged"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
       ]
     },
@@ -150,6 +151,7 @@
         "safety_check": {"enum": ["careful", "quick_typing", "fast_model", "offline", "smooth", "never_ask"], "description": "How the safety check runs. careful (default): the configured decider. quick_typing: one plain line typed into the target app's focused, named text control gets the offline check. fast_model: the OpenAI decision model (needs an OpenAI key). offline: the offline check for every line. smooth: asks only before what cannot be taken back (a button, menu item or link named Post, Send, Delete, Pay and the like, or a button in a risky dialog; Return in a chat-like or unnamed text box); clicks on other named controls need no score, and plain typing gets quick_typing's offline check. never_ask: nothing is scored and nothing asks the user, not even posting, sending, deleting or paying; only what the rules deny is still refused. Only the app that started the brain gets anything but careful; session.created says which one applies."},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
+        "keep_numbers": {"type": "boolean", "description": "Only with the numbers capability. The user's setting: while Live runs, every control in the app in front has a small number on screen, without being asked. Absent: off. The user can change it by voice (settings.changed)."},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"glider owner app\\n\" + owner_nonce). The token itself is never sent."}
       },
@@ -356,9 +358,10 @@
         "windows": {"type": "array", "items": {"$ref": "#/$defs/Rect"}},
         "frame": {"$ref": "#/$defs/Size"},
         "spots": {"type": "array", "maxItems": 8, "description": "Only with ax.text, in answer to `text`: each place it shows, top to bottom, as one rectangle per line of it in frame pixels. Never the text itself. Absent when the app in front cannot be read this way.", "items": {"type": "array", "items": {"$ref": "#/$defs/Rect"}}},
-        "selected": {"type": "boolean", "description": "Only with `spots`: the page's selection is exactly the text asked for."}
+        "selected": {"type": "boolean", "description": "Only with `spots`: the page's selection is exactly the text asked for."},
+        "full_screen": {"type": "boolean", "description": "Only in answer to `clickable`: the app in front covers its whole display (a film, a game, a slide show), so numbers nobody asked for stay away. Absent: no."}
       },
-      "examples": [{"query_id": "ax_2", "app": null, "elements": [], "frame": [1280, 800], "spots": [[[310, 426, 859, 32], [296, 470, 112, 32]]], "selected": false}, {"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}]
+      "examples": [{"query_id": "ax_2", "app": null, "elements": [], "frame": [1280, 800], "spots": [[[310, 426, 859, 32], [296, 470, 112, 32]]], "selected": false}, {"query_id": "ax_1", "app": "FixtureApp", "elements": [{"role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "frame": [1280, 800]}, {"query_id": "ax_3", "app": null, "elements": [], "frame": [1280, 800], "full_screen": true}]
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
@@ -466,12 +469,12 @@
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
       "type": "object", "required": ["shape", "params"], "additionalProperties": false,
       "properties": {
-        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "numbers"], "description": "numbers: only with the numbers capability. params.marks is [[number, x, y, w, h], ...] in frame pixels, all the numbers on screen from now on (none: they go). With params.grid true they are the squares of a grid over the screen: each number in the middle of its square, thin lines between them; params.zoom [x, y, w, h] is then the part of the screen they divide, shown magnified over its own place, and params.parts true asks for the letters A B C D (reading order) in the middles of each square's four quarters. The client shows them where clicks pass through and screen capture does not see them."},
+        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "numbers"], "description": "numbers: only with the numbers capability. params.marks is [[number, x, y, w, h], ...] in frame pixels, all the numbers on screen from now on (none: they go). With params.grid true they are the squares of a grid over the screen: each number in the middle of its square, thin lines between them; params.zoom [x, y, w, h] is then the part of the screen they divide, shown magnified over its own place, and params.parts true asks for the letters A B C D (reading order) in the middles of each square's four quarters. With params.quiet true they are the numbers that stay on screen all the time (session.create keep_numbers): the client shows them small and see-through, takes them away while the user scrolls until the next ones come, and makes them easy to read while the user speaks. The client shows all of these where clicks pass through and screen capture does not see them."},
         "params": {"type": "object"},
         "color": {"type": "string"},
         "ttl_ms": {"type": "integer", "minimum": 0}
       },
-      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}, {"shape": "numbers", "params": {"marks": [[1, 700, 130, 68, 28], [2, 700, 170, 68, 28]]}}, {"shape": "numbers", "params": {"grid": true, "zoom": [640, 360, 160, 160], "marks": [[1, 640, 360, 80, 160], [2, 720, 360, 80, 160]]}}]
+      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}, {"shape": "numbers", "params": {"marks": [[1, 700, 130, 68, 28], [2, 700, 170, 68, 28]]}}, {"shape": "numbers", "params": {"grid": true, "zoom": [640, 360, 160, 160], "marks": [[1, 640, 360, 80, 160], [2, 720, 360, 80, 160]]}}, {"shape": "numbers", "params": {"quiet": true, "marks": [[1, 700, 130, 68, 28]]}}]
     },
     "Say": {
       "x-events": ["say"], "x-direction": "brain-to-client", "x-swift": "SayEvent",
@@ -533,6 +536,13 @@
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
       "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
       "examples": [{"who": "agent", "active": false, "interrupted": true}]
+    },
+    "SettingsChanged": {
+      "x-events": ["settings.changed"], "x-direction": "brain-to-client", "x-swift": "SettingsChanged",
+      "description": "The user changed a setting by voice. The client keeps it, shows it in its settings and sends it in the next session.create.",
+      "type": "object", "required": ["keep_numbers"], "additionalProperties": false,
+      "properties": {"keep_numbers": {"type": "boolean"}},
+      "examples": [{"keep_numbers": true}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",

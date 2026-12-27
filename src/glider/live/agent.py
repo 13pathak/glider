@@ -45,6 +45,7 @@ from .resolve import _inside as on_control
 from .resolve import click_point, describe
 from .resolve import words as resolve_words
 from .said import name_of, unsaid, unsaid_key
+from .tags import Tags
 
 DESKTOP_HELP = (
     """
@@ -117,7 +118,7 @@ An act that returns ok is done, even if the screen takes a moment to show it: ne
 
 When act is not sure which control you mean it clicks nothing and lists the real ones, e.g. @t7 button "Reply" (Ann), number 1. If the user's words settle it, act again with that ref: click @t7. If not, ask which number. Never pick just any.
 
-Numbers: act(["show numbers"]) puts a number on everything that can be clicked, only when the user says "numbers" (for "grid" it is act(["show grid"])), and act(["hide numbers"]) takes them away, only when the user asks for that. The user sees them and you do not: that is normal, never say so. When the user then says a number, act(["click number 7"]). Glider may hear the number itself and click first; then you are told it is done.
+Numbers: act(["show numbers"]) puts a number on everything that can be clicked, only when the user says "numbers" (for "grid" it is act(["show grid"])), and act(["hide numbers"]) takes them away, only when the user asks for that. When the user wants them on screen all the time: act(["always show numbers"]). They may be there already, by a setting: "click 115" is act(["click number 115"]). The user sees them and you do not: that is normal, never say so. When the user then says a number, act(["click number 7"]). Glider may hear the number itself and click first; then you are told it is done.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -232,6 +233,9 @@ HIDE_WORDS = re.compile(
 SHOW_WORDS = re.compile(r"\b(?:show|display|put|give|bring|again|refresh|redo|update|numbers|grid)\b", re.I)
 CLICK_SAID = re.compile(r"\b(?:click|tap|press|open|hit)\b", re.I)
 GRID_S = 60.0  # how long a grid stays
+KEPT = "Numbers stay on screen now. Say “click” and a number, or “hide numbers” to turn them off."
+NOT_KEPT = "Numbers are off. Say “always show numbers” to have them back."
+NUMBERS_WORD = re.compile(r"\bnumbers?\b", re.I)
 POINT_WAIT_S = 0.5  # for an app to say what is in a part that is only pointed at
 NO_MOUSE = "the mouse is used by voice only while Glider sees the whole screen and may use it"
 OFFLINE_CLICK = re.compile(r"(?:please )?(?:click|tap|press|open)(?: on)?(?: the)? ([^\"]{2,80})$", re.I)
@@ -705,6 +709,7 @@ class LiveAgent:
         self._last_act: _LastAct | None = None
         self.board: numbers.Board | None = None  # the numbers on screen now
         self._board_task: asyncio.Task | None = None
+        self.tags = Tags(self)  # the numbers that stay, by the user's setting
         # Controls to put numbers on once the act has failed, and whether the
         # user must say so before one of them is clicked.
         self._to_show: list[tuple[Found, str]] = []
@@ -798,12 +803,15 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+        if getattr(self.s, "keep_numbers", False) is True and self._numbers_ok():
+            self.tags.start()
 
     async def close(self) -> None:
         self._report_heard()
         self.closed = True
         self.cancel_tools()
         self._drop_ready()
+        await self.tags.stop()
         await self.hide_numbers()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
@@ -1364,12 +1372,25 @@ class LiveAgent:
             self._board_task.cancel()
             self._board_task = None
         if board is not None or was is not None:
+            self.tags.covered()
             await self.s.emit("ink.draw", shape="numbers", params=board.params() if board else {"marks": []})
         if board is not None:
             self._board_task = asyncio.create_task(self._keep(board))
 
     async def hide_numbers(self) -> None:
         await self._put(None)
+
+    async def keep_numbers(self, on: bool) -> None:
+        """The setting "Keep numbers on screen", by voice."""
+        if on == self.tags.on:
+            return
+        self.s.keep_numbers = on
+        if on:
+            self.tags.start()
+        else:
+            await self.tags.stop()
+        await self.s.emit("settings.changed", keep_numbers=on)
+        await self.s.emit("say", text=KEPT if on else NOT_KEPT)
 
     # ------------------------------------------------------------------- ready
     def _get_ready(self) -> None:
@@ -1556,6 +1577,13 @@ class LiveAgent:
         second after it showed them, and numbered everything anew between the
         user's "click 76" and the click."""
         board = self.board
+        if cmd.kind == "keep" or cmd.kind == "hide" and board is None and self.tags.on:
+            # It changes a setting: only by the user's own word.
+            said = lambda: f"{self._heard} {self._ear_text}"  # noqa: E731
+            await self._wait_for_words(lambda: NUMBERS_WORD.search(said()))
+            if NUMBERS_WORD.search(said()) and (cmd.kind == "keep" or HIDE_WORDS.search(said())):
+                return None
+            return f"{cmd.kind} numbers (ok, left as they are: the user did not ask for that)"
         if cmd.kind == "pick" or board is None or not (board.everything or board.grid):
             return None
         if cmd.kind == "back" and not self._unread(board):
@@ -1595,21 +1623,38 @@ class LiveAgent:
             return await self._grid(cmd, heard)
         if cmd.part:
             return failed("only the squares of a grid have letters")
-        if cmd.kind == "hide":
+        if cmd.kind == "keep":
             await self.hide_numbers()
+            await self.keep_numbers(True)
+            return f"{line} (ok, they stay on screen from now on)"
+        if cmd.kind == "hide":
+            grids = self.board is not None and self.board.grid is not None
+            await self.hide_numbers()
+            asked = heard or NUMBERS_WORD.search(f"{self._heard} {self._ear_text}")
+            if not grids and not cmd.drop and asked:
+                await self.keep_numbers(False)
             return f"{line} (ok)"
         if cmd.kind == "show":
             rows = await s.clickable()
             if not rows:
                 return failed("nothing on this screen says it can be clicked")
-            items = [(Found(*click_point(c, rows), describe(c), "ax", 0.0, element=c), "") for c in rows]
-            board = numbers.Board.of(items, s.clock.now(), s.ring.changes, everything=True, turns=self._spoken())
+            now, seen = s.clock.now(), s.ring.changes
+            if self.tags.on:  # the same numbers, easier to read
+                marks = dict(self.tags.take(rows))
+                board = numbers.Board(
+                    marks, everything=True, turns=self._spoken(), shown_at=now, read_at=now, seen=seen
+                )
+            else:
+                items = [(Found(*click_point(c, rows), describe(c), "ax", 0.0, element=c), "") for c in rows]
+                board = numbers.Board.of(items, now, seen, everything=True, turns=self._spoken())
             was = self.board
             if was is not None and was.everything and board.places() == was.places():
                 board.read_from(was)
             await self._put(board)
             return f"{line} (ok, {len(board.marks)} are on screen: wait for the user to say one)"
         board = self.board
+        if board is None and self.tags.shown:
+            return await self._tag(cmd, line, heard)
         if board is None:
             return failed("no numbers are on screen; show numbers first")
         if (board.confirm or board.everything) and not heard and self._unread(board):
@@ -1626,6 +1671,33 @@ class LiveAgent:
             await self.hide_numbers()
             return failed("it is no longer where its number was; show numbers again")
         return await self._press(now, *click_point(now, rows), verb, line, sure=not board.everything)
+
+    async def _tag(self, cmd: numbers.Command, line: str, heard: bool) -> str:
+        """Click the control that has this number all the time. The user read
+        it before they spoke: one that is newer, or is on something else by
+        now, is not the one they meant."""
+        s, n = self.s, cmd.n
+        failed = lambda why: f"{line} (error: {why})"  # noqa: E731
+        began = self._ear_from if heard else self._heard_from
+        if not heard:
+            await self._wait_for_words(lambda: numbers.says(self._words_said(), n))
+            if not numbers.says(self._words_said(), n):
+                return failed("the user must say that number themselves; ask and wait")
+        was = self.tags.marks.get(n)
+        if was is None or was.at > began:
+            return failed(f"no control has the number {n} now")
+        rows = await s.clickable()
+        if not rows:
+            return failed("the app does not say what can be clicked; try again")
+        named = cmd.raw != n and any(name_of(r).strip() == str(cmd.raw) for r in rows)
+        if named:
+            return failed(f"{cmd.raw} is a name here and sounds like {n}; say “show numbers” and its number")
+        now = self.tags.take(rows).get(n)
+        el = now.found.element if now is not None else None
+        if el is None or now.at != was.at or name_of(el) != name_of(was.found.element):
+            self.tags.stale = True
+            return failed("it is no longer where its number was; the user sees new numbers now")
+        return await self._press(el, *click_point(el, rows), cmd.verb, line)
 
     async def _press(self, el: dict | None, x: int, y: int, verb: str, line: str, sure: bool = False) -> str:
         """Click a place the user chose, `el` the control there. `sure`: they
@@ -2222,7 +2294,10 @@ class LiveAgent:
         if (ask := self._glide_ask(text)) is not None:
             return "glide", ask
         board = self.board
-        cmd = numbers.command(text, shown=board is not None, grid=board is not None and board.grid is not None)
+        tags = board is None and self.tags.shown
+        cmd = numbers.command(
+            text, shown=board is not None or tags, grid=board is not None and board.grid is not None, always=tags
+        )
         if cmd is not None:
             return "number", cmd
         if s.platform == "windows" and (ask := desktops.command(text)) is not None:
@@ -2335,6 +2410,8 @@ class LiveAgent:
             shown = self.board
             if shown is not None and (shown.read_at if ask.kind == "pick" else shown.shown_at) > started:
                 return  # the model was quicker
+            if shown is None and ask.kind == "pick" and self.last_act_t is not None and self.last_act_t >= started:
+                return  # the same, on the numbers that stay
             self._ear_did = s.clock.now()
             with s.live_turn() as held:
                 status = await self._number(ask, heard=True) if held else "busy: another action is running"

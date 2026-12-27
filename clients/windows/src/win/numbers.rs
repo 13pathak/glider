@@ -1,9 +1,12 @@
 //! The "show numbers" and "show grid" window (`crate::numbers` lays them out): one
 //! layered window over all of them, topmost, never activated, every click
 //! let through, and left out of screen capture (numbers Windows will not
-//! hide from capture are never shown). Runs on the tray's UI thread.
+//! hide from capture are never shown). Runs on the tray's UI thread. The
+//! numbers that stay all the time (`show_quiet`) use the same window.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Instant;
 
 use glider_client_core::session::NumberMark;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -18,10 +21,38 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-use crate::numbers::{self, Badge, Grid};
+use crate::numbers::{self, Badge, Grid, Quiet};
 
 thread_local! {
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    static STAYING: RefCell<Option<Staying>> = const { RefCell::new(None) };
+}
+
+/// The numbers that stay on screen, while the window shows them.
+struct Staying {
+    marks: Vec<NumberMark>,
+    scale: f64,
+    quiet: Quiet,
+    start: Instant,
+    /// How they were last drawn (clear or not); None: they are away.
+    drawn: Option<bool>,
+}
+
+/// The window, while numbers stay on it: the hook thread posts to it.
+static LISTENS: AtomicIsize = AtomicIsize::new(0);
+const WM_PAGE_MOVES: u32 = WM_APP + 1;
+const TIMER: usize = 1;
+const TICK_MS: u32 = 150;
+
+/// The user scrolls (called on the hook thread, for every turn of the wheel).
+pub fn page_moves() {
+    let hwnd = LISTENS.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        // SAFETY: posting to a window handle; a stale one just fails.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_PAGE_MOVES, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// Register the class and create the (hidden) window, once, with the tray.
@@ -68,6 +99,9 @@ const LETTER: f64 = 11.5;
 enum Scene<'a> {
     /// Numbers beside their controls.
     Marks(&'a [NumberMark]),
+    /// The numbers that stay, on their controls' corners; `clear`: easy to
+    /// read, for a user who is speaking.
+    Staying { marks: &'a [NumberMark], clear: bool },
     /// Numbered squares; `zoom`: the part of the screen they divide, magnified;
     /// `parts`: their quarters lettered.
     Squares {
@@ -82,11 +116,101 @@ pub fn show(marks: &[NumberMark], scale: f64) {
     if marks.is_empty() {
         return hide();
     }
+    stay_no_more();
     put(Scene::Marks(marks), scale);
+}
+
+/// Show exactly these numbers all the time, faintly; none hides the window.
+pub fn show_quiet(marks: Vec<NumberMark>, scale: f64) {
+    if marks.is_empty() {
+        return hide();
+    }
+    STAYING.with(|s| {
+        let mut s = s.borrow_mut();
+        let was = s.take();
+        let mut now = match was {
+            // Drawn already: nothing to do but to bring them back.
+            Some(was) if was.marks == marks && was.scale == scale => was,
+            Some(was) => Staying {
+                marks,
+                scale,
+                drawn: None,
+                ..was
+            },
+            None => Staying {
+                marks,
+                scale,
+                quiet: Quiet::default(),
+                start: Instant::now(),
+                drawn: None,
+            },
+        };
+        let t = now.start.elapsed().as_secs_f64();
+        now.quiet.fresh(t);
+        *s = Some(now);
+    });
+    if let Some(hwnd) = WINDOW.with(|v| *v.borrow()) {
+        LISTENS.store(hwnd.0 as isize, Ordering::Relaxed);
+    }
+    update();
+}
+
+/// The user began or stopped speaking to Live.
+pub fn hearing(active: bool) {
+    change(|q, now| q.speaks(active, now));
+}
+
+fn change(f: impl FnOnce(&mut Quiet, f64)) {
+    let any = STAYING.with(|s| {
+        s.borrow_mut().as_mut().is_some_and(|s| {
+            let now = s.start.elapsed().as_secs_f64();
+            f(&mut s.quiet, now);
+            true
+        })
+    });
+    if any {
+        update();
+    }
+}
+
+/// Draw the numbers that stay, or take them away, when that has changed.
+fn update() {
+    let Some(hwnd) = WINDOW.with(|v| *v.borrow()) else {
+        return;
+    };
+    STAYING.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(s) = s.as_mut() else { return };
+        let now = s.start.elapsed().as_secs_f64();
+        let wanted = (!s.quiet.away(now)).then(|| s.quiet.clear(now));
+        // SAFETY: this thread's window and its timer.
+        unsafe {
+            if wanted != s.drawn {
+                match wanted {
+                    Some(clear) => put(Scene::Staying { marks: &s.marks, clear }, s.scale),
+                    None => {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
+                s.drawn = wanted;
+            }
+            if s.quiet.waits(now) {
+                SetTimer(Some(hwnd), TIMER, TICK_MS, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), TIMER);
+            }
+        }
+    });
+}
+
+fn stay_no_more() {
+    LISTENS.store(0, Ordering::Relaxed);
+    STAYING.with(|s| *s.borrow_mut() = None);
 }
 
 /// Show a grid of numbered squares in place of any numbers.
 pub fn show_grid(cells: &[NumberMark], zoom: Option<[f64; 4]>, parts: bool, scale: f64) {
+    stay_no_more();
     put(Scene::Squares { cells, zoom, parts }, scale);
 }
 
@@ -97,7 +221,8 @@ fn put(scene: Scene, scale: f64) {
     // SAFETY: this thread's window, and GDI objects made and freed here.
     unsafe {
         if draw(hwnd, scene, scale).is_none() {
-            return hide();
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            return;
         }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(
@@ -113,6 +238,7 @@ fn put(scene: Scene, scale: f64) {
 }
 
 pub fn hide() {
+    stay_no_more();
     if let Some(hwnd) = WINDOW.with(|v| *v.borrow()) {
         // SAFETY: this thread's window.
         unsafe {
@@ -149,10 +275,15 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
             return None;
         }
         // A square has room for a number that is read from further away.
-        let points = if matches!(scene, Scene::Squares { .. }) {
-            15.0
-        } else {
-            11.5
+        let (points, pad) = match scene {
+            Scene::Squares { .. } => (15.0, 7.0),
+            Scene::Marks(_) => (11.5, 7.0),
+            Scene::Staying { .. } => (10.0, 5.0),
+        };
+        // Some(clear) for the numbers that stay.
+        let quiet = match scene {
+            Scene::Staying { clear, .. } => Some(clear),
+            _ => None,
         };
         let make = |points: f64| {
             CreateFontW(
@@ -178,7 +309,8 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
         let size = |n: u32| {
             let mut s = SIZE::default();
             let _ = GetTextExtentPoint32W(dc, &text(n), &mut s);
-            (s.cx + (7.0 * scale) as i32, s.cy + (1.0 * scale) as i32)
+            let tall = if quiet.is_some() { 0.0 } else { 1.0 };
+            (s.cx + (pad * scale) as i32, s.cy + (tall * scale) as i32)
         };
         let letter = ((15.0 * scale).round() as i32, (15.0 * scale).round() as i32);
         let whole = [
@@ -189,6 +321,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
         ];
         let (badges, grid): (Vec<Badge>, Option<Grid>) = match scene {
             Scene::Marks(marks) => (numbers::layout(marks, &size, whole), None),
+            Scene::Staying { marks, .. } => (numbers::corners(marks, &size, whole), None),
             Scene::Squares { cells, zoom, parts } => {
                 let at = zoom.unwrap_or_else(|| {
                     let c = &cells[cells.len() / 2];
@@ -236,15 +369,17 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                     pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
                 }
             }
-            let opaque = match &grid {
-                Some(g) => {
+            let opaque = match (&grid, quiet) {
+                (Some(g), _) => {
                     numbers::paint_lines(pixels, g, scale);
                     numbers::paint_grid(pixels, g, scale)
                 }
-                None => numbers::paint_numbers(pixels, &badges, area, scale),
+                (None, Some(clear)) => numbers::paint_quiet(pixels, &badges, area, scale, clear),
+                (None, None) => numbers::paint_numbers(pixels, &badges, area, scale),
             };
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0x0010_0C0A));
+            let ink = if quiet == Some(false) { 0x00FF_FFFF } else { 0x0010_0C0A };
+            SetTextColor(dc, COLORREF(ink));
             let write = |rect: [i32; 4], mut text: Vec<u16>| {
                 let [l, t, w, h] = rect;
                 let mut r = RECT {
@@ -274,7 +409,11 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: if quiet == Some(false) {
+                    numbers::QUIET_ALPHA
+                } else {
+                    255
+                },
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let shown = UpdateLayeredWindow(
@@ -305,6 +444,14 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_PAGE_MOVES => {
+            change(|q, now| q.scroll(now));
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER => {
+            update();
+            LRESULT(0)
+        }
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         // SAFETY: the default handling for this thread's window.
@@ -361,7 +508,14 @@ pub(crate) mod tests {
                     zoom,
                     parts: zoom.is_none(),
                 },
-                Err(_) => Scene::Marks(&marks),
+                // GLIDER_NUMBERS_QUIET: "clear", or anything else for faint.
+                Err(_) => match std::env::var("GLIDER_NUMBERS_QUIET") {
+                    Ok(how) => Scene::Staying {
+                        marks: &marks,
+                        clear: how == "clear",
+                    },
+                    Err(_) => Scene::Marks(&marks),
+                },
             };
             draw(WINDOW.with(|v| v.borrow().unwrap()), scene, 1.0).unwrap();
             println!("{} drawn in {} ms", marks.len(), t.elapsed().as_millis());
@@ -448,6 +602,19 @@ pub(crate) mod tests {
             GetWindowDisplayAffinity(hwnd, &mut affinity).unwrap();
             assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
             show(&[], 1.0);
+            assert!(!IsWindowVisible(hwnd).as_bool());
+            // Those that stay go at once when the page moves, and come back
+            // with the next ones.
+            let stay = || show_quiet(vec![mark(7, 300.0), mark(12, 500.0)], 1.0);
+            stay();
+            assert!(IsWindowVisible(hwnd).as_bool());
+            SendMessageW(hwnd, WM_PAGE_MOVES, None, None);
+            stay();
+            assert!(!IsWindowVisible(hwnd).as_bool(), "read while it moved");
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            stay();
+            assert!(IsWindowVisible(hwnd).as_bool());
+            show_quiet(Vec::new(), 1.0);
             assert!(!IsWindowVisible(hwnd).as_bool());
         }
     }
