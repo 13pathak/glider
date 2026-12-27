@@ -300,6 +300,8 @@ def test_a_grid_stays_for_its_number_and_goes_for_other_words(monkeypatch):
         assert s.ran[-1].startswith("move ") and agent.board is None
         await say("Show grid.")
         assert await say("High grid.") and agent.board is None
+        await say("Show numbers.")
+        assert await say("High numbers.") and agent.board is None
         await say("Show grid.")
         assert not await say("Cancel.") and agent.board is None, "done, but only at the end"
         await say("Show grid.", "Show grid lines in this sheet")

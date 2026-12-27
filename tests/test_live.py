@@ -1517,6 +1517,33 @@ def test_live_does_not_run_the_same_act_twice_before_the_user_speaks():
     asyncio.run(run())
 
 
+def test_a_refused_line_between_does_not_let_the_same_act_run_again():
+    """Ctrl+W, a line that is refused before anything runs, and Ctrl+W again
+    closed a second tab for one request."""
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        s.live_act = AsyncMock(return_value=["press ctrl+w (ok)"])
+        close, unclear = ["press ctrl+w"], ["shut the tab"]
+        assert (await agent.tool_act(close))["done"]
+        for _ in range(2):  # a refused line itself may be tried again
+            out = await agent.tool_act(unclear)
+            assert not out["ok"] and not out.get("repeat")
+        assert (await agent.tool_act(close))["repeat"]
+        s.live_act.assert_awaited_once()
+        # Once something else ran, the page is another one.
+        assert (await agent.tool_act(["press ctrl+t"]))["done"]
+        assert (await agent.tool_act(close))["done"]
+        # And the user may ask for the next tab.
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("activity", active=False))
+        assert (await agent.tool_act(close))["done"]
+        assert s.live_act.await_count == 4
+
+    asyncio.run(run())
+
+
 def test_act_lines_compare_by_words_and_case():
     from glider.live.agent import act_key
 
