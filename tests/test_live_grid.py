@@ -42,6 +42,8 @@ def test_the_grid_is_asked_for():
         "grid on",
         "Show great.",
         "Show good",
+        "So grid.",
+        "Show greed",
     ):
         assert command(heard, shown=False) == Command("grid"), heard
     for heard in ("High grid.", "Hybrid"):

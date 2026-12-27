@@ -14,6 +14,7 @@ from test_live_scroll import POSTS, Site, on
 
 from glider.live import learned
 from glider.live.agent import EAR_DID
+from glider.live.base import LiveEvent
 from glider.live.ear import RATE, Ear
 from glider.live.learned import PHRASES, Learned, Lesson, learnable
 
@@ -485,5 +486,71 @@ def test_what_the_model_understood_twice_is_learned(monkeypatch):
         agent.ear.started_t += 1
         agent._notice("scroll down")
         assert "scroll town" not in agent.learned.seen
+
+    live(check)
+
+
+# ------------------------------------------------------------------ "show grid"
+async def hears_live(agent, *parts):
+    """The online model writes down what the user says."""
+    for i, text in enumerate(parts):
+        await agent._on_event(LiveEvent("transcript_in", text=text, final=i == len(parts) - 1))
+    await asyncio.sleep(0.05)
+
+
+async def talks(agent, s, pc):
+    """The user speaks, and this computer writes `pc`, no command."""
+    await asyncio.sleep(0.03)
+    t = agent.ear.started_t = s.clock.now()
+    agent.ear.starts += 1
+    await agent._on_event(LiveEvent("activity", active=True))
+    await agent._heard_here(pc, t)
+
+
+def test_the_models_transcript_is_enough_for_a_grid(monkeypatch):
+    async def check(s, agent):
+        screen(monkeypatch, s)
+        speaks(agent, s)
+        for pc in ("Sure, good.", "So good."):  # as in the log of 27 Dec 2026
+            await talks(agent, s, pc)
+            await hears_live(agent, "Show", " grid.")
+            assert agent.board.grid, pc
+            assert (await agent.tool_act(["show numbers"]))["note"] == EAR_DID and agent.board.grid
+            await agent.hide_numbers()
+        # Numbers show, and a grid is asked for.
+        await talks(agent, s, "Show numbers")
+        assert agent.board.everything
+        await talks(agent, s, "So good.")
+        await hears_live(agent, "Show grid")
+        assert agent.board.grid
+
+    live(check)
+
+
+def test_a_transcript_that_goes_on_takes_the_grid_away(monkeypatch):
+    async def check(s, agent):
+        screen(monkeypatch, s)
+        speaks(agent, s)
+        await talks(agent, s, "sure")
+        await hears_live(agent, "Show grid", " lines in this sheet")
+        assert agent.board is None and agent._ear_did is None, "the model does it"
+        # Done here already: not a second time.
+        drawn = picture(s)
+        await talks(agent, s, "Show grid.")
+        await hears_live(agent, "Show grid.")
+        assert len(drawn) == 1
+
+    live(check)
+
+
+def test_show_numbers_for_a_grid_shows_the_grid(monkeypatch):
+    async def check(s, agent):
+        screen(monkeypatch, s)
+        for said, line, grid in (("Show grid.", "show numbers", True), ("can you show me that grid thing", "show numbers", True),
+                                 ("show numbers", "show grid", False), ("show the numbers in the grid", "show numbers", False)):  # fmt: skip
+            await agent.hide_numbers()
+            says(agent, said)
+            assert (await agent.tool_act([line]))["ok"]
+            assert bool(agent.board.grid) is grid, said
 
     live(check)

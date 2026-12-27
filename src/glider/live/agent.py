@@ -70,7 +70,7 @@ To move the mouse by a direction, with nothing named to move it to, as lines of 
     cursor right    cursor left a little    cursor up a lot    cursor far right    cursor top left corner    cursor center    cursor down 200 pixels
   Once for each request. move @"target" is for a thing on the screen.
 To click where the mouse is ("click here"): click here    double click here    right click here
-When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47B (they read it out: the mouse goes there)    grid 47B top left (they name a point of it: top left, top, middle, bottom right ...)    click number 47B (they say click too)    click number 47B top left    grid 47 (a number alone: that square opens)    grid back    hide grid
+A grid is not the numbers: when the user says "grid", send show grid, never show numbers. They see its squares, you do not: show grid    grid 47B (they read it out: the mouse goes there)    grid 47B top left (they name a point of it: top left, top, middle, bottom right ...)    click number 47B (they say click too)    click number 47B top left    grid 47 (a number alone: that square opens)    grid back    hide grid
 When the user asks you to learn, train or teach their voice: learn my voice
 """
     if sys.platform == "win32"
@@ -115,7 +115,7 @@ An act that returns ok is done, even if the screen takes a moment to show it: ne
 
 When act is not sure which control you mean it clicks nothing and lists the real ones, e.g. @t7 button "Reply" (Ann), number 1. If the user's words settle it, act again with that ref: click @t7. If not, ask which number. Never pick just any.
 
-Numbers: act(["show numbers"]) puts a number on everything that can be clicked, only when the user asks for numbers, and act(["hide numbers"]) takes them away, only when the user asks for that. The user sees them and you do not: that is normal, never say so. When the user then says a number, act(["click number 7"]). Glider may hear the number itself and click first; then you are told it is done.
+Numbers: act(["show numbers"]) puts a number on everything that can be clicked, only when the user says "numbers" (for "grid" it is act(["show grid"])), and act(["hide numbers"]) takes them away, only when the user asks for that. The user sees them and you do not: that is normal, never say so. When the user then says a number, act(["click number 7"]). Glider may hear the number itself and click first; then you are told it is done.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -743,6 +743,7 @@ class LiveAgent:
         self.glide: glide.Glide | None = None  # "keep scrolling", while it runs or waits
         self._glide_task: asyncio.Task | None = None
         self._glide_told = False
+        self._by_words: tuple[int, asyncio.Task] | None = None  # the turn whose transcript showed a grid
         self._paced = -1  # `_spoken()` when the model last made it faster or slower
         self._heard_from = float("inf")  # when the speech `_heard` holds began
         self._ear_from = float("inf")
@@ -976,6 +977,7 @@ class LiveAgent:
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             self._heard = (self._heard + " " + ev.text)[-600:]
             self._words_changed.set()
+            self._grid_by_words()
             # Not a reason to allow a repeat: the transcript can arrive seconds
             # after the user stopped talking. Speech itself (activity) is.
             if ev.final and self.duplex and is_stop(ev.text):
@@ -1476,14 +1478,71 @@ class LiveAgent:
         heard = self._heard if self._heard_from > t else ""
         return f"{heard} {self._ear_text if self._ear_from > t else ''}"
 
-    async def _wait_for_words(self, ready) -> None:
+    async def _wait_for_words(self, ready, wait_s: float = WORDS_WAIT / 10) -> None:
         """Wake as soon as either transcript supplies the missing words.
         Keep the same deadline even if more fragments keep arriving."""
         with contextlib.suppress(TimeoutError):
-            async with asyncio.timeout(WORDS_WAIT / 10):
+            async with asyncio.timeout(wait_s):
                 while not ready():
                     self._words_changed.clear()
                     await self._words_changed.wait()
+
+    async def _as_said(self, cmd: numbers.Command) -> numbers.Command:
+        """The model's `show numbers` and `show grid`, by the user's words. On
+        27 Dec 2026 it wrote down "Show grid" 7 times and sent `show numbers`."""
+        if cmd.kind not in ("show", "grid"):
+            return cmd
+        if self._turns:
+            await self._wait_for_words(lambda: self._heard.strip(), 0.3)
+        said = numbers.command(self._heard, shown=False)
+        if said is not None and said.kind in ("show", "grid"):
+            return said
+        grid, all_ = re.search(r"\bgrid\b", self._heard, re.I), re.search(r"\bnumber", self._heard, re.I)
+        if bool(grid) == bool(all_):
+            return cmd
+        return numbers.Command("grid" if grid else "show")
+
+    def _grid_by_words(self) -> None:
+        """The model's transcript says "show grid": that is enough. Its call
+        comes later, and may be another one. When more words follow, the grid
+        goes again and the model does what they say."""
+        said = numbers.command(self._heard, shown=False)
+        asks = said is not None and said.kind == "grid"
+        if self._by_words is not None and self._by_words[0] == self._turns:
+            if not asks:
+                turn, showing = self._by_words
+                self._by_words = (turn - 1, showing)
+                self._run_by_words(self._ungrid(showing))
+        elif asks and self.ear is not None and self._numbers_ok() and not self._ear_was_first():
+            began = self._heard_from
+            self._by_words = (self._turns, self._run_by_words(self._show_by_words(said, began)))
+
+    def _run_by_words(self, work) -> asyncio.Task:
+        task = asyncio.create_task(work)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    async def _show_by_words(self, cmd: numbers.Command, began: float) -> bool:
+        async with self.act_lock:
+            shown = self.board
+            if self.closed or self.heard_stop or self._ear_was_first() or self.lesson is not None:
+                return False
+            if shown is not None and shown.grid and shown.shown_at > began:
+                return False  # it is there already
+            with self.s.live_turn() as held:
+                if not held:
+                    return False
+                self._ear_did = self.s.clock.now()
+                status = await self._number(cmd, heard=True)
+            self._ear_did = None if act_failed(status) else self.s.clock.now()
+        self._log_number(cmd, "words", status, began if began != float("inf") else None)
+        return not act_failed(status)
+
+    async def _ungrid(self, showing: asyncio.Task) -> None:
+        if await showing and self.board is not None and self.board.grid:
+            self._ear_did = None
+            await self.hide_numbers()
 
     async def _not_asked(self, cmd: numbers.Command) -> str | None:
         """The model's `show` or `hide` when the user did not ask for it: what
@@ -2368,7 +2427,7 @@ class LiveAgent:
 
     def _log_number(self, cmd: numbers.Command, by: str, status: str, started: float | None = None) -> None:
         why = {"fail": fail_kind(status)} if act_failed(status) else {}
-        if by == "model" and not why and cmd.kind in NUMBER_PHRASES:
+        if by in ("model", "words") and not why and cmd.kind in NUMBER_PHRASES:
             self._notice(NUMBER_PHRASES[cmd.kind])
         self._log_here(
             "live_number", not why, by, started, kind=cmd.kind, **why, **({"how": self._snapped} if cmd.part else {})
@@ -2857,6 +2916,7 @@ class LiveAgent:
                         done.append(f"{line} (ok, Glider asks for the words itself: say nothing)")
                         continue
                     if cmd := numbers.line(line):
+                        cmd = await self._as_said(cmd)
                         status = await self._not_asked(cmd)
                         if status is not None:
                             done.append(status)
