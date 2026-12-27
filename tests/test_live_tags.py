@@ -337,6 +337,18 @@ def test_a_number_that_does_not_show_is_not_clicked_until_it_does():
     staying(check, [*BAR, *(dict(r, y=r["y"] + 100) for r in NEWS)], on=False)
 
 
+def test_a_click_is_not_lost_after_a_wrong_early_guess():
+    async def check(s, agent):
+        t = s.clock.now()
+        assert await agent.early.heard("show numbers", t) and agent.board is not None
+        assert not await agent.early.went_on("click two", t)
+        assert agent.board is None and agent.tags.shown and [m[0] for m in s.drawn[-1]] == [1, 2, 3, 4]
+        await agent._heard_here("click two", t)
+        assert s.ran == ["click 350 215"]
+
+    staying(check)
+
+
 def test_the_model_clicks_only_a_number_the_user_said():
     async def check(s, agent):
         says(agent, "open the second story")

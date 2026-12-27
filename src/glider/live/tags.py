@@ -247,6 +247,11 @@ class Tags:
             await self._draw({})
         self.covered()
 
+    async def back(self) -> None:
+        """What covered them was a mistake: the same ones, until they are read again."""
+        if self.on and self.agent.board is None:
+            await self._draw(self.marks)
+
     async def _draw(self, marks: dict[int, Mark]) -> None:
         self.shown = bool(marks)
         seen = [m for m in marks.values() if not m.aside]

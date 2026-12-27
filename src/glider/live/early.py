@@ -30,6 +30,7 @@ class _Done:
     ask: Any
     acted: bool = False  # by us: the model may have been quicker
     act_t: float | None = None  # when something was last done before it
+    tags: bool = False  # the numbers that stay were on screen
 
 
 class Early:
@@ -67,7 +68,7 @@ class Early:
             return False
         if self.done is not None and self.done.started == started:
             return False  # more of the same utterance: its end tells what is left to do
-        done = self.done = _Done(started, text, *ask, act_t=a.last_act_t)
+        done = self.done = _Done(started, text, *ask, act_t=a.last_act_t, tags=a.tags.shown)
         t = a.s.clock.now()
         a._ear_status = ""
         await a._heard_here(text, started, early=True)
@@ -125,6 +126,8 @@ class Early:
         if done.kind == "numbers":
             if done.ask.kind != "hide":
                 await a.hide_numbers()
+                if done.tags:
+                    await a.tags.back()  # "click two" may be what was meant
         elif done.kind == "glide":
             if done.ask.kind in ("on", "mouse"):
                 await a._end_glide()
