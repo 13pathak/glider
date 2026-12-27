@@ -193,6 +193,7 @@ SEVERAL = re.compile(
 )
 ONE_CLICK_WORDS = 7
 CLICKED_ONCE = "Not clicked: the one click the user asked for is done. End your turn and wait for them."
+PACED_ONCE = "Not changed again: one step for one request. End your turn and wait for the user."
 CLICK_VERBS = ("click", "double", "rightclick")
 # A name, then words outside its quotes: `click @"Save" button`.
 AFTER_NAME = re.compile(r'^((?:click|double|rightclick|move)\s+)@"([^"]+)"[\s,]+([^\W\d_][^"@=#]{0,60}?)[.,;]?$', re.I)
@@ -707,6 +708,7 @@ class LiveAgent:
         self.glide: glide.Glide | None = None  # "keep scrolling", while it runs or waits
         self._glide_task: asyncio.Task | None = None
         self._glide_told = False
+        self._paced = -1  # `_spoken()` when the model last made it faster or slower
         self._heard_from = float("inf")  # when the speech `_heard` holds began
         self._ear_from = float("inf")
         self._clicked = -1  # how often the user had spoken when the model last clicked
@@ -1928,7 +1930,16 @@ class LiveAgent:
             out = await self.tool_act(rest)
             if not out.get("ok"):
                 return out
-        status = await self._glide(asks[-1], "model")
+        ask = asks[-1]
+        if ask.pace:
+            # One "faster" is one step. The model can send it many times over,
+            # and "slower" then takes as many to change anything.
+            if self._paced == self._spoken():
+                if ask.kind == "pace":
+                    return {**out, "repeat": True, "note": PACED_ONCE}
+                ask = replace(ask, pace=0)
+            self._paced = self._spoken()
+        status = await self._glide(ask, "model")
         out["done"] = [*out.get("done", []), status]
         if act_failed(status):
             return {**out, "ok": False, "error": status}
@@ -2554,7 +2565,7 @@ class LiveAgent:
                 return skipped
             if self._one_click_done(batch):
                 return {"ok": True, "done": [], "repeat": True, "note": CLICKED_ONCE}
-            self._last_act = None  # a failure or cancellation must allow a retry
+            last, self._last_act = self._last_act, None  # a failure or cancellation must allow a retry
             self._scroll_px = LITTLE_SCROLL_PX if one and LITTLE_SCROLL.search(self._heard) else PAGE_SCROLL_STEP_PX
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
@@ -2627,6 +2638,8 @@ class LiveAgent:
                             return {"ok": False, "done": done, "error": status}
                         continue
                     if why := await self._guard_key(line):
+                        if not done:
+                            self._last_act = last
                         return {"ok": False, "done": done, "error": why}
                     if (m := SELECT_TEXT.match(line.strip())) and self._drags_text():
                         status = await self._select(
@@ -2640,6 +2653,10 @@ class LiveAgent:
                         continue
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
+                        if not done:
+                            # Nothing ran, so the act before it is still the last one: Ctrl+W, a
+                            # line that is refused, and Ctrl+W again would close a second tab.
+                            self._last_act = last
                         await self._show_offered()
                         return {"ok": False, "done": done, "error": err}
                     if self.board is not None and not line.lower().startswith("wait"):

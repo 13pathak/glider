@@ -166,6 +166,27 @@ def test_faster_and_slower(monkeypatch):
     live(check)
 
 
+def test_the_model_changes_the_pace_once_for_one_request(monkeypatch):
+    async def check(s, agent):
+        on(monkeypatch, s, agent, Site())
+        agent.ear = None
+        says(agent, "keep scrolling")
+        assert (await agent.tool_act(["keep scrolling down"]))["ok"] and agent.glide.pace == 0
+        says(agent, "faster")
+        assert not (await agent.tool_act(["scroll faster"])).get("repeat")
+        for _ in range(9):
+            assert (await agent.tool_act(["scroll faster"]))["repeat"]
+        assert agent.glide.pace == 1
+        says(agent, "slower")
+        assert (await agent.tool_act(["scroll slower"]))["ok"] and agent.glide.pace == 0
+        says(agent, "keep scrolling slowly")
+        for _ in range(3):
+            assert (await agent.tool_act(["keep scrolling slowly"]))["ok"]
+        assert agent.glide.pace == -1
+
+    live(check)
+
+
 def test_a_feed_stops_at_each_post_until_its_end(monkeypatch):
     async def check(s, agent):
         site = Site(POSTS, 66)
