@@ -19,7 +19,7 @@ from .. import draw, instant, web_targets
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
-from ..audio.early import EarlyTranscriber, early_enabled
+from ..audio.early import ON_DEVICE_PAUSE_MS, EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -655,6 +655,8 @@ class Session:
                 if not early_enabled(self.cfg):
                     return
                 self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                if local_speech.is_local(self.cfg.stt):
+                    self.early.pause_ms = ON_DEVICE_PAUSE_MS
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -696,6 +698,14 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
+    def _short_command(self, text: str) -> bool:
+        """Keep dictated text, names, addresses and general requests on the
+        full recording. Parsing here never authorizes an action."""
+        if is_stop(text) or instant.browser_shortcut(text):
+            return True
+        intent = instant.match(text, platform=self.platform, last_scroll=self.last_scroll, now=self.clock.now())
+        return intent is not None and intent.kind in ("scroll", "press", "click", "repeat")
+
     async def listen(self, pcm, early=None, transcript: str | None = None):
         try:
             failure = None
@@ -703,7 +713,8 @@ class Session:
             if text is None and early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
-                text = await early.take()
+                check = self._short_command if local_speech.is_local(self.cfg.stt) else None
+                text = await early.take(total_bytes=len(pcm), accept=check)
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
@@ -1205,6 +1216,11 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+            # Full-screen Windows deliberately omits the foreground app name.
+            # Query inside the task, leaving receive() free for the reply and Stop.
+            if user and not app and self.capture_mode == "screen" and self.web_controls(mode or self.mode):
+                if shortcut := instant.browser_shortcut(text):
+                    return self.start_instant(text, shortcut, mode, decider, user=user)
             if self.web_controls(mode or self.mode) and (request := web_targets.request(text)):
                 return self.start_instant(text, request, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
@@ -1428,6 +1444,13 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
+    async def _plan_desktop(self, t, decider):
+        """A browser shortcut or control was not verified. Nothing ran."""
+        self.require_key(self.cfg.provider)
+        if scripted(self.cfg.provider) and not self.scripted_ok(self.mode):
+            raise DryRunOnly() from None
+        return await self.plan(self.brain(decider=decider, planning=True), t)
+
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
@@ -1444,6 +1467,17 @@ class Session:
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Glider needs Screen Recording to act.")
                 await self.publish_tasks()
+                if intent.kind == "browser_press":
+                    # One document and an address field outside it. An input
+                    # named "Address" on the page is not a browser toolbar.
+                    browser = False
+                    with suppress(instant.InstantError, TimeoutError):
+                        async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
+                            browser = len((await self.web_page(["address"])).addresses) == 1
+                    if not browser:
+                        status = "desktop"
+                        return await self._plan_desktop(t, decider)
+                    intent = replace(intent, kind="press")
                 if isinstance(intent, web_targets.Request):
                     try:
                         target = await self.find_control(intent, self.pointer_px(frame))
@@ -1452,11 +1486,8 @@ class Session:
                             raise
                         # A desktop control can share a web button's name. Retain
                         # the usual task path when there is no browser document.
-                        self.require_key(self.cfg.provider)
-                        if scripted(self.cfg.provider) and not self.scripted_ok(self.mode):
-                            raise DryRunOnly() from None
                         status = "desktop"
-                        return await self.plan(self.brain(decider=decider, planning=True), t)
+                        return await self._plan_desktop(t, decider)
                     lines = [] if target.liked else [target.line]
                     await self.press_control(b, target)
                 else:

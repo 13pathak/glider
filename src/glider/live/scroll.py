@@ -29,6 +29,7 @@ SLACK = 24  # a post this near the top is at the top
 HEADER_GAP = 40  # between the rows of a header, and above its first one
 KEEP = 0.12  # of the page stays in sight when a whole screen is scrolled
 MAX_COUNT = 10
+LITTLE = 0.22  # of the page
 HEADER_SURE = 2
 SETTLE_S = 0.09  # between two looks at a page that moves
 # And at most this long in all. A browser in view says where things are up to
@@ -249,6 +250,7 @@ class Scroller:
         self.read, self.send, self.frame = read, send, frame
         self.line = float(LINE_PX)  # what one wheel line moves here
         self.measured = False
+        self.turned = 0  # wheel lines of the last scroll, down is positive
         # (page title, way) -> the height of the header there. Some show one
         # only on the way up.
         self.header: dict[tuple[str, int], int] = {}
@@ -265,6 +267,7 @@ class Scroller:
         return v.top + min(self.header.get((v.page, way), 0), int(0.3 * v.height))
 
     async def _turn(self, v: View, way: int, lines: int) -> str | None:
+        self.turned += way * lines
         return await self.send(v.x, (v.top + v.bottom) // 2, way * lines * LINE_PX)
 
     async def _wheel(
@@ -323,11 +326,12 @@ class Scroller:
         """Do it. None: no page to go by, scroll the old way. Else a status:
         "ok", "end" (nothing more that way) or "error: ..."."""
         way = 1 if ask.way == "down" else -1
+        self.turned = 0
         v = await self.look()
         if v is None:
             return None
         if ask.little or not v.posts:
-            return await self._read_on(v, way, 0.22 if ask.little else (1 - KEEP) * ask.count)
+            return await self._read_on(v, way, LITTLE if ask.little else (1 - KEEP) * ask.count)
         status = "ok"
         for i in range(ask.count):
             v, status = await self._post(v, way)
@@ -335,6 +339,18 @@ class Scroller:
                 # The second of three may be the last there is: that is done.
                 return "ok" if status == "end" and i else status
         return status
+
+    async def back(self, little: bool = False) -> str:
+        """Take the last scroll back, all but a `little`."""
+        turned, self.turned = self.turned, 0
+        v = await self.look()
+        if v is None:
+            return "error: no page"
+        way = 1 if turned > 0 else -1
+        keep = max(1, int(LITTLE * (v.bottom - self._top(v, way)) / self.line + 0.02)) if little else 0
+        lines = abs(turned) - keep
+        error = await self._turn(v, -way if lines > 0 else way, abs(lines)) if lines else None
+        return f"error: {error}" if error else "ok"
 
     async def _read_on(self, v: View, way: int, part: float) -> str:
         """Turn a page to read by a part of its height."""

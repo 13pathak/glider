@@ -242,6 +242,7 @@ class FakeMsiDll:
         self.db = db  # table -> (columns, rows)
         self.handles = {}
         self.read = set()
+        self.columns_read = []
 
     def _new(self, value, out):
         h = len(self.handles) + 1
@@ -274,6 +275,7 @@ class FakeMsiDll:
 
     def MsiViewGetColumnInfo(self, view, kind, out):
         assert kind == 0  # MSICOLINFO_NAMES
+        self.columns_read.append(self._get(view)["name"])
         return self._new(self.db[self._get(view)["name"]][0], out)
 
     def MsiRecordGetFieldCount(self, rec):
@@ -305,6 +307,7 @@ def test_msidll_reads_only_the_checked_tables_and_skips_streams():
     )
     t = check_msi._read_msidll(Path("x.msi"), dll)
     assert dll.read == {"Property", "CustomAction"}
+    assert sorted(dll.columns_read) == ["CustomAction", "Property"]
     assert set(t) == {"Property", "CustomAction"}
     assert t["Property"] == [{"Property": "UpgradeCode", "Value": "{X}"}, {"Property": "ALLUSERS", "Value": "1"}]
     assert t["CustomAction"][0]["Target"] == long_target
@@ -339,3 +342,10 @@ def test_the_build_links_the_c_runtime_in_and_checks_the_client():
     check = script.index('check_msi.py") imports (Join-Path $Stage "bin\\glider-windows.exe")')
     assert copied < check < script.index("4/4 MSI")
     assert 'throw "the client needs a Visual C++ runtime DLL' in script[check:]
+
+
+def test_local_build_rejects_an_empty_harvest_before_reporting_success():
+    script = (ROOT / "clients/windows/packaging/build-msi.ps1").read_text(encoding="utf-8")
+    check = script.index('check_msi.py") tables $Msi')
+    assert script.index("& $Wix build") < check < script.index("$Hash = (Get-FileHash")
+    assert 'throw "the MSI is incomplete' in script[check:]

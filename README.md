@@ -57,9 +57,12 @@ You can ask for anything in your own words. The commands below are the special
 ones: short phrases that do one thing at once. Turn on **Live voice**, say one
 by itself, then pause. Other wordings work too.
 
-With a speech model on your PC (`glider speech-model install parakeet:v3`),
-Glider hears them there: quicker, and without internet. The
-[full guide](VOICE-COMMANDS.md) explains each one.
+With a [speech model on your PC](VOICE-COMMANDS.md#faster-speech-recognition-on-windows),
+Glider can start recognizing a command while you pause. Scrolling, the grid,
+the numbers and the next tab start at once, and are taken back if you meant
+something else. Clicks and everything else wait for you to finish. Local commands can work offline. When Live is connected
+to an online model, it still shares your voice and screen with that model.
+The [full guide](VOICE-COMMANDS.md) explains each command.
 
 ### Stop
 
@@ -131,13 +134,15 @@ Say **"stop"** or press **Esc twice**.
 | "Too far" | Half of the way back. |
 | "Click" | Clicks there. |
 
-### Browser tabs, desktops and screenshots
+### Browser commands, desktops and screenshots
 
 | Say | What happens |
 |---|---|
 | "New tab", "close this tab" | Opens or closes a tab. |
 | "Next tab", "previous tab", "tab three" | Goes to that tab. |
 | "Reopen the last tab" | Brings back the one you closed. |
+| "Go back", "go forward", "reload" | Navigates the current browser tab. |
+| "Open the find bar", "find on this page" | Opens the browser's find bar. |
 | "Switch desktop", "next desktop", "previous desktop", "desktop two" | Changes the Windows desktop. |
 | "Take a screenshot" | Saves the whole screen in Pictures > Screenshots and copies it. |
 
@@ -153,12 +158,14 @@ You can also type these, or say them with push to talk.
 | "Open Notepad", "open youtube.com" | Opens an app, a folder or a website. |
 | "Type hello" | Types it where the text cursor is. |
 | "Press control S" | Presses those keys. |
-| "Go back", "go forward", "reload" | The browser's page. |
-| "Find on this page" | Opens the browser's find bar. |
 | "Zoom in", "zoom out" | Larger or smaller. |
 | "Undo" | Undoes the last thing. |
 
 ### Buttons by their name
+
+In Live on Windows, try **"Click the Search button"** or **"Click the Help link"**.
+With a speech model on your PC, Glider can act as soon as it hears the whole
+command and verifies one exact match on the page. The usual safety checks apply.
 
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.
@@ -342,8 +349,8 @@ Live turns itself off after 4 hours.
 - **Say "show numbers".** In Live, every button, link and field gets a
   number: say "seven" to click number 7, "right click seven", or "hide
   numbers". When Glider is not sure which button you mean, it numbers just
-  those. Numbers are heard on your PC when a speech model is downloaded
-  (`glider speech-model install parakeet:v3`), and then work without internet.
+  those. Numbers work offline with a
+  [downloaded speech model](VOICE-COMMANDS.md#faster-speech-recognition-on-windows).
 - **Press Esc twice to stop.** Glider releases any keys it holds. Moving
   the mouse or typing lets you take over.
 - **Drive permission.** The tray asks "Let Glider drive?" before your first

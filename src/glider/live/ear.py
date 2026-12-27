@@ -8,9 +8,10 @@ in the first short pause, so the words are there when it ends. And what can be
 undone (early.py) is done `ACT_MS` into the silence. If the user was not done,
 the whole utterance follows, and `Early` puts it right.
 
-Measured on 27 Dec 2026 with 7 computer voices, 336 clips: a look
-after 120 ms reads a command nearly as well as one after 400, and 200 ms of
-silence never fell where a phrase was cut to another command."""
+Measured on 27 Dec 2026 with 7 computer voices, 336 clips: a look after 120 ms
+reads a command nearly as well as one after 400, and 200 ms of silence never
+fell where a phrase was cut to another command. The user's own "scroll down
+... a bit more" does pause for 480 ms, so everything else waits."""
 
 from __future__ import annotations
 
@@ -18,13 +19,47 @@ import asyncio
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
+from .. import web_targets
 from ..audio import local_speech
-from ..audio.vad import EnergyVAD
+from ..audio.utterance import SILENCE_DBFS, is_stop
+from ..audio.vad import EnergyVAD, rms_dbfs
+from . import cursor, desktops, glide, numbers, scroll, shot, tabs
 
 # A command is short. Longer speech is for the model and is not transcribed.
 MAX_S = 6.0
-LOOK_MS, ACT_MS, AGAIN_MS, HANGOVER_MS = 120, 200, 240, 400
+# Match the normal speech endpoint. The recording "scroll down ... a bit
+# more" has 480 ms of quiet before the qualifier. Recognize during that gap.
+HANGOVER_MS = 500
+LOOK_MS, ACT_MS = 120, 200
+# Live has time for extra trailing audio before the endpoint: what goes by its
+# last letter, or by a name, is read again with more of it, and so is all when
+# nothing is done early.
+LIVE_PAUSE_MS = 240
 RATE = 24_000
+
+
+def short_command(text: str) -> bool:
+    """Recognized wording only. The agent still checks the actual context,
+    including whether numbers are showing and the requested control exists."""
+    if (
+        is_stop(text)
+        or numbers.command(text, grid=True)
+        or glide.command(text, on=True)
+        or scroll.command(text)
+        or cursor.command(text)
+        or cursor.click(text)
+        or shot.command(text)
+        or desktops.command(text)
+        or tabs.command(text)
+    ):
+        return True
+    return names_control(text)
+
+
+def names_control(text: str) -> bool:
+    """ "Click the Search button"."""
+    req = web_targets.request(text)
+    return bool(req and req.role and not req.scope and not req.x_only)
 
 
 @dataclass
@@ -39,88 +74,121 @@ class _Said:
 class Ear:
     """`early(text, started)` does it in the pause, if that is safe, and says
     whether it did. `knows(text)`: a command, so the end needs no
-    transcription. `careful(text)`: one that goes by a letter at its end, which
-    a cut after 120 ms got wrong twice in 56 clips: it is read again first. `began()`: the user starts to speak."""
+    transcription. `careful(text)`: one that goes by its last sound, which a
+    cut after 120 ms got wrong twice in 56 clips: it is read again first.
+    `began()`: the user starts to speak."""
 
     def __init__(
         self,
         heard: Callable[[str, float], Awaitable[None]],
         now: Callable[[], float],
-        transcribe=None,
+        transcribe,
         *,
         early: Callable[[str, float], Awaitable[bool]] | None = None,
-        knows: Callable[[str], bool] | None = None,
-        careful: Callable[[str], bool] | None = None,
+        knows: Callable[[str], bool] = short_command,
+        careful: Callable[[str], bool] = lambda text: False,
         began: Callable[[], None] | None = None,
     ):
         self.heard, self.now = heard, now
         self.transcribe = transcribe
-        self.early, self.knows, self.began = early, knows or (lambda text: False), began
-        self.careful = careful or (lambda text: False)
+        self.early, self.knows, self.careful, self.began = early, knows, careful, began
         self.vad = EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS)
         self.started_t = float("-inf")  # when the user last began to speak
         self.starts = 0  # and how often they have
         self.errors: list[str] = []
         self.q: asyncio.Queue[_Said] = asyncio.Queue(maxsize=4)
-        self._pause = 0  # counts the pauses; speech after one ends it
-        self._quiet = False  # in one now
-        self._looked_again = False
+        self.early_enabled = True
+        self._ready = False
+        self._discard = False
+        self._current: asyncio.Task | None = None
+        self._pause = 0  # counts the pauses; sound after one ends it
+        self._still = 0  # samples since the last sound
+        self._quiet = False  # real quiet came in this pause
+        self._looks = 0  # taken in this pause
         self._sure = asyncio.Event()  # it has lasted ACT_MS, or is over
         self._acted_in = float("-inf")  # the utterance (its start) something was done in early
+        self._read = -1, ""  # the pause last read, and its words
+        self._done = -1  # the pause last acted in
 
     @classmethod
-    def local(cls, heard, now, **more) -> Ear | None:
+    def local(cls, heard, now) -> Ear | None:
         """None when no speech model can run here."""
         spec = local_speech.downloaded()
         if spec is None:
             return None
-        return cls(heard, now, local_speech.LocalTranscription(spec, "en").transcribe, **more)
+        return cls(heard, now, local_speech.LocalTranscription(spec, "en").transcribe)
 
     def feed(self, pcm: bytes) -> None:
         """Microphone PCM16 at 24 kHz; returns at once."""
-        ended = False
         for ev in self.vad.feed(pcm, emit_speech=False):
             if ev.kind == "start":
                 self._speaks()
                 self.started_t = self.now()
                 self.starts += 1
+                self._discard = False
                 if self.began is not None:
                     self.began()
             elif ev.kind == "end":
-                ended = True
+                if self._sounds(pcm):
+                    self._speaks()
                 self._sure.set()
                 # What was done early has to be put right, however long it got.
                 if len(ev.pcm) <= MAX_S * RATE * 2 or self._acted_in == self.started_t:
                     self._put(_Said(ev.pcm, self.started_t, self._pause, True))
-        if ended or self.early is None:
-            return
-        silent = self.vad.silent_ms
-        if not silent:
-            if self._quiet:
+                return
+        if self._ready and self.early_enabled and self.vad.utterance_s:
+            self._listen(pcm)
+
+    def _listen(self, pcm: bytes) -> None:
+        """Look at what was said so far in a pause."""
+        if not self.vad.silent_ms or self._sounds(pcm):
+            if self._still:
                 self._speaks()
             return
-        if silent >= LOOK_MS and not self._quiet:
-            self._quiet = True
-            said = self.vad.utterance()
-            if len(said) <= MAX_S * RATE * 2:
-                self._put(_Said(said, self.started_t, self._pause, False))
-        if silent >= ACT_MS:
+        self._quiet = self._quiet or not self._loud(pcm)
+        self._still += len(pcm) // 2
+        still = self._still * 1000 / RATE
+        first = LOOK_MS if self.early is not None else LIVE_PAUSE_MS
+        if still >= (LIVE_PAUSE_MS if self._looks else first) and self._looks < (1 if self.early is None else 2):
+            self._looks += 1
+            if self.vad.utterance_s <= MAX_S:
+                self._put(_Said(self.vad.utterance(), self.started_t, self._pause, False, again=self._looks > 1))
+        if still >= ACT_MS:
             self._sure.set()
-        if silent >= AGAIN_MS and not self._looked_again:
-            self._looked_again = True
-            said = self.vad.utterance()
-            if len(said) <= MAX_S * RATE * 2:
-                self._put(_Said(said, self.started_t, self._pause, False, again=True))
+
+    def _loud(self, pcm: bytes) -> bool:
+        """Above the room, though maybe below a voice."""
+        return rms_dbfs(pcm) > max(SILENCE_DBFS + 3, self.vad.noise_db + 6)
+
+    def _sounds(self, pcm: bytes) -> bool:
+        """A soft last word, said after some quiet: they were not done. Before
+        any quiet it is the end of the word before."""
+        return self._quiet and self._loud(pcm)
 
     def _speaks(self) -> None:
         self._pause += 1
-        self._quiet = self._looked_again = False
+        self._still = self._looks = 0
+        self._quiet = False
         self._sure.set()  # whoever waits in the old pause sees that it is over
         self._sure = asyncio.Event()
 
     def _put(self, said: _Said) -> None:
-        if not self.q.full():
+        if not self._discard and not self.q.full():
             self.q.put_nowait(said)
+
+    def discard(self) -> asyncio.Task | None:
+        """Stop also discards the unfinished sentence and any queued audio.
+        Keep the VAD open so its tail cannot become a new command."""
+        self._discard = True
+        self.vad.discard_until_end()
+        self._speaks()
+        while not self.q.empty():
+            self.q.get_nowait()
+        task = self._current
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            return task
+        return None
 
     async def run(self) -> None:
         # Loaded before the first command, which would otherwise wait for it.
@@ -129,36 +197,54 @@ class Ear:
         except Exception as exc:
             self.errors.append(f"local speech: {type(exc).__name__}")
             return
-        read, text, done = -1, "", -1  # the pause last read, its words, the last one acted in
-        while True:
-            said = await self.q.get()
-            if done == said.pause:
-                continue
-            if not said.ended and said.pause != self._pause:
-                continue  # they went on: the rest is coming
-            if said.again and not (read == said.pause and self.careful(text)):
-                continue
-            known = said.ended and read == said.pause and self.knows(text)
-            sure = self._sure
-            if not known:
+        self._ready = True
+        try:
+            while True:
+                said = await self.q.get()
+                self._current = asyncio.create_task(self._work(said))
                 try:
-                    text, read = await self.transcribe(said.pcm, RATE), said.pause
-                except Exception as exc:
-                    self.errors.append(f"local speech: {type(exc).__name__}")
-                    continue
-            if said.again or not text.strip():
-                continue
+                    await asyncio.gather(self._current)
+                except asyncio.CancelledError:
+                    # Stop cancels one request. Closing Live cancels this worker too.
+                    worker = asyncio.current_task()
+                    if worker is not None and worker.cancelling():
+                        raise
+                finally:
+                    self._current = None
+        finally:
+            self._ready = False
+            self.discard()
+
+    async def _work(self, said: _Said) -> None:
+        if self._done == said.pause or not said.ended and said.pause != self._pause:
+            return  # done already, or they went on: the rest is coming
+        read, text = self._read
+        read = read == said.pause
+        if said.again and not (read and self.careful(text)):
+            return
+        sure = self._sure
+        if not (said.ended and read and self.knows(text)):
             try:
-                if said.ended:
-                    await self.heard(text, said.started)
-                    continue
+                text = await self.transcribe(said.pcm, RATE) or ""
+            except Exception as exc:
+                self.errors.append(f"local speech: {type(exc).__name__}")
+                return
+            self._read = said.pause, text
+        task = asyncio.current_task()
+        if said.again or not text.strip() or task is None or task.cancelling():
+            return
+        try:
+            if said.ended:
+                await self.heard(text, said.started)
+            elif self.early is not None:
                 await sure.wait()
-                if said.pause == self._pause:
-                    # Before it acts: the user may go on meanwhile.
-                    self._acted_in, before = said.started, self._acted_in
-                    if await self.early(text, said.started):
-                        done = said.pause
-                    else:
-                        self._acted_in = before
-            except Exception as exc:  # one command failed: the next is heard
-                self.errors.append(f"heard here: {type(exc).__name__}")
+                if said.pause != self._pause:
+                    return
+                # Before it acts: the user may go on meanwhile.
+                before, self._acted_in = self._acted_in, said.started
+                if await self.early(text, said.started):
+                    self._done = said.pause
+                else:
+                    self._acted_in = before
+        except Exception as exc:  # one command failed: the next is heard
+            self.errors.append(f"heard here: {type(exc).__name__}")

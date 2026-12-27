@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from ..audio.utterance import is_stop
 from . import learned, numbers, scroll, tabs
 
 if TYPE_CHECKING:
@@ -38,6 +39,8 @@ class Early:
 
     def _ask(self, text: str) -> tuple[str, Any] | None:
         a = self.agent
+        if a.duplex and is_stop(text):
+            return None  # it stops everything, which cannot be taken back
         g = a._glide_ask(text)
         if g is not None:
             return ("glide", g) if g.kind in ("on", "mouse", "stop", "wait", "pace") else None
@@ -83,6 +86,9 @@ class Early:
             if more.count > done.ask.count and "nothing more" not in a._ear_status:
                 await a._scroll_heard(replace(more, count=more.count - done.ask.count), a.s.clock.now())
             return True
+        if more is not None and more.way == done.ask.way and more.little and "nothing more" not in a._ear_status:
+            await self._scroll_less(done)
+            return True
         if ask is not None and ask[0] == "glide":
             return False  # it goes on from what runs
         first, whole = learned.plain(done.text), learned.plain(text)
@@ -99,6 +105,14 @@ class Early:
         a._ear_did = None
         return False
 
+    async def _scroll_less(self, done: _Done) -> None:
+        a = self.agent
+        async with a.act_lock:
+            with a.s.live_turn() as held:
+                if held:
+                    await a._scroll_back(done.ask, little=True)
+        a._ear_did = a.s.clock.now()
+
     async def _undo(self, done: _Done) -> None:
         a = self.agent
         if done.kind == "numbers":
@@ -113,7 +127,6 @@ class Early:
                     if held and done.kind == "tab":
                         await a.s.live_act([f"press {tabs._KEYS[_BACK[done.ask.kind]]}"])
                     elif held and "nothing more" not in a._ear_status:
-                        way = "up" if done.ask.way == "down" else "down"
-                        await a._scroll(replace(done.ask, way=way), "undo")
+                        await a._scroll_back(done.ask)
             a._last_way = None
         a.last_act_t = done.act_t  # as if it had not been done

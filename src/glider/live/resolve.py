@@ -299,9 +299,14 @@ def outside_page(candidates: list[dict], target_words: list[str]) -> set[int]:
 def looks_like_browser(candidates: list[dict]) -> bool:
     """A web browser in front: a page (document) and an address field
     ("Address and search bar", "Search with Google or enter address")."""
-    page = any(role_of(c) in PAGE_ROLES for c in candidates)
-    return page and any(
-        role_of(c) in FIELD_ROLES | {"AXComboBox"} and "address" in candidate_text(c).lower() for c in candidates
+    toolbar = outside_page(candidates, [])
+    return any(
+        id(c) in toolbar
+        and role_of(c) in FIELD_ROLES | {"AXComboBox"}
+        and c.get("w", 0) > 0
+        and c.get("h", 0) > 0
+        and web_targets.address_bar(visible_name(c))
+        for c in candidates
     )
 
 

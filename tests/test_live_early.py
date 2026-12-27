@@ -77,9 +77,9 @@ def test_it_acts_in_the_first_pause_and_only_once():
 
 def test_a_click_waits_for_the_end_but_is_read_by_then():
     async def check(ear, talk, log):
-        await talk((LOUD, 0.6), (QUIET, 0.36))
+        await talk((LOUD, 0.6), (QUIET, 0.44))
         assert log[0] == "read" and [x[0] for x in log[1:]] == ["early"], log
-        await talk((QUIET, 0.04))
+        await talk((QUIET, 0.08))
         assert log[2][:2] == ("whole", "click 53 A") and log.count("read") == 1
 
     ears(check, lambda s: "click 53 A", acts=False)
@@ -128,6 +128,16 @@ def test_what_began_early_is_put_right_however_long_it_got():
         log.clear()
         await talk((LOUD, 7), (QUIET, 0.6))
         assert log == [], "a long request is the model's"
+
+    ears(check, lambda s: "x")
+
+
+def test_a_soft_last_word_after_something_was_done_is_heard():
+    soft = b"\x68\x00\x98\xff" * (RATE // 50)  # -50 dB, no voice for the VAD
+
+    async def check(ear, talk, log):
+        await talk((LOUD, 0.6), (QUIET, 0.28), (soft, 0.08), (QUIET, 0.7))
+        assert [x[:2] for x in log if x != "read"] == [("early", "x"), ("early", "x")]
 
     ears(check, lambda s: "x")
 
@@ -222,6 +232,23 @@ def test_a_second_pause_does_not_start_it_all_again():
                 await asyncio.sleep(0.005)
         task.cancel()
         assert moves == [("down", 1), ("down", 2)] and not ear.errors
+
+    live(check)
+
+
+def test_a_little_moves_back_only_the_difference():
+    async def check(s, agent):
+        for posts in (POSTS, ()):
+            site = Site(posts, 66)
+            on(site, s, agent)
+            agent._scroller, say = None, speaks(agent, s)
+            site.y = 3000.0
+            await say("Scroll down.")
+            turns = len(site.wheels)
+            # As the user said it: with half a second in the middle.
+            await agent._heard_here("Scroll down a bit more.", agent.ear.started_t)
+            assert len(site.wheels) == turns + 1 and 150 < site.y - 3000 < 260, (site.y, site.wheels)
+            assert (await agent.tool_act(["scroll down"]))["note"] == EAR_DID
 
     live(check)
 

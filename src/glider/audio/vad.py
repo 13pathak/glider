@@ -90,6 +90,11 @@ class EnergyVAD:
         self._buf.extend(pcm)
         if voiced:
             self._peak_db = max(self._peak_db, db)
+        elif self.noise_db + self.margin_db > self.min_db and db <= self.min_db - self.margin_db:
+            # The fan stopped. Its old threshold may have counted a soft
+            # syllable as silence. Count from the return to a quiet room.
+            self.noise_db = self.min_db - self.margin_db
+            self._silent_samples = 0
         self._silent_samples = 0 if voiced else self._silent_samples + samples
         self._steady(db, voiced, samples)
         if emit_speech:
@@ -111,6 +116,19 @@ class EnergyVAD:
             self._buf = bytearray()
             self._pre = []
         return out
+
+    @property
+    def utterance_s(self) -> float:
+        """Length of the open recording without copying its samples."""
+        return len(self._buf) / 2 / self.rate if self._active else 0.0
+
+    def discard_until_end(self) -> None:
+        """Forget the pre-roll. Drain speech already starting, even if it
+        hasn't reached start_ms. The caller drops the corresponding end."""
+        self._pre.clear()
+        if self._voiced_samples and not self._active:
+            self._active = True
+            self._silent_samples = self._steady_samples = 0
 
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""

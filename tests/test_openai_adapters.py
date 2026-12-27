@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import contextmanager
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
@@ -122,7 +123,9 @@ class AdapterTests(IsolatedAsyncioTestCase):
         from glider.config import Config
         from glider.decide import get_decider
 
-        with patch.dict("os.environ", {"GLIDER_NEMOTRON_BASE_URL": "http://127.0.0.1:18004/v1"}):
+        # Swap the mapping. Clearing and restoring the process environment
+        # loses empty values inherited by later subprocesses on Windows.
+        with patch("os.environ", {**os.environ, "GLIDER_NEMOTRON_BASE_URL": "http://127.0.0.1:18004/v1"}):
             d = get_decider("nemotron", Config())
         self.assertEqual(
             (d.model, d.base_url), ("nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4", "http://127.0.0.1:18004/v1")
@@ -249,7 +252,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
         )
 
     async def test_responses_missing_key_is_a_provider_error_before_connection(self):
-        with patch.dict("os.environ", {}, clear=True), patch("httpx.AsyncClient") as client:
+        with patch("os.environ", {}), patch("httpx.AsyncClient") as client:
             stream = OpenAIResponses().stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "OPENAI_API_KEY"):
                 await anext(stream)

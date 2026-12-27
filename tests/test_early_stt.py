@@ -142,6 +142,81 @@ def test_a_second_pause_starts_a_new_early_run():
     asyncio.run(run())
 
 
+def test_a_final_partial_window_cannot_hide_the_last_syllable():
+    async def run():
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        whole = voiced(600) + quiet(300)
+        early.feed(whole, whole)
+        await asyncio.sleep(0)
+        assert early.stats.started == 1
+        tail = voiced(20)
+        early.feed(tail, whole + tail)
+        assert await early.take() is None
+        assert early.stats.discarded == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "spec, mode, expected",
+    [("parakeet:v3", "auto", 1), ("parakeet:v3", "off", 0), ("openai:whisper-1", "on", 0)],
+)
+def test_only_an_on_device_model_gets_a_shorter_head_start(monkeypatch, spec, mode, expected):
+    from glider.server.session import Session
+
+    async def run():
+        stt = CountingSTT()
+        monkeypatch.setattr("glider.server.session.make_stt", lambda *a, **kw: stt)
+        s = Session(Config(stt=spec, stt_early=mode))
+        try:
+            s.media(HEADER.pack(2, 0, 1) + voiced(600))
+            s.media(HEADER.pack(2, 0, 2) + quiet(180))
+            await asyncio.sleep(0)
+            assert len(stt.calls) == expected
+            assert not s.job and not s.transcription
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words, fixed",
+    [
+        ("Scroll down.", True),
+        ("Open the find bar", True),
+        ("Press control+f", True),
+        ("Search for Jet", False),
+        ("Type blue", False),
+        ("Open Jet", False),
+    ],
+)
+def test_early_local_result_is_only_reused_for_commands(monkeypatch, words, fixed):
+    from glider.server.session import Session
+
+    async def run():
+        s = Session(Config(stt="parakeet:v3"))
+        stt = CountingSTT(words)
+        monkeypatch.setattr("glider.server.session.make_stt", lambda *a, **kw: stt)
+        heard = []
+
+        async def start(text, **kwargs):
+            heard.append(text)
+
+        s.start = start
+        try:
+            for seq, data in enumerate([voiced(600), quiet(180), quiet(180)], start=1):
+                s.media(HEADER.pack(2, 0, seq) + data)
+            await s.listen(bytes(s.audio), s.early)
+            assert heard == [words]
+            assert stt.calls == [len(voiced(780))] + ([] if fixed else [len(voiced(960))])
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_silence_alone_never_starts_a_transcription():
     async def run():
         stt = CountingSTT()

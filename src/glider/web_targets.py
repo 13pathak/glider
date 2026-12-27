@@ -30,6 +30,11 @@ UNVERIFIED = "I pressed Like once but couldn't verify the result. Please check t
 ALREADY = "That post is already liked."
 
 
+# Extra lookups for a local shortcut should yield to the planner promptly
+# when the accessibility tree is slow. Never time out an actual press here.
+SHORTCUT_TIMEOUT_S = 0.4
+
+
 class NoDocument(InstantError):
     """The client found desktop UI instead of a web document."""
 
@@ -40,6 +45,16 @@ def clean(text: str) -> str:
 
 def name(c: dict) -> str:
     return clean(c.get("title") or c.get("label") or "")
+
+
+def address_bar(label: str) -> bool:
+    """A browser toolbar label, not a field like 'Email address' in an app
+    that also embeds a web document. Never use the field's value here."""
+    return bool(
+        re.fullmatch(
+            r"address(?: and search)? bar|search(?: with .+)? or enter (?:an? )?(?:web )?address", clean(label)
+        )
+    )
 
 
 def reaction(c: dict) -> str | None:
@@ -238,7 +253,7 @@ class Page:
         self.addresses = [
             c.get("value", "")
             for c in elements
-            if c["role"] in ("field", "combobox") and "address" in name(c) and not contains(self.doc, *center(c))
+            if c["role"] in ("field", "combobox") and address_bar(name(c)) and not contains(self.doc, *center(c))
         ]
         # parse_table omits rectangles whose centres are outside the screenshot.
         # A partially visible row still counts even when its centre is clipped.

@@ -11,7 +11,7 @@ from glider.instant import InstantError
 from glider.live.resolve import Resolver, match_ax
 from glider.types import Frame
 from brain_host import as_brain_host
-from test_instant import ack, client, send, until
+from test_instant import NoNetwork, ack, client, send, until
 from test_live_agent_refs import _session
 
 FRAME = Frame(b"", 128, 96, 0, seq=17)
@@ -217,6 +217,41 @@ def test_live_preserves_the_spoken_item_and_blocks_old_ref_pixels():
             assert (await agent._resolve_line("click @t1"))[1]
         finally:
             await s.live_stop()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["browser", "form", "email", "desktop", "stale"])
+def test_windows_browser_shortcut_needs_a_current_toolbar(case, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    net = NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", decider="local") as (ws, s):
+            s.platform = "windows"
+            s.capabilities.update(["ax.query", "ax.search", "ax.controls"])
+            fallback = s._plan_desktop = AsyncMock()
+            reply = feed()
+            if case == "form":
+                reply["elements"][0]["y"] = 30
+            if case == "email":
+                reply["elements"][0]["title"] = "Email address"
+            if case == "desktop":
+                reply["elements"].pop(2)
+            if case == "stale":
+                reply["frame"] = [300, 300]
+            await send(ws, "input.text.append", text="Open the find bar.", spoken=True)
+            q = await until(ws, "ax.query")
+            assert q["controls"] and q["terms"] == ["address"]
+            await send(ws, "ax.result", query_id=q["query_id"], **reply)
+            if case == "browser":
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == "press control+f"
+                await ack(ws, c)
+            await asyncio.wait_for(s.job, 3)
+            assert fallback.await_count == int(case != "browser")
+            assert len(s.acted) == int(case == "browser")
+        assert not net.calls
 
     asyncio.run(run())
 
