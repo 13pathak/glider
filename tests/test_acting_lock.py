@@ -19,6 +19,7 @@ from test_brain import make
 real_lock_path = acting.lock_path  # before the per-test fixture swaps it
 
 HOLDER = """
+import os
 import sys
 from pathlib import Path
 from glider.safety import acting
@@ -26,6 +27,7 @@ acting.lock_path = lambda: Path(sys.argv[1])
 with acting.acting():
     print("held", flush=True)
     sys.stdin.read()
+    os._exit(7)
 """
 
 
@@ -52,8 +54,10 @@ def test_another_process_holds_it_until_it_dies():
             with acting.acting():
                 pass
     finally:
-        holder.kill()  # no clean exit: the OS lets go of the lock
-        holder.wait(10)
+        # A Windows venv can start a launcher which is not the lock owner.
+        # Close stdin so the owner itself exits without running any cleanup.
+        holder.communicate(timeout=10)
+    assert holder.returncode == 7
     with acting.acting():
         pass
 
