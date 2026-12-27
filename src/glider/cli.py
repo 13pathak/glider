@@ -1852,6 +1852,13 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
         origin = "bundled in Glider.app"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
+    elif (
+        p.name == "python"
+        and p.parent.name == "brain"
+        and Path(exe) == p / "python.exe"
+        and (p.parent.parent / "bin/glider-windows.exe").is_file()
+    ):
+        origin = "bundled in Glider for Windows"
     elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/glider-linux").is_file():
         origin = "bundled in Glider AppImage"
     else:

@@ -35,6 +35,19 @@ def msi_job(text: str) -> str:
     return m.group(1)
 
 
+def test_windows_brain_names_its_bundled_interpreter(tmp_path):
+    from glider.cli import interpreter_line
+
+    prefix = tmp_path / "brain/python"
+    prefix.mkdir(parents=True)
+    python = str(prefix / "python.exe")
+    assert "not bundled" in interpreter_line(python, str(prefix), str(prefix))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/glider-windows.exe").touch()
+    assert "bundled in Glider for Windows" in interpreter_line(python, str(prefix), str(prefix))
+    assert "not bundled" in interpreter_line("other.exe", str(prefix), str(prefix))
+
+
 def test_the_bundled_python_is_the_pinned_python_org_embeddable_zip():
     version, sha = default("PythonVersion"), default("PythonSha256")
     assert re.fullmatch(r"3\.\d+\.\d+", version)
