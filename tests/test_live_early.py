@@ -181,6 +181,40 @@ def test_a_scroll_goes_on_with_what_follows():
     live(check)
 
 
+def test_a_second_pause_does_not_start_it_all_again():
+    async def check(s, agent):
+        site = Site(POSTS, 66)
+        on(site, s, agent)
+        moves = []
+
+        async def move(ask, by="model", started=None):
+            moves.append((ask.way, ask.count))
+            return "scroll down (ok)"
+
+        agent._scroll = move
+
+        async def transcribe(pcm, rate):
+            return "Scroll down three posts." if len(pcm) / 2 / rate > 1.2 else "Scroll down."
+
+        ear = agent.ear = Ear(
+            agent._heard_here,
+            s.clock.now,
+            transcribe,
+            early=agent.early.heard,
+            knows=agent._knows,
+            began=agent._get_ready,
+        )
+        task = asyncio.create_task(ear.run())
+        for what, chunks in ((QUIET, 5), (LOUD, 15), (QUIET, 7), (LOUD, 15), (QUIET, 7), (QUIET, 15)):
+            for _ in range(chunks):
+                ear.feed(what)
+                await asyncio.sleep(0.005)
+        task.cancel()
+        assert moves == [("down", 1), ("down", 2)] and not ear.errors
+
+    live(check)
+
+
 def test_what_was_meant_otherwise_is_taken_back(monkeypatch):
     async def check(s, agent):
         site = Site(POSTS, 66)

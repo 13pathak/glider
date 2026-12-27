@@ -57,6 +57,8 @@ class Early:
         text = a.learned.meant(text)
         if a.closed or a.heard_stop or a.lesson is not None or (ask := self._ask(text)) is None:
             return False
+        if self.done is not None and self.done.started == started:
+            return False  # more of the same utterance: its end tells what is left to do
         done = self.done = _Done(started, text, *ask, act_t=a.last_act_t)
         t = a.s.clock.now()
         a._ear_status = ""
