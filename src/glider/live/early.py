@@ -85,6 +85,8 @@ class Early:
         if not done.acted:
             return False
         more = scroll.command(text) if done.kind == "scroll" else None
+        if more is not None and more.page != done.ask.page:
+            more = None  # "scroll down ... the page": it may have moved a pop-up
         if more is not None and more.way == done.ask.way and not more.little and more.count >= done.ask.count:
             if more.count > done.ask.count and "nothing more" not in a._ear_status:
                 await a._scroll_heard(replace(more, count=more.count - done.ask.count), a.s.clock.now())

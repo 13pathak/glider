@@ -53,10 +53,19 @@ longer while the model loads.
 | "Scroll down a little" | A small step. |
 | "Scroll down three posts" | Several at once, up to 10. |
 | "Next post", "previous post" | One post on or back. |
+| "Scroll the page", "scroll the page up" | The page itself, when your mouse is on something else that scrolls. |
 | "Scroll to the top", "go to the bottom" | The start or the end of the page. |
 
 Right after a scroll, "next", "more" or "again" does the same once more, "a bit
 more" goes a small step on, and "up" or "down" is enough for the other way.
+
+### Scroll inside a pop-up or a side panel
+
+On Windows, "scroll down" moves what your mouse is on. Point anywhere at the
+pop-up, by hand or with "show grid" and "53 A", and say "scroll down" or "keep
+scrolling". You do not need its scroll bar. At its end the page behind it
+stays where it is. After Glider clicks a button or a link by its name or
+number, "scroll down" is about the page again.
 
 ### Keep scrolling
 
@@ -139,6 +148,7 @@ others once a letter follows.
 | "Move cursor far left", "move cursor to the top right corner" | To an edge or a corner. |
 | "Move cursor to the center" | To the middle of the screen. |
 | "Move cursor down 200 pixels" | Exactly that far. |
+| "Click and drag down", "click and drag right 200 pixels" | It holds the button where the mouse is, moves and lets go: for a scroll bar or a slider. |
 | "Click here", "double click here", "right click here" | Clicks where the mouse is. |
 
 | Right after a move, say | What happens |
@@ -146,6 +156,7 @@ others once a letter follows.
 | "Left", "a bit more", "back" | It goes on from there. |
 | "Too far" | Half of the way back. |
 | "Click" | Clicks there. |
+| "Drag it down", "drag it up a little" | It drags from there. |
 
 ## Browser commands
 

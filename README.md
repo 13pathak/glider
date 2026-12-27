@@ -106,6 +106,7 @@ Say **"stop"** or press **Esc twice**.
 | "Scroll down a little" | A small step. |
 | "Scroll down three posts" | Several at once, up to 10. |
 | "Next post", "previous post" | One post on or back. |
+| "Scroll the page", "scroll the page up" | The page, when your mouse is on a pop-up or a side panel. Otherwise "scroll down" moves what the mouse is on. |
 | "Scroll to the top", "go to the bottom" | The start or the end of the page. |
 | "Keep scrolling", "keep scrolling up", "auto scroll" | The page moves until you say "stop". |
 | "Scroll slowly" | The same, at a slower pace. |
@@ -127,12 +128,14 @@ Say **"stop"** or press **Esc twice**.
 | "Move cursor far left", "move cursor to the top right corner" | To an edge or a corner. |
 | "Move cursor to the center" | To the middle of the screen. |
 | "Move cursor down 200 pixels" | Exactly that far. |
+| "Click and drag down", "click and drag right 200 pixels" | Holds the button from where the mouse is: a scroll bar, a slider. |
 
 | Right after a move, say | What happens |
 |---|---|
 | "Left", "a bit more", "back" | Goes on from there. |
 | "Too far" | Half of the way back. |
 | "Click" | Clicks there. |
+| "Drag it down", "drag it up a little" | Drags from there. |
 
 ### Browser commands, desktops and screenshots
 
@@ -309,6 +312,10 @@ sometimes too often:
   or "next post" puts the next post at the top, whole; an article moves nearly
   a screen, so you keep your place. "Scroll down two posts", "a little" and
   "scroll to the top" work too. Live scrolls on only when you ask.
+- **A pop-up or a side panel under the mouse (Windows).** Point at it once, by
+  hand or with "show grid" and "53 A", and "scroll down" and "keep scrolling"
+  stay inside it. At its end the page behind it stays where it is. "Scroll the
+  page" goes back to the page.
 - **Keep scrolling (Windows).** Say "keep scrolling" once and the page moves
   until you say "stop": an article glides, a feed stops at each post. "Faster",
   "slower", "wait", "go on" and "up" work meanwhile. A click, a key or your

@@ -18,7 +18,7 @@ import asyncio
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable
 
 from .numbers import WORDS
@@ -36,6 +36,12 @@ SETTLE_S = 0.09  # between two looks at a page that moves
 # 1.3 s late (the user's own, 22 Dec 2026): only after this has nothing moved.
 SETTLE_MAX_S = 1.9
 STILL_S = 0.6
+# A pop-up or a side panel under the mouse does not say how high it is. This
+# leaves a line in sight in one of 240 pixels (a browser moves 200 for it).
+BOX_PX, BOX_LITTLE_PX, BOX_FAR_PX = 240, 80, 4000
+BOX_LOOK_S = 1.4  # at most, for the page beside it to say that it moved
+BOX_SETTLE_S = 0.25  # between two of those looks: each reads all its controls
+SAME_PLACE = 12  # the mouse did not leave a place this near
 
 
 # ------------------------------------------------------------------ words
@@ -44,14 +50,17 @@ class Ask:
     way: str  # down | up | top | end
     count: int = 1
     little: bool = False
+    page: bool = False  # "scroll the page": not what is under the mouse
 
 
 _POLITE = r"(?:(?:please|just|glider|now|ok|okay|and|can you|could you) )*"
 _N = r"(?P<n>\d{1,2}|a|one|two|three|four|five|six|seven|eight|nine|ten|couple of|a couple of)"
 _THING = r"(?:posts?|tweets?|articles?|stor(?:y|ies)|videos?|items?|ones?|times?|pages?|screens?|more)"
 _LITTLE = r"(?:(?:just )?a (?:little|tiny|bit)(?: bit)?(?: more)?|slightly|a smidge)"
+_PAGE = r"the (?:main |whole )?(?:page|article)"
 _SCROLL = re.compile(
-    rf"{_POLITE}(?:scroll|go|move|page)(?: the page| it)? ?(?P<way>down|up|further|on)?"
+    rf"{_POLITE}(?:scroll|go|move|page)(?: (?P<page>{_PAGE})| it)? ?(?P<way>down|up|further|on)?"
+    rf"(?: (?:on )?(?P<page2>{_PAGE}))?"
     rf"(?: (?P<little>{_LITTLE}))?(?: (?:by )?{_N}(?: {_THING})?)?(?: (?P<little2>{_LITTLE}))?"
     r"(?: to (?:the )?(?P<to>next|previous|last) (?:post|tweet|article|story|video|item|one))?(?: please| now| again)?"
 )
@@ -62,7 +71,7 @@ _POST = re.compile(
 )
 _FAR = re.compile(
     rf"{_POLITE}(?:scroll|go|jump|take me)(?: back)?(?: all the way)?(?: up| down)?(?: to)? (?:the )?(?:very )?"
-    r"(?P<to>top|bottom|end)(?: of (?:the )?(?:page|feed))?(?: please)?"
+    r"(?P<to>top|bottom|end)(?P<page> of (?:the )?(?:page|feed))?(?: please)?"
 )
 _AGAIN = re.compile(
     rf"{_POLITE}(?:next(?: one)?|again|once more|one more|more|further|(?:scroll|go) (?:more|further|again)"
@@ -91,14 +100,15 @@ def command(text: str, last: str | None = None) -> Ask | None:
     if m := _MORE.fullmatch(t):
         t = m[1]
     if m := _FAR.fullmatch(t):
-        return Ask("top" if m["to"] == "top" else "end")
+        return Ask("top" if m["to"] == "top" else "end", page=bool(m["page"]))
     if m := _POST.fullmatch(t):
         return Ask("down" if m["to"] == "next" else "up", _count(m["n"]))
     if (m := _SCROLL.fullmatch(t)) and (t.split()[-1] == "scroll" or m["way"] or m["to"] or "scroll" in t):
         if m["way"] == "on" and "scroll" not in t:
             return None  # "go on"
         up = m["way"] == "up" or m["to"] in ("previous", "last")
-        return Ask("up" if up else "down", _count(m["n"]), bool(m["little"] or m["little2"]))
+        page = bool(m["page"] or m["page2"])
+        return Ask("up" if up else "down", _count(m["n"]), bool(m["little"] or m["little2"]), page)
     if last in ("down", "up") and (m := _AGAIN.fullmatch(t)):
         return Ask(m["way"] or last, 1, bool(m["little"]))
     return None
@@ -236,6 +246,12 @@ def moved(before: View, after: View, expected: float = 0) -> tuple[int | None, i
     return shift, edge
 
 
+def column(v: View) -> View:
+    """Only what is in the column that is read: what lies beside it, or over
+    its edge, may move without the page."""
+    return replace(v, rows=[r for r in v.rows if v.left <= r["x"] + r["w"] / 2 < v.right])
+
+
 class Scroller:
     """`read` lists the page: its posts, and its controls too when `full` (that
     takes longer). `send` turns the wheel at (x, y) for so many pixels, down
@@ -256,6 +272,9 @@ class Scroller:
         self.header: dict[tuple[str, int], int] = {}
         self._sure: dict[tuple[str, int], int] = {}  # and how often that was seen
         self._odd = 0.0  # a line that measured otherwise, until it does again
+        # What was seen to scroll by itself: (page title, x, y of the mouse).
+        self.box: tuple[str, int, int] | None = None
+        self._box_turned: tuple[int, int, int] | None = None  # (x, y, pixels) of the last scroll, if that was it
 
     async def look(self, full: bool = False) -> View | None:
         frame = self.frame()
@@ -301,11 +320,14 @@ class Scroller:
                 break  # nothing here tells
         self._learn(v, way, went, lines)
         if full and went:
-            k, high = (v.page, way), max(0, edge - v.top)
-            same = abs(self.header.get(k, -99) - high) <= 6
-            self._sure[k] = self._sure.get(k, 0) + 1 if same else 1
-            self.header[k] = high
+            self._headed(v, way, edge)
         return after, went or 0, None
+
+    def _headed(self, v: View, way: int, edge: int) -> None:
+        k, high = (v.page, way), max(0, edge - v.top)
+        same = abs(self.header.get(k, -99) - high) <= 6
+        self._sure[k] = self._sure.get(k, 0) + 1 if same else 1
+        self.header[k] = high
 
     def _learn(self, v: View, way: int, went: int | None, lines: int) -> None:
         if not went or went * way < 0:
@@ -326,7 +348,7 @@ class Scroller:
         """Do it. None: no page to go by, scroll the old way. Else a status:
         "ok", "end" (nothing more that way) or "error: ..."."""
         way = 1 if ask.way == "down" else -1
-        self.turned = 0
+        self.turned, self._box_turned = 0, None
         v = await self.look()
         if v is None:
             return None
@@ -340,8 +362,109 @@ class Scroller:
                 return "ok" if status == "end" and i else status
         return status
 
+    @property
+    def can_go_back(self) -> bool:
+        return bool(self.turned or self._box_turned)
+
+    def knows(self, x: int, y: int) -> bool:
+        """The mouse is still on what scrolled by itself."""
+        return self.box is not None and max(abs(x - self.box[1]), abs(y - self.box[2])) <= SAME_PLACE
+
+    async def under(self, ask: Ask, x: int, y: int, pointed: bool) -> str | None:
+        """Scroll what is under the mouse at (x, y): a pop-up, a side panel, a
+        list. `pointed`: the user put it there by voice. None: that is the
+        page, scroll it as ever. Else a status, as from `move`; "end" when it
+        has no more, and the page behind it is back where it was.
+
+        Nothing says what is under the mouse. So the wheel turns there, and
+        the page tells: when its own column went along, it was the page."""
+        self.turned, self._box_turned = 0, None
+        far = ask.way in ("top", "end")
+        v = await self.look()
+        known = self.knows(x, y) and self.box[0] == (v.page if v else "")
+        if far and not (known or pointed):
+            return None
+        beside = v is not None and not v.left <= x < v.right
+        if v is None:
+            if not (known or pointed):
+                return None
+        elif not v.top <= y < v.bottom or not (beside or known or pointed):
+            return None
+        if known:
+            _, x, y = self.box  # the same pixel each time: a scroll bar is thin
+        way = 1 if ask.way in ("down", "end") else -1
+        px = way * (BOX_FAR_PX if far else (BOX_LITTLE_PX if ask.little else BOX_PX) * ask.count)
+        before = await self.look(True) if beside else None
+        if error := await self.send(x, y, px):
+            return f"error: {error}"
+        after, went = await self._went_along(before, px) if before else (None, 0)
+        if not went:
+            self.box, self._box_turned = (v.page if v else "", x, y), (x, y, px)
+            return "ok"
+        if known:
+            # At its end a browser hands the wheel on to the page, all of it;
+            # less when the page is at its own end.
+            lines, went_lines = abs(px) // LINE_PX, abs(went) / self.line
+            lines = lines if went_lines > 0.6 * lines else max(1, round(went_lines))
+            error = await self._turn(before, -way, lines)
+            if after is not None and not error:
+                await self._went_along(after, -px)  # what comes next must not take this for its own doing
+            self.turned = 0
+            return f"error: {error}" if error else "end"
+        self.box = None
+        if far:
+            return None
+        return await self._rest(before, after, ask, way, went, abs(px) // LINE_PX)
+
+    async def _went_along(self, before: View, px: int) -> tuple[View | None, int]:
+        """How far the page itself went, for a wheel turned beside it."""
+        was, goal, went, after = column(before), px / LINE_PX * self.line, 0, None
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < BOX_LOOK_S:
+            await asyncio.sleep(BOX_SETTLE_S)
+            after = await self.look(True)
+            if after is None or after.page != before.page:
+                return after, 0
+            now, _ = moved(was, column(after), goal)
+            if now and now == went:
+                return after, went  # and it is still
+            went = now if now and now * px > 0 else 0  # what goes the other way is not our doing
+        return after, went
+
+    async def _rest(self, before: View, after: View, ask: Ask, way: int, went: int, lines: int) -> str:
+        """It was the page, which went a part of the way: the rest of it."""
+        v, status = after, "ok"
+        self._learn(before, way, went, lines)
+        self._headed(before, way, moved(before, after, went)[1])
+        if ask.little:
+            pass
+        elif not v.posts:
+            part = (1 - KEEP) * ask.count - abs(went) / v.height
+            status = await self._read_on(v, way, part) if part > 0 else "ok"
+        else:
+            top, slack = self._top(v, way), max(SLACK, 1.3 * self.line)
+            edge = top + slack if way > 0 else top - 8
+            passed = [y for y, _ in before.posts if way * (y - edge) > 0 >= way * (y - went - edge)][::way]
+            if len(passed) >= ask.count:  # the start of the post that is meant went by: back to it
+                off = passed[ask.count - 1] - went - top
+                if not -4 <= off <= slack:
+                    _, _, error = await self._wheel(v, 1 if off > 0 else -1, abs(off), up=off < 0, full=False)
+                    status = f"error: {error}" if error else "ok"
+            for _ in range(ask.count - len(passed)):
+                if v is None or status != "ok":
+                    break
+                v, status = await self._post(v, way)
+        self.turned += way * lines
+        return status
+
     async def back(self, little: bool = False) -> str:
         """Take the last scroll back, all but a `little`."""
+        if self._box_turned is not None:
+            (x, y, px), self._box_turned = self._box_turned, None
+            keep = min(abs(px), BOX_LITTLE_PX) if little else 0
+            px -= keep if px > 0 else -keep
+            error = await self.send(x, y, -px) if px else None
+            return f"error: {error}" if error else "ok"
         turned, self.turned = self.turned, 0
         v = await self.look()
         if v is None:

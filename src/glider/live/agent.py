@@ -70,6 +70,8 @@ To move the mouse by a direction, with nothing named to move it to, as lines of 
     cursor right    cursor left a little    cursor up a lot    cursor far right    cursor top left corner    cursor center    cursor down 200 pixels
   Once for each request. move @"target" is for a thing on the screen.
 To click where the mouse is ("click here"): click here    double click here    right click here
+To drag what is under the mouse, such as a scroll bar or a slider ("click and drag down"): drag down    drag down a lot    drag up a little    drag right 200 pixels
+  One line does all of it: it holds the button and lets go. Never send click here and cursor down for it.
 When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47B (they read it out: the mouse goes there)    grid 47B top left (they name a point of it: top left, top, middle, bottom right ...)    click number 47B (they say click too)    click number 47B top left    grid 47 (a number alone: that square opens)    grid back    hide grid
 When the user asks you to learn, train or teach their voice: learn my voice
 """
@@ -96,7 +98,7 @@ Tools:
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Glider locates it, so never call find before act: it only makes the user wait. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
   To select or highlight text on a web page, use select "the exact words" (as they appear, any case); never double-click or press shift+arrows to select.
-  scroll down / scroll up (optionally a count: scroll down 3) scrolls the page: in a feed to the next post, in an article nearly a screen; only a separate panel needs a target: scroll @"the panel" down.
+  scroll down / scroll up (optionally a count: scroll down 3) scrolls the page: in a feed to the next post, in an article nearly a screen. When the user's mouse is on a pop-up or a side panel, the same line scrolls that. Only a separate panel they name needs a target: scroll @"the panel" down.
   "Scroll a little" or "to the next post" is one scroll. {KEEP_HELP}
 - find(target): only to answer whether an element exists or where it is; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -146,6 +148,7 @@ KEEP_SCROLLING = re.compile(
     r"|\bto\s+the\s+(?:top|bottom|end)\b|\ball\s+the\s+way\b",
     re.I,
 )
+SCROLL_THE_PAGE = re.compile(r"\b(?:the|this) (?:main |whole )?(?:page|article)\b", re.I)
 LITTLE_SCROLL = re.compile(r"\b(?:little|bit|slightly|tiny|smidge)\b", re.I)
 LITTLE_SCROLL_PX = 200
 # A click on the browser's new-tab button, however Live names it: the key is
@@ -725,6 +728,9 @@ class LiveAgent:
         self._picked: tuple[float, int] = (float("-inf"), 0)  # the last square: when, its number
         self._snapped = ""  # what the last part of a square stood for: one | asked | middle | spot
         self._last_move: tuple[float, cursor.Ask, int] | None = None  # when, what, how far
+        # Where Glider last left the mouse, in the screen's own pixels, and
+        # whether the user had asked for that place. None: not known.
+        self._left_at: tuple[tuple[int, int], bool] | None = None
         self._said: list[tuple[float, str]] = []  # what the user said lately
         self.offline = getattr(backend, "offline", False) is True
         self._misses = 0  # lookups that found nothing since the user last spoke
@@ -1384,7 +1390,7 @@ class LiveAgent:
         scrolling = self._last_way is not None and s.clock.now() - self._last_way[0] < SCROLL_ON_S
         if self._page_read_s > SLOW_PAGE_S and not scrolling:
             return
-        full = self._scroller is None or not self._scroller.measured
+        full = self._scroller is None or not self._scroller.measured or self._scroller.box is not None
         self._ready = _Ready(s.clock.now(), 0, self.last_act_t, lambda: self._read_page(full), page=True, full=full)
 
     def _drop_ready(self) -> None:
@@ -1584,6 +1590,7 @@ class LiveAgent:
         out = await s.live_act([f"{verb} {x} {y}"])
         status = out[-1] if out else "no result"
         self.last_act_t = s.clock.now()
+        self._leaves_mouse()
         self._said.clear()
         return status if act_failed(status) else f"{line} (ok)"
 
@@ -1683,11 +1690,14 @@ class LiveAgent:
         s = self.s
         if self._means_click(cmd, heard):
             status = await self._press_at(spot.x, spot.y, cmd.verb, line, rows)
+            if self._snapped != "one":
+                self._left_at = None  # a place, not a button: a scroll may be meant for it
         else:
             await self.hide_numbers()
             out = await s.live_act([f"move {spot.x} {spot.y}"])
             status = out[-1] if out else "no result"
             self.last_act_t = s.clock.now()
+            self._leaves_mouse(asked=True)
         if act_failed(status):
             return status
         self._last_move = (s.clock.now(), cursor.PICKED, 0)
@@ -1771,6 +1781,38 @@ class LiveAgent:
         at = shot.cursor() if display is not None else None
         return None if at is None else (frame, display, at)
 
+    def _leaves_mouse(self, asked: bool = False) -> None:
+        at = shot.cursor() if self.s.takes_shots() else None
+        self._left_at = (at, asked) if at is not None else None
+
+    def _pointed(self) -> tuple[int, int, bool] | None:
+        """Where the mouse is, in the frame, when a scroll may be meant for
+        what is there, and whether the user put it there by voice. None: a
+        click or a scroll of Glider's left it there."""
+        place = self._mouse()
+        if place is None:
+            return None
+        frame, display, (x, y) = place
+        if not (display[0] <= x < display[2] and display[1] <= y < display[3]):
+            return None
+        asked = False
+        if self._left_at is not None:
+            (was_x, was_y), by_voice = self._left_at
+            if max(abs(x - was_x), abs(y - was_y)) <= scroll.SAME_PLACE:
+                asked = by_voice
+                if not by_voice:
+                    return None
+        return (*self._in_frame(x, y, frame, display), asked)
+
+    def _aside(self) -> tuple[int, int, bool] | None:
+        """For "keep scrolling": the place that is to move instead of the
+        page, and whether it is known to scroll by itself."""
+        at = self._pointed()
+        if at is None or self._scroller is None:
+            return None
+        known = self._scroller.knows(at[0], at[1])
+        return (at[0], at[1], known) if known or at[2] else None
+
     @staticmethod
     def _in_frame(x: int, y: int, frame: Frame, display: tuple[int, int, int, int]) -> tuple[int, int]:
         wide, high = (display[2] - display[0]) / frame.width, (display[3] - display[1]) / frame.height
@@ -1790,7 +1832,9 @@ class LiveAgent:
             return failed("say a number of the grid first")
         if not (display[0] <= x < display[2] and display[1] <= y < display[3]):
             return failed("the mouse is not on the screen Glider sees")
-        return await self._press_at(*self._in_frame(x, y, frame, display), ask.verb, ask.line)
+        status = await self._press_at(*self._in_frame(x, y, frame, display), ask.verb, ask.line)
+        self._left_at = None  # the user's place, not a button's
+        return status
 
     async def _cursor(self, ask: cursor.Ask | cursor.Click) -> str:
         """Move the mouse from where it is, or click there. The caller holds
@@ -1804,9 +1848,15 @@ class LiveAgent:
         frame, display, at = place
         x, y, px = cursor.target(ask, at, display, self._last_move[2] if self._last_move else 0)
         x, y = self._in_frame(x, y, frame, display)
-        out = await s.live_act([f"move {x} {y}"])
+        if ask.drag:
+            await self.hide_numbers()
+            start = self._in_frame(*at, frame, display)
+            out = await s.live_act([f"drag {start[0]} {start[1]} {x} {y}"])
+        else:
+            out = await s.live_act([f"move {x} {y}"])
         status = out[-1] if out else "no result"
         self.last_act_t = s.clock.now()
+        self._leaves_mouse(asked=True)
         if act_failed(status):
             return status
         self._last_move = (self.last_act_t, ask, px)
@@ -1846,14 +1896,29 @@ class LiveAgent:
         self._wheel_t = status = None
         if self._scroller is not None:
             self._scroller.turned = 0
-        if ask.way in ("top", "end"):
+        paged = reads is not None and reads() is True
+        if paged and self._scroller is None:
+            self._scroller = scroll.Scroller(self._areas, self._wheel, self._frame_size)
+        at = self._pointed() if paged and not ask.page and by != "glide" else None
+        if at is not None:
+            how, status = "pointer", await self._scroller.under(ask, *at)
+            # Put back from the page behind it, the mouse is no longer there.
+            if status == "end" and self._scroller.box is not None:
+                await s.live_act(["move {1} {2}".format(*self._scroller.box)])
+            if self._scroller.box is not None and status is not None:
+                self._leaves_mouse(asked=True)
+            elif status is not None:
+                self._leaves_mouse()
+        if status is not None:
+            pass
+        elif ask.way in ("top", "end"):
             out = await s.live_act([f"press {MOD_KEY}+{'home' if ask.way == 'top' else 'end'}"])
             status = out[-1] if out else "no result"
             how, status = "key", f"error: {status}" if act_failed(status) else "ok"
-        elif reads is not None and reads() is True:
-            if self._scroller is None:
-                self._scroller = scroll.Scroller(self._areas, self._wheel, self._frame_size)
+        elif paged:
             how, status = "page", await self._scroller.move(ask)
+            if status is not None:
+                self._leaves_mouse()
         if status is None:  # no page to go by: half a screen, in its middle
             size = self._frame_size()
             if size is None:
@@ -1861,6 +1926,7 @@ class LiveAgent:
             px = (LITTLE_SCROLL_PX if ask.little else PAGE_SCROLL_STEP_PX) * ask.count
             error = await self._wheel(size[0] // 2, size[1] // 2, px if ask.way == "down" else -px)
             how, status = "step", f"error: {error}" if error else "ok"
+            self._leaves_mouse()
         now = s.clock.now()
         self.last_act_t = self._moved_t = now
         self._scrolled = True
@@ -1868,7 +1934,7 @@ class LiveAgent:
         ok = not status.startswith("error")
         if by == "model":
             self._model_scrolled = now
-            if ok and ask == scroll.Ask(ask.way):
+            if ok and replace(ask, page=False) == scroll.Ask(ask.way):
                 self._notice(f"scroll {ask.way}")
         # The rest of the time the page settles, and the scroll is put right.
         first = {"first_ms": round((self._wheel_t - started) * 1000)} if self._wheel_t and started is not None else {}
@@ -1880,7 +1946,7 @@ class LiveAgent:
     async def _scroll_back(self, ask: scroll.Ask, little: bool = False) -> str:
         """Take back the scroll just done, all but a `little`. The caller
         holds the acting turn."""
-        if self._scroller is not None and self._scroller.turned:
+        if self._scroller is not None and self._scroller.can_go_back:
             status = await self._scroller.back(little)
         else:  # it went by half screens
             size = self._frame_size()
@@ -1905,6 +1971,7 @@ class LiveAgent:
         px = abs(dy) or PAGE_SCROLL_STEP_PX * ask.count
         error = await self._wheel(f.x, f.y, px if down else -px)
         self.last_act_t = self._moved_t = self.s.clock.now()
+        self._leaves_mouse(asked=True)  # "scroll down" goes on with it
         return error or f'scroll @"{name}" {ask.way} (ok)'
 
     # ------------------------------------------------------- "keep scrolling"
@@ -1962,6 +2029,7 @@ class LiveAgent:
                 post=self._next_post,
                 free=lambda: self._mouse() is not None and s.frames_held is None and not s.turn_busy(),
                 say=lambda text: s.emit("say", text=text),
+                aside=self._aside,
                 way=ask.way or (last if last in ("up", "down") else "down"),
                 pace=ask.pace,
                 mouse=ask.kind == "mouse",
@@ -2024,6 +2092,7 @@ class LiveAgent:
         x, y = (v.x, (v.top + v.bottom) // 2) if v is not None else (frame.width // 2, frame.height // 2)
         async with self.act_lock:
             out = await s.live_act([f"move {x} {y}"])
+        self._leaves_mouse()
         status = out[-1] if out else "no result"
         return ear_says(status) if act_failed(status) else None
 
@@ -2310,6 +2379,7 @@ class LiveAgent:
                 out = await s.live_act([target.line], control=target)
             status = out[-1] if out else "no result"
             self._ear_did = self.last_act_t = s.clock.now()
+            self._leaves_mouse()
             self.denials += act_denied(status)
             self._clicked = self._spoken()
         self._log_here("live_click", not act_failed(status), "ear", started, how="control")
@@ -2364,7 +2434,13 @@ class LiveAgent:
 
     def _log_mouse(self, ask: cursor.Ask | cursor.Click, ok: bool, by: str, started: float | None = None) -> None:
         click = isinstance(ask, cursor.Click)
-        self._log_here("live_click" if click else "live_cursor", ok, by, started, how=ask.verb if click else ask.size)
+        self._log_here(
+            "live_click" if click else "live_cursor",
+            ok,
+            by,
+            started,
+            how=ask.verb if click else "drag" if ask.drag else ask.size,
+        )
 
     def _log_number(self, cmd: numbers.Command, by: str, status: str, started: float | None = None) -> None:
         why = {"fail": fail_kind(status)} if act_failed(status) else {}
@@ -2897,7 +2973,8 @@ class LiveAgent:
                     if (m := PAGE_SCROLL.match(line.strip())) and m[1].lower() in ("up", "down"):
                         little = self._scroll_px == LITTLE_SCROLL_PX
                         n = min(int(m[2] or 1), PAGE_SCROLL_MAX_STEPS)
-                        status = await self._scroll(scroll.Ask(m[1].lower(), n, little))
+                        page = bool(SCROLL_THE_PAGE.search(self._heard))
+                        status = await self._scroll(scroll.Ask(m[1].lower(), n, little, page))
                         done.append(status)
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
@@ -2946,6 +3023,8 @@ class LiveAgent:
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
+                    if isinstance(resolved, web_targets.Target) or _verb_of(resolved) in POINTER:
+                        self._leaves_mouse(asked=_verb_of(line) == "move")
                     if isinstance(resolved, str) and resolved.split(maxsplit=1)[0] in ("scroll", "press"):
                         self._moved_t = self.last_act_t
                     if act_failed(status):

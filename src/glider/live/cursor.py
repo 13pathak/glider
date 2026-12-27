@@ -4,7 +4,10 @@ right", "to the centre", "200 pixels up".
 On 23 Dec 2026 "move cursor to right" looked for a control named "right" for
 5 s, three times, and moved nothing. A direction needs no model and nothing on
 the screen, so it is understood here. Right after a move the direction alone
-is enough: "a bit more", "left", "back", "too far"."""
+is enough: "a bit more", "left", "back", "too far".
+
+"Click and drag down" is the same move with the button held. On 27 Dec 2026 it
+was a click and then a bare move, and the scroll bar stayed where it was."""
 
 from __future__ import annotations
 
@@ -51,12 +54,13 @@ class Ask:
     n: int = 1  # how many of them, or pixels
     center: bool = False  # to the middle, but for a side that is named
     fine: bool = False  # goes on from a spot picked on a grid: smaller steps
+    drag: bool = False  # with the left button held
 
     @property
     def line(self) -> str:
         side = " ".join(w for w in ({-1: "up", 1: "down"}.get(self.dy), {-1: "left", 1: "right"}.get(self.dx)) if w)
         words = [
-            "cursor",
+            "drag" if self.drag else "cursor",
             "far" if self.size == "far" and side else "",
             "center" if self.center else "",
             side,
@@ -128,6 +132,24 @@ def _where(rest: str, last: Ask | None = None) -> Ask | None:
     return None
 
 
+_BAR = r"(?:that|the|this) (?:scroll ?bar|scroller|slider|bar|handle)"
+_DRAG = re.compile(
+    r"(?:(?:uh|um|and|then|left|keep) )*"
+    r"(?P<held>(?:left )?(?:click|press|hold)(?: (?:it|here|on it|down|left click|the (?:mouse|button)|and hold))* (?:and )?(?:then )?)?"
+    rf"drag(?: it| {_BAR})? (?P<rest>.+?)(?: (?:on )?{_BAR})?"
+)
+
+
+def drag(text: str, last: Ask | None = None) -> Ask | None:
+    """ "Click and drag down", from where the mouse is. "Drag it down" alone
+    only right after a move: before that, "it" is something else."""
+    t = _clean(text)
+    m = _DRAG.fullmatch(t) if len(t) <= 80 and not _NAMED.fullmatch(t) else None
+    ask = _where(m["rest"]) if m and (m["held"] or last is not None) else None
+    # What is dragged is small, a scroll bar or a slider: small steps.
+    return replace(ask, fine=True, drag=True) if ask else None
+
+
 def command(text: str, last: Ask | None = None) -> Ask | None:
     """The move a whole utterance asks for. `last`: the move made moments ago,
     which "a bit more" and "left" go on from."""
@@ -135,7 +157,9 @@ def command(text: str, last: Ask | None = None) -> Ask | None:
     if len(t) > 80:
         return None
     if m := _NAMED.fullmatch(t):
-        return _where(m["rest"], last)
+        return _where(m["rest"], replace(last, drag=False) if last else None)
+    if ask := drag(t, last):
+        return ask
     if last is None or re.match(r"go\b", t):
         return None  # "go back", "go down": the page's
     if _TOO_FAR.fullmatch(t):
@@ -186,8 +210,10 @@ def click(text: str, moved: bool = False) -> Click | None:
 def line(text: str) -> Ask | None:
     """The model's line for it: `cursor right`, `cursor far left`, `cursor up a
     little`, `cursor right 200 pixels`, `cursor center`. Also a `move` whose
-    target is only a side, `move @"far right"`."""
+    target is only a side, `move @"far right"`. With the button held: `drag down`."""
     t = _clean(text)
+    if t.startswith("drag ") and "@" not in text:
+        return drag(t, PICKED)
     m = _NAMED.fullmatch(t) or re.fullmatch(r"move (?P<rest>.+)", t)
     return _where(m["rest"]) if m else None
 
