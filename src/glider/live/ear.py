@@ -23,7 +23,7 @@ from .. import web_targets
 from ..audio import local_speech
 from ..audio.utterance import SILENCE_DBFS, is_stop
 from ..audio.vad import EnergyVAD, rms_dbfs
-from . import cursor, desktops, glide, numbers, scroll, shot, tabs
+from . import cursor, desktops, fast, glide, learned, numbers, scroll, shot, tabs
 
 # A command is short. Longer speech is for the model and is not transcribed.
 MAX_S = 6.0
@@ -31,6 +31,7 @@ MAX_S = 6.0
 # more" has 480 ms of quiet before the qualifier. Recognize during that gap.
 HANGOVER_MS = 500
 LOOK_MS, ACT_MS = 120, 200
+REPEAT_MS = 180  # only a close match to two complete reversible commands
 # Live has time for extra trailing audio before the endpoint: what goes by its
 # last letter, or by a name, or was no command yet ("show grid", 4 times in 28)
 # is read again with more of it, and so is all when nothing is done early.
@@ -106,9 +107,23 @@ class Ear:
         self._quiet = False  # real quiet came in this pause
         self._looks = 0  # taken in this pause
         self._sure = asyncio.Event()  # it has lasted ACT_MS, or is over
+        self._repeat = asyncio.Event()
+        self.commands: fast.Commands | None = None
+        self.prepare: Callable[[str, float], None] | None = None
+        self.invalidate: Callable[[], None] | None = None
         self._acted_in = float("-inf")  # the utterance (its start) something was done in early
         self._read = -1, ""  # the pause last read, and its words
         self._done = -1  # the pause last acted in
+
+    def accelerate(self, prepare, invalidate) -> None:
+        self.vad.pre_roll_ms = 400
+        # With 40 ms packets a 500 ms endpoint takes 13 packets (520 ms).
+        # Keep the same guard with 20 ms packets. At exactly 500 ms the
+        # recorded "scroll down ... a bit more" can split in two.
+        self.vad.hangover_ms = 520
+        if self.early_enabled:
+            self.commands = fast.Commands()
+            self.prepare, self.invalidate = prepare, invalidate
 
     @classmethod
     def local(cls, heard, now) -> Ear | None:
@@ -149,10 +164,16 @@ class Ear:
         self._still += len(pcm) // 2
         still = self._still * 1000 / RATE
         first = LOOK_MS if self.early is not None else LIVE_PAUSE_MS
-        if still >= (LIVE_PAUSE_MS if self._looks else first) and self._looks < (1 if self.early is None else 2):
+        # Halving the packet length also removes up to 20 ms of trailing
+        # audio. Restore it on both reads: without it the local model can
+        # mishear a repeated "scroll down" twice, forcing a third pass.
+        look = (LIVE_PAUSE_MS if self._looks else first) + (20 if self.commands is not None else 0)
+        if still >= look and self._looks < (1 if self.early is None else 2):
             self._looks += 1
             if self.vad.utterance_s <= MAX_S:
                 self._put(_Said(self.vad.utterance(), self.started_t, self._pause, False, again=self._looks > 1))
+        if self.commands is not None and still >= REPEAT_MS:
+            self._repeat.set()
         if still >= ACT_MS:
             self._sure.set()
 
@@ -166,6 +187,12 @@ class Ear:
         return self._quiet and self._loud(pcm)
 
     def _speaks(self) -> None:
+        if self.invalidate is not None:
+            self.invalidate()
+        if self.commands is not None:
+            self.commands.pending = None
+            self._repeat.set()
+            self._repeat = asyncio.Event()
         self._pause += 1
         self._still = self._looks = 0
         self._quiet = False
@@ -214,8 +241,46 @@ class Ear:
         finally:
             self._ready = False
             self.discard()
+            if self.commands is not None:
+                self.commands.clear()
+
+    async def _first(self, said: _Said, commands: fast.Commands) -> str:
+        """Run both recognizers together. A guess never becomes the transcript.
+        If speech continues, Early.went_on reconciles the whole request."""
+        check = asyncio.create_task(self.transcribe(said.pcm, RATE))
+        repeat = self._repeat
+        try:
+            guess = await commands.recognize(said.pause, said.pcm)
+            if guess and said.pause == self._pause and not check.done():
+                if guess in fast.REPEAT and self.early is not None:
+                    await repeat.wait()
+                    if said.pause == self._pause and not check.done():
+                        before, self._acted_in = self._acted_in, said.started
+                        if await self.early(guess, said.started):
+                            text = await check or ""
+                            if learned.plain(text) == guess:
+                                self._done = said.pause
+                            elif self.knows(text):
+                                # Do not learn a contradictory match. An unknown
+                                # first look still gets the ordinary second look.
+                                commands.clear()
+                            return text
+                        self._acted_in = before
+                elif self.prepare is not None:
+                    # Leave the read fresh enough for the final check, even
+                    # for a name that needs two passes through local speech.
+                    await self._sure.wait()
+                    if said.pause == self._pause and not check.done():
+                        self.prepare(guess, said.started)
+            return await check or ""
+        finally:
+            if not check.done():
+                check.cancel()
+            await asyncio.gather(check, return_exceptions=True)
 
     async def _work(self, said: _Said) -> None:
+        if said.ended and self.commands is not None and self._read[0] == said.pause:
+            self.commands.finish(said.pause, self._read[1])
         if self._done == said.pause or not said.ended and said.pause != self._pause:
             return  # done already, or they went on: the rest is coming
         read, text = self._read
@@ -225,18 +290,23 @@ class Ear:
         sure = self._sure
         if not (said.ended and read and self.knows(text)):
             try:
-                text = await self.transcribe(said.pcm, RATE) or ""
+                if self.commands is not None and not said.ended and not said.again:
+                    text = await self._first(said, self.commands)
+                else:
+                    text = await self.transcribe(said.pcm, RATE) or ""
             except Exception as exc:
                 self.errors.append(f"local speech: {type(exc).__name__}")
                 return
             self._read = said.pause, text
         task = asyncio.current_task()
-        if not text.strip() or task is None or task.cancelling():
+        if self._done == said.pause or not text.strip() or task is None or task.cancelling():
             return
         try:
             if said.ended:
                 await self.heard(text, said.started)
             elif self.early is not None:
+                if self.prepare is not None and self._pause == said.pause:
+                    self.prepare(text, said.started)
                 await sure.wait()
                 if said.pause != self._pause:
                     return

@@ -523,6 +523,15 @@ NUMBER_PHRASES = {"grid": "show grid", "show": "show numbers"}
 GLIDE_PHRASES = {("on", 0): "keep scrolling", ("pace", 1): "faster", ("pace", -1): "slower"}
 
 
+@dataclass
+class _Preview:
+    started: float
+    at: float
+    context: tuple
+    key: object
+    task: asyncio.Task
+
+
 class _Ready:
     """The page, or what can be clicked, being read while the user speaks."""
 
@@ -725,6 +734,8 @@ class LiveAgent:
         self.lesson: learned.Lesson | None = None
         self._unused: tuple[str, float] | None = None  # heard here last and no command: the words, when
         self._ready: _Ready | None = None
+        self._preview: _Preview | None = None
+        self.fast_voice = getattr(getattr(session, "cfg", None), "fast_voice", False) is True
         self._page_read_s = 0.0  # how long the page last took to say where things are
         self._wheel_t: float | None = None  # when the wheel first turned for this scroll
         self._last_desktop = float("-inf")  # when the model last switched one
@@ -762,7 +773,7 @@ class LiveAgent:
         self._clicked = -1  # how often the user had spoken when the model last clicked
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
-        self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
+        self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=1000 if self.fast_voice else 500)
         self.act_lock = asyncio.Lock()
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
@@ -790,6 +801,8 @@ class LiveAgent:
                 self.ear.early, self.ear.began = self.early.heard, self._get_ready
                 self.ear.knows, self.ear.careful = self._knows, self._careful
                 self.ear.early_enabled = getattr(self.s.cfg, "stt_early", "auto") != "off"
+                if self.fast_voice:
+                    self.ear.accelerate(self._prepare_voice, self._drop_preview)
                 self.loops.append(asyncio.create_task(self.ear.run()))
         try:
             await self.backend.connect(LIVE_PROMPT, TOOLS)
@@ -819,7 +832,7 @@ class LiveAgent:
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
-        if self.ear is not None and not local_speech.is_local(self.s.cfg.stt):
+        if self.ear is not None and not self.fast_voice and not local_speech.is_local(self.s.cfg.stt):
             await asyncio.to_thread(local_speech.release)  # only the ear used it
         await self.backend.close()
 
@@ -831,6 +844,9 @@ class LiveAgent:
         self._drop_glide()
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
+        if self._preview is not None:
+            cancelled.append(self._preview.task)
+            self._preview = None
         for t in cancelled:
             t.cancel()
         if isinstance(self.ear, Ear) and (task := self.ear.discard()) is not None:
@@ -2359,7 +2375,7 @@ class LiveAgent:
             report.wrong("pc")
             return await s.emit("say", text=NOTED)
         kind, ask = self._asked(text) or ("", None)
-        if kind == "tab" and not await self._in_browser():
+        if kind == "tab" and not (await self._prepared(ask, started) or await self._in_browser()):
             kind = ""
         if report is not None:
             report.heard(text, "pc", started, known=bool(kind))
@@ -2454,6 +2470,8 @@ class LiveAgent:
         if asks == "forget":
             self.lesson = None
             self.learned.forget()
+            if isinstance(self.ear, Ear) and self.ear.commands is not None:
+                self.ear.commands.clear()
             says = "Forgotten"
         elif asks == "learn":
             says = await self._begin_lesson()
@@ -2487,20 +2505,96 @@ class LiveAgent:
             or (self.ear is not None and self.ear.started_t > started)
         )
 
-    async def _control_heard(self, text: str, started: float) -> bool:
+    def _drop_preview(self) -> None:
+        if self._preview is not None:
+            self._preview.task.cancel()
+            self._preview = None
+
+    def _voice_context(self) -> tuple:
+        s = self.s
+        return (
+            s.ring.changes,
+            s.target_app,
+            s.state.get("frontmost_app"),
+            self.last_act_t,
+            getattr(s, "_frame_generation", 0),
+        )
+
+    def _prepare_voice(self, text: str, started: float) -> None:
+        """Overlap one read with the remaining quiet. No model, press or
+        confirmation here. Never queue work behind a known slow page."""
+        if (
+            self.s.platform != "windows"
+            or self._overtaken(started)
+            or self.act_lock.locked()
+            or self.lesson is not None
+            or self.board is not None
+            or self.glide is not None
+            or self._page_read_s > SLOW_PAGE_S
+            or self._ready is not None
+            and not self._ready.task.done()
+        ):
+            return
+        ask = tabs.command(text)
+        key: object
+        if ask and ask.keys in {"ctrl+f", "alt+left", "alt+right"}:
+            key = ask
+            read = self._in_browser
+        else:
+            req = self._control_request(text)
+            if not req or self.offline:
+                return
+            key = req
+            read = lambda: self.resolver.control_query(req)  # noqa: E731
+        if self._preview is not None:
+            if self._preview.key == key and self._preview.started == started:
+                return
+            self._drop_preview()
+
+        async def lookup():
+            try:
+                async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
+                    return await read()
+            except Exception:
+                return None
+
+        self._preview = _Preview(started, self.s.clock.now(), self._voice_context(), key, asyncio.create_task(lookup()))
+
+    async def _prepared(self, key, started: float):
+        p = self._preview
+        if p is None or p.key != key or p.started != started:
+            return None
+        # Transfer the read to the current command. Cancelled requests cannot
+        # leave a table behind for the next utterance.
+        self._preview = None
+        result = await p.task
+        if (
+            self._overtaken(started)
+            or self.s.clock.now() - p.at > web_targets.SHORTCUT_TIMEOUT_S
+            or self._voice_context() != p.context
+            or self.s.frame_hold()
+        ):
+            return None
+        return result
+
+    def _control_request(self, text: str):
         """Only an explicit, unqualified button or link with one exact
         native match. No coordinates, fuzzy matching, or retry on failure."""
         query = getattr(self.resolver, "control_query", None)
         if query is None or self.s.platform != "windows" or self.board is not None or self.glide is not None:
-            return False
+            return None
         req = web_targets.request(text)
         if not req or not req.role or req.scope or req.x_only or req.label == "like" or risky(req.label):
-            return False
-        if self.act_lock.locked() or self._overtaken(started):
+            return None
+        return req
+
+    async def _control_heard(self, text: str, started: float) -> bool:
+        req = self._control_request(text)
+        if not req or self.act_lock.locked() or self._overtaken(started):
             return False
         try:
             async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
-                target = await query(req)
+                target = await self._prepared(req, started) or await self.resolver.control_query(req)
         except (instant.InstantError, TimeoutError):
             return False
         el = target.table.elements[target.number]

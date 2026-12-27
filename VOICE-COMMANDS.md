@@ -19,6 +19,37 @@ model. Without a downloaded speech model, Glider waits for the online model.
 Say a command by itself, then pause. You can say it in other words too: the
 ones here are examples.
 
+## Fast Voice
+
+Install a [local speech model](#faster-speech-recognition-on-windows).
+While Glider is idle, right-click its Windows tray icon and select **Fast
+Voice**. The check mark stays on between launches. Select it again to go
+back to standard timing. Fast Voice is off by default.
+
+- The tray starts its local server in the background and warms the installed
+  speech model with silence. It can keep about 800 MB in memory until you
+  quit or turn Fast Voice off. Warming needs no microphone or screen access.
+- Voice uses 20 ms packets. During Live, try saying “scroll down” three
+  times, pausing between commands. After two matching examples, the next
+  repetition can start after 180 ms of quiet. Scroll up, next or previous
+  tab, show grid and show numbers work the same way. The usual speech
+  model checks each match. If you continue, Glider adjusts or takes back
+  the early action. A wrong match can briefly move the page.
+- Glider can look up a browser or named control during the pause. A click
+  still waits for the end of the request and goes through the usual checks.
+  For push to talk, release **Ctrl+Shift+Space** as you finish speaking.
+  The keys must be released before Glider acts.
+- The short-command recognizer keeps sound features in memory for this
+  Live session only. “Forget my voice” clears these examples and the usual
+  learned phrases. Ending Live clears the examples. Fast Voice does not
+  change your online providers, shared content or confirmation settings.
+
+For a separately started brain, set `fast_voice = true` at the top level of
+your user config. For the complete tray experience use the menu, or set
+`GLIDER_FAST_VOICE=1` before starting the tray. An environment override
+locks the menu choice. Setting `stt_early = "off"` keeps warmup and smaller
+packets but disables recognition and actions during pauses.
+
 ## To stop
 
 - Say **"stop"**, or press **Esc twice**. Esc twice stops everything at once.

@@ -49,6 +49,7 @@ class EnergyVAD:
     noise_steady_db: float = 6.0  # and within this range of levels the whole time
     max_utterance_s: float = 20.0
     noise_db: float = -60.0
+    pre_roll_ms: int = 0  # 0 keeps the original ten chunks
     _voiced_samples: int = 0
     _silent_samples: int = 0
     _steady_samples: int = 0  # how long the sound has been steady and quiet
@@ -78,6 +79,10 @@ class EnergyVAD:
         out: list[VADEvent] = []
         if not self._active:
             self._pre = (self._pre + [pcm])[-10:]
+            if self.pre_roll_ms:
+                # Store a duration, independent of packet size. The first
+                # chunk of each new phrase must include the lead-in.
+                self._pre = [b"".join(self._pre)[-int(self.rate * self.pre_roll_ms / 1000) * 2 :]]
             self._voiced_samples = self._voiced_samples + samples if voiced else 0
             self._peak_db = max(self._peak_db, db) if voiced else -120.0
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:

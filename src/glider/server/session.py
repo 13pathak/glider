@@ -663,7 +663,7 @@ class Session:
                     return
                 self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
                 if local_speech.is_local(self.cfg.stt):
-                    self.early.pause_ms = ON_DEVICE_PAUSE_MS
+                    self.early.pause_ms = 120 if getattr(self.cfg, "fast_voice", False) else ON_DEVICE_PAUSE_MS
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)

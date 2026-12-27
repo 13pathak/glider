@@ -69,6 +69,7 @@ const MENU_QUIT: usize = 2;
 const MENU_FORGET: usize = 3;
 const MENU_PRIVACY: usize = 4;
 const MENU_REPORT: usize = 5;
+const MENU_FAST: usize = 6;
 
 const BST_CHECKED: usize = 1;
 // Edit control messages (CommCtrl.h; not worth the Controls feature).
@@ -89,6 +90,8 @@ struct TrayBrain {
 }
 
 static BRAIN: Mutex<Option<TrayBrain>> = Mutex::new(None);
+static FAST_VOICE: AtomicBool = AtomicBool::new(false);
+static CANCEL_WARMUP: AtomicBool = AtomicBool::new(false);
 
 /// What the worker thread reports.
 enum Worker {
@@ -272,6 +275,14 @@ fn run_inner() -> Result<(), String> {
             }
             Err(e) => log_line(&e),
         }
+        let fast = std::env::var(tray::FAST_VOICE_ENV).map_or_else(
+            |_| voice_home().is_some_and(|dir| tray::fast_voice_file(&dir).is_file()),
+            |value| matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "1" | "on"),
+        );
+        FAST_VOICE.store(fast, Ordering::SeqCst);
+        if fast {
+            warm_voice();
+        }
         show(window);
 
         let mut msg = MSG::default();
@@ -358,12 +369,58 @@ fn show(window: HWND) {
     }
 }
 
+fn voice_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn warm_voice() {
+    log_line("Fast Voice on. Warming local speech if installed. The microphone stays off until you ask.");
+    CANCEL_WARMUP.store(false, Ordering::SeqCst);
+    std::thread::spawn(|| {
+        // The same locked, owner-verified brain is reused on the first task.
+        // No Drive session, recording, screen capture or hosted call.
+        let _ = ensure_brain(&CANCEL_WARMUP, |_| {});
+    });
+}
+
+fn toggle_voice() {
+    if RX.with(|rx| rx.borrow().is_some()) || std::env::var_os(tray::FAST_VOICE_ENV).is_some() {
+        return;
+    }
+    let Some(home) = voice_home() else { return };
+    let on = !FAST_VOICE.load(Ordering::SeqCst);
+    if let Err(err) = tray::set_fast_voice(&home, on) {
+        log_line(&format!("Could not save Fast Voice: {err}"));
+        return;
+    }
+    stop_brain();
+    FAST_VOICE.store(on, Ordering::SeqCst);
+    if on {
+        warm_voice();
+    } else {
+        log_line("Fast Voice off. Standard voice timing restored.");
+    }
+}
+
 fn tray_menu(window: HWND) {
     // SAFETY: a popup menu created, tracked and destroyed on this thread.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let ask = wide(&format!("Ask Glider…\t{HOTKEY_LABEL}"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_ASK, PCWSTR(ask.as_ptr()));
+        let mut flags = MF_STRING;
+        if FAST_VOICE.load(Ordering::SeqCst) {
+            flags |= MF_CHECKED;
+        }
+        if RX.with(|rx| rx.borrow().is_some())
+            || voice_home().is_none()
+            || std::env::var_os(tray::FAST_VOICE_ENV).is_some()
+        {
+            flags |= MF_GRAYED;
+        }
+        let _ = AppendMenuW(menu, flags, MENU_FAST, w!("Fast Voice"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, MENU_FORGET, w!("Stop sharing and ask me again"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_PRIVACY, w!("Privacy policy"));
@@ -378,6 +435,7 @@ fn tray_menu(window: HWND) {
         let _ = DestroyMenu(menu);
         match chosen.0 as usize {
             MENU_ASK => show(window),
+            MENU_FAST => toggle_voice(),
             MENU_FORGET => forget_consent(),
             MENU_PRIVACY => open_page(tray::PRIVACY_URL),
             MENU_REPORT => open_page(tray::REPORT_URL),
@@ -866,6 +924,9 @@ fn allow_clicked() {
 /// whether this call started the brain.
 fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option<String>, bool), String> {
     let mut slot = BRAIN.lock().unwrap_or_else(|e| e.into_inner());
+    if stop.load(Ordering::SeqCst) {
+        return Err(STOPPED_EARLY.to_string());
+    }
     if let Some(b) = slot.as_mut() {
         match b.started.exited() {
             None => return Ok((b.url.clone(), Some(b.token.clone()), false)),
@@ -901,6 +962,9 @@ fn ensure_brain(stop: &AtomicBool, say: impl Fn(&str)) -> Result<(String, Option
             ));
             let token = owner::random_hex()?;
             let mut cmd = brain::command(&python, addr, &token);
+            if FAST_VOICE.load(Ordering::SeqCst) {
+                cmd.env(tray::FAST_VOICE_ENV, "1");
+            }
             saved_key::give(&mut cmd, key.as_deref());
             cmd.creation_flags(CREATE_NO_WINDOW);
             let started = StartedBrain::start_until(cmd, addr, brain::START_WAIT, &|| stop.load(Ordering::SeqCst))
@@ -955,6 +1019,7 @@ fn after_run(result: Result<(), String>, fresh: bool, not_told: bool, say: impl 
 /// Quit: stop the brain this tray started (it would also exit on its own
 /// once the tray's end closes its stdin).
 fn stop_brain() {
+    CANCEL_WARMUP.store(true, Ordering::SeqCst);
     let brain = BRAIN.lock().unwrap_or_else(|e| e.into_inner()).take();
     drop(brain);
 }
@@ -1108,7 +1173,7 @@ fn live_clicked() {
     });
 }
 
-/// Live's recording thread: hand over 40 ms chunks until `off` is set
+/// Live's recording thread: hand over microphone chunks until `off` is set
 /// (then the tail and [`MicRead::Released`]) or the run is gone.
 fn record_live(tx: Sender<MicMsg>, off: Arc<AtomicBool>) {
     let fail = |e: String| {
@@ -1121,7 +1186,7 @@ fn record_live(tx: Sender<MicMsg>, off: Arc<AtomicBool>) {
         Ok(m) => m,
         Err(e) => return fail(e),
     };
-    let mut chunker = Chunker::default();
+    let mut chunker = Chunker::new(FAST_VOICE.load(Ordering::SeqCst));
     loop {
         if off.load(Ordering::SeqCst) {
             if let Some(tail) = chunker.flush() {
@@ -1252,7 +1317,7 @@ fn talk_keys_down() -> bool {
 }
 
 /// The recording thread: open the microphone at once, decide tap or hold at
-/// [`TAP_MS`], then hand over 40 ms chunks until the keys are let go. Stops
+/// [`TAP_MS`], then hand over microphone chunks until the keys are let go. Stops
 /// when the voice worker is gone (its session ended).
 fn record(tx: Sender<MicMsg>) {
     let fail = |tx: &Sender<MicMsg>, e: String| {
@@ -1267,7 +1332,7 @@ fn record(tx: Sender<MicMsg>) {
     };
     let start = Instant::now();
     let tap = Duration::from_millis(TAP_MS);
-    let mut chunker = Chunker::default();
+    let mut chunker = Chunker::new(FAST_VOICE.load(Ordering::SeqCst));
     let mut early = Vec::new();
     let mut held = false;
     let mut bytes = 0usize;

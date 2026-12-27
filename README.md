@@ -45,6 +45,10 @@ OpenRouter or a model on your own machine.
 - **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, speak, and release.
 - **Live voice.** Select **Live voice** to keep talking while Glider works.
   Say "stop", click **End voice** or press **Esc twice** to finish.
+- **[Fast Voice](VOICE-COMMANDS.md#fast-voice).** With a local speech model
+  installed, right-click the Windows tray icon while idle and select **Fast
+  Voice**. It warms speech at startup and speeds up repeated short commands.
+  Select it again to return to standard timing.
 - **Limit access.** By default Drive can work across apps. To restrict it
   to one app, open **Settings** and enter its executable name, such as
   `notepad.exe`. The footer shows the current scope.
