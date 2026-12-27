@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from test_live_clicks import el
+from test_live_clicks import NEWS, el
 from test_live_grid import ear
 from test_live_numbers import live, says
 
@@ -64,6 +64,150 @@ def test_only_a_browser_has_tabs():
         assert s.ran == [] and agent._ear_did is None, "the model may know better"
 
     live(check, NOTEPAD)
+
+
+@pytest.mark.parametrize(
+    "said, chord",
+    [
+        ("Open the find bar.", "ctrl+f"),
+        ("Go back", "alt+left"),
+        ("Go forward", "alt+right"),
+        ("Refresh the page", "ctrl+r"),
+        ("Buscar en esta página", "ctrl+f"),
+    ],
+)
+def test_short_browser_commands_do_not_wait_for_the_model(said, chord):
+    async def check(s, agent):
+        s.platform = "windows"
+        await ear(agent, s)(said)
+        assert s.ran == [f"press {chord}"]
+        assert (await agent.tool_act(s.ran.copy()))["note"] == EAR_DID
+        assert len(s.ran) == 1
+
+    live(check)
+
+
+def test_a_web_form_or_a_value_mentioning_address_is_not_a_browser_toolbar():
+    async def check(s, agent):
+        s.platform = "windows"
+        hears = ear(agent, s)
+        for field in (
+            el("field", "Address", 30, 200),
+            el("field", "Notes", 30, 30, value="address"),
+            el("field", "Email address", 30, 30),
+        ):
+            s.rows[1] = field
+            await hears("Open the find bar")
+            await hears("Close this tab")
+        assert s.ran == [] and agent._ear_did is None
+
+    live(check)
+
+
+def test_a_known_nonbrowser_with_embedded_web_content_is_not_a_browser():
+    async def check(s, agent):
+        s.platform = "windows"
+        s.target_app = "Mail"
+        await ear(agent, s)("Reload")
+        assert not s.ran
+
+    live(check)
+
+
+def test_no_local_shortcut_for_other_words():
+    for text in ('"find"', "find my keys", "go back to my inbox", "forward", "refresh then go back", "undo"):
+        assert tabs.command(text) is None
+
+
+def test_exact_web_click_uses_one_native_control_and_declines_a_model_retry():
+    async def check(s, agent):
+        s.platform = "windows"
+        act = s.live_act
+        controls = []
+
+        async def record(lines, *, control=None):
+            controls.append(control)
+            return await act(lines, control=control)
+
+        s.live_act = record
+        await ear(agent, s)("Click the Search button.")
+        assert s.ran == ["press #7"] and controls[0].table.elements[7]["title"] == "Search"
+        assert (await agent.tool_act(['click @"Search"']))["note"] == EAR_DID
+        assert (await agent.tool_task("delegate", "Click the Search button"))["note"] == EAR_DID
+        assert len(s.ran) == 1
+
+    live(check, [*NEWS, el("button", "Search", 200, 500)])
+
+
+def test_denied_native_click_is_not_retried():
+    async def check(s, agent):
+        s.platform = "windows"
+
+        async def denied(lines, *, control):
+            s.ran.extend(lines)
+            return ["denied: user declined"]
+
+        s.live_act = denied
+        await ear(agent, s)("Click the Search button")
+        assert (await agent.tool_act(['click @"Search"']))["note"] == EAR_DID
+        assert s.ran == ["press #7"] and s.told
+
+    live(check, [*NEWS, el("button", "Search", 200, 500)])
+
+
+def test_ambiguous_partial_risky_or_qualified_clicks_stay_with_the_model():
+    async def check(s, agent):
+        s.platform = "windows"
+        hears = ear(agent, s)
+        for text in (
+            "Click the Search button",
+            "Click the Subscribe button",
+            "Click the Delete button",
+            "Click the Send button",
+            "Click the Go button",
+            "Click the Okay button",
+            "Don't click the Next button",
+            "Click the Next button on the last row",
+            "Click Next button and then go back",
+            "Click the Next link",
+        ):
+            await hears(text)
+        agent.resolver.control_query = None
+        await hears("Click the Next button")
+        assert s.ran == [] and agent._ear_did is None
+
+    rows = [
+        *NEWS,
+        *(
+            el("button", name, 150, 200 + n * 40)
+            for n, name in enumerate(("Search", "Search", "Next", "Delete", "Send"))
+        ),
+        el("button", "Go", 150, 550, enabled=False),
+        el("button", "Okay", 150, 600, dialog="Delete all?"),
+    ]
+    live(check, rows, mode="never_ask")
+
+
+def test_a_control_lookup_cannot_click_after_a_new_utterance_or_a_model_action():
+    async def check(s, agent):
+        s.platform = "windows"
+        hears = ear(agent, s)
+        lookup = agent.resolver.control_query
+
+        async def stale(req):
+            agent.ear.started_t += 1
+            return await lookup(req)
+
+        agent.resolver.control_query = stale
+        await hears("Click the Search button")
+        assert s.ran == []
+        agent.resolver.control_query = lookup
+        start = agent.ear.started_t = s.clock.now()
+        await agent.tool_act(['click @"Search"'])
+        await agent._heard_here("Click the Search button", start)
+        assert len(s.ran) == 1
+
+    live(check, [*NEWS, el("button", "Search", 200, 500)])
 
 
 # ------------------------------------------------------------------ one click

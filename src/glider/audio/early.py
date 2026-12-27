@@ -42,6 +42,9 @@ from .vad import rms_dbfs
 
 MODES = ("auto", "on", "off")
 WINDOW_MS = 30
+# Only on-device inference gets the extra head start. A second run if
+# speech resumes cannot incur an extra API request.
+ON_DEVICE_PAUSE_MS = 150
 
 
 def check_mode(value) -> str:
@@ -148,20 +151,28 @@ class EarlyTranscriber:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # no event loop: the caller transcribes at the end as before
+        # A failed guess that was superseded by more speech is never taken.
+        if self._task is not None and self._task.done() and not self._task.cancelled():
+            self._task.exception()
         self._snap_len = len(pcm)
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
 
-    async def take(self) -> str | None:
+    async def take(self, *, total_bytes: int | None = None, accept: Callable[[str], bool] | None = None) -> str | None:
         """The early transcript when it covers everything that was said, else None.
 
         None also when the early run failed: the caller then transcribes the
         whole recording, which reports any error the usual way."""
-        task, valid = self._task, self._valid
+        task, valid, covered = self._task, self._valid, self._snap_len
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
             return None
+        # Key release need not line up with a 30 ms window. A last syllable
+        # can be entirely in the remainder, after the early snapshot.
+        if valid and self._rest and self._level(self._rest) != "quiet":
+            self.stats.discarded += 1
+            valid = False
         if not valid:
             # Superseded. A local model cannot be interrupted mid-run (it holds
             # one lock), so the full transcription simply queues behind it.
@@ -176,6 +187,11 @@ class EarlyTranscriber:
         except Exception:
             return None
         if not (text or "").strip():
+            return None
+        # Even extra silence can change the last word of a name or dictation.
+        # Allow callers to reserve partial recordings for recognized commands.
+        if accept is not None and covered != total_bytes and not accept(text):
+            self.stats.discarded += 1
             return None
         self.stats.used += 1
         self.stats.wait_ms = (time.perf_counter() - t0) * 1000

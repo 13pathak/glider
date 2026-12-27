@@ -4,10 +4,14 @@ Glider understands ordinary requests, such as "open YouTube and search for
 rain sounds". The commands on this page are the special ones: short phrases
 that do one thing at once. They work while **Live voice** is on, on Windows.
 
-Nearly all commands in the tables are heard on your PC when a speech model is
-downloaded (`glider speech-model install parakeet:v3`), so they are quick, use
-no Gemini quota and work without internet. Without that model, Gemini hears
-them, which takes a little longer.
+With a speech model on your PC, Glider can recognize short commands while
+you pause. It waits for half a second of quiet in Live or for you to
+release the talk keys in push to talk. If you keep speaking, it discards
+the early transcript. For dictation and open-ended requests it uses the
+full recording. Set `stt_early` to `off` to disable this head start.
+
+With an online Live connection, your voice and screen still go to the Live
+model. Without a downloaded speech model, Glider waits for the online model.
 
 Say a command by itself, then pause. You can say it in other words too: the
 ones here are examples.
@@ -16,6 +20,27 @@ ones here are examples.
 
 - Say **"stop"**, or press **Esc twice**. Esc twice stops everything at once.
 - Moving the mouse or typing while Glider acts also takes over from it.
+
+## Faster speech recognition on Windows
+
+If you installed the MSI, check for Parakeet in PowerShell. Run the last
+line only if `parakeet:v3` is missing.
+
+```powershell
+$python = Join-Path $env:ProgramFiles "Glider\brain\python\python.exe"
+& $python -I -B -m glider.cli speech-model status
+& $python -I -B -m glider.cli speech-model install parakeet:v3
+```
+
+Restart Glider Tray after downloading the model. The first command can take
+longer while the model loads.
+
+- **Live voice** picks up a downloaded model automatically. Keep your
+  existing speech-to-text setting if you use an online Live model.
+- **Local push to talk** uses Parakeet when you set `stt = "parakeet:v3"`
+  at the top level of `%USERPROFILE%\.config\glider\config.toml` and restart
+  the tray. This setting keeps microphone audio local and disables online
+  Live voice. Hold **Ctrl+Shift+Space** to speak and release to act.
 
 ## Scrolling
 
@@ -119,7 +144,7 @@ others once a letter follows.
 | "Too far" | Half of the way back. |
 | "Click" | Clicks there. |
 
-## Browser tabs
+## Browser commands
 
 | Say, with a browser in front | What happens |
 |---|---|
@@ -127,6 +152,12 @@ others once a letter follows.
 | "Next tab", "previous tab", "tab three" | Goes to that tab. |
 | "Close this tab" | Closes the tab you see. With Never ask on, it does so at once. |
 | "Reopen the last tab" | Brings back the one you closed. |
+| "Go back", "go forward", "reload" | Navigates the current tab. |
+| "Open the find bar", "find on this page" | Opens the browser's find bar. |
+
+You can also type the navigation and find commands or use push to talk.
+When Windows omits the app name, Glider checks for a web page and an address
+bar outside it before using a shortcut.
 
 ## Desktops
 
@@ -155,12 +186,15 @@ to the online model.
 | "Open Notepad", "open youtube.com" | Opens an app, a folder or a website. |
 | "Type hello" | Types it where the text cursor is. |
 | "Press control S" | Presses those keys. |
-| "Go back", "go forward", "reload" | The browser's page. |
-| "Find on this page" | Opens the browser's find bar. |
 | "Zoom in", "zoom out" | Larger or smaller. |
 | "Undo" | Undoes the last thing. |
 
 ## Buttons by their name
+
+Try **"Click the Search button"** or **"Click the Help link"**. Say the word
+"button" or "link" for the fastest response in Live on Windows. Glider checks
+for a single enabled control on the page with that exact name and role.
+Ambiguous requests, sensitive actions and dialogs stay on the usual path.
 
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.

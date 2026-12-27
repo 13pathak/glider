@@ -33,6 +33,7 @@ from ..audio import local_speech
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quote
 from ..decide.base import Question
+from ..decide.local import risky
 from ..timeline import NOTED, says_wrong
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
@@ -698,6 +699,7 @@ class LiveAgent:
         # What the user said since they last started speaking (all fragments),
         # and whether a page scroll already ran for it.
         self._heard = ""
+        self._words_changed = asyncio.Event()
         self._reported = ""  # the part of it that is in the private report
         self._scrolled = False
         self._scroll_px = PAGE_SCROLL_STEP_PX
@@ -732,17 +734,26 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        # Load on-device speech while the provider connects. No audio arrives
+        # before Live is ready. A failed connection must not leave a worker.
+        if self._numbers_ok():
+            self.ear = Ear.local(self._heard_here, self.s.clock.now)
+            if self.ear is not None:
+                self.ear.early_enabled = getattr(self.s.cfg, "stt_early", "auto") != "off"
+                self.loops.append(asyncio.create_task(self.ear.run()))
+        try:
+            await self.backend.connect(LIVE_PROMPT, TOOLS)
+        except BaseException:
+            for task in self.loops:
+                task.cancel()
+            await asyncio.gather(*self.loops, return_exceptions=True)
+            raise
         self.metrics.started_t = self.s.clock.now()
-        self.loops = [
+        self.loops += [
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
-        if self._numbers_ok():
-            self.ear = Ear.local(self._heard_here, self.s.clock.now)
-            if self.ear is not None:
-                self.loops.append(asyncio.create_task(self.ear.run()))
 
     async def close(self) -> None:
         self._report_heard()
@@ -768,10 +779,21 @@ class LiveAgent:
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
             t.cancel()
+        if isinstance(self.ear, Ear) and (task := self.ear.discard()) is not None:
+            cancelled.append(task)
         return cancelled
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+        if self.closed:
+            return
+        # Timestamp and feed the local recognizer at receipt. A slow upload
+        # must not delay a local command or make old speech look recent.
+        self.metrics.audio_s += len(pcm) / 2 / 24000
+        if voiced(pcm):
+            self.last_voice_t = self.s.clock.now()
+        if self.ear is not None:
+            self.ear.feed(pcm)
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
@@ -783,11 +805,6 @@ class LiveAgent:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
-            self.metrics.audio_s += len(pcm) / 2 / 24000
-            if voiced(pcm):
-                self.last_voice_t = self.s.clock.now()
-            if self.ear is not None:
-                self.ear.feed(pcm)
             await self.backend.send_audio(pcm, 24000)
 
     def frame_gap(self) -> float:
@@ -920,6 +937,7 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             self._heard = (self._heard + " " + ev.text)[-600:]
+            self._words_changed.set()
             # Not a reason to allow a repeat: the transcript can arrive seconds
             # after the user stopped talking. Speech itself (activity) is.
             if ev.final and self.duplex and is_stop(ev.text):
@@ -1015,6 +1033,8 @@ class LiveAgent:
         """The user's whole utterance was a stop word ("stop", "arrête"...):
         stop like Esc twice (tools, a delegated job), drop the agent's queued
         voice, and refuse its tool calls until the user speaks again."""
+        if self.heard_stop:
+            return  # the other recognizer already stopped this turn
         s = self.s
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
@@ -1363,6 +1383,15 @@ class LiveAgent:
         heard = self._heard if self._heard_from > t else ""
         return f"{heard} {self._ear_text if self._ear_from > t else ''}"
 
+    async def _wait_for_words(self, ready) -> None:
+        """Wake as soon as either transcript supplies the missing words.
+        Keep the same deadline even if more fragments keep arriving."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(WORDS_WAIT / 10):
+                while not ready():
+                    self._words_changed.clear()
+                    await self._words_changed.wait()
+
     async def _not_asked(self, cmd: numbers.Command) -> str | None:
         """The model's `show` or `hide` when the user did not ask for it: what
         to answer instead of doing it. On 23 Dec 2026 it hid the numbers a
@@ -1378,10 +1407,7 @@ class LiveAgent:
             # in the transcripts until the next words arrive, and on 24 Dec 2026
             # it had everything numbered anew while the user read a number out.
             said = lambda: self._said_since(board.shown_at)  # noqa: E731
-            for _ in range(WORDS_WAIT):
-                if said().strip():
-                    break
-                await asyncio.sleep(0.1)
+            await self._wait_for_words(lambda: said().strip())
             if self.board is not board:
                 return None
             words = said()
@@ -1941,7 +1967,12 @@ class LiveAgent:
             return
         s = self.s
         self._ear_text, self._ear_from = text, started
+        self._words_changed.set()
         report = getattr(s, "timeline", None)
+        if self.duplex and is_stop(text):
+            if report is not None:
+                report.heard(text, "pc", started, known=True)
+            return await self._spoken_stop()
         if report is not None and says_wrong(text):
             self._ear_did = s.clock.now()  # a remark, not a request: the model does nothing for it
             report.wrong("pc")
@@ -1986,10 +2017,10 @@ class LiveAgent:
         if tab is not None:
             return await self._tab_heard(tab, started)
         if snap is not None:
-            if self._last_shot > started:
-                return  # the model was quicker
-            self._ear_did = s.clock.now()
             async with self.act_lock:
+                if self._last_shot > started:
+                    return  # the model was quicker
+                self._ear_did = s.clock.now()
                 with s.live_turn() as held:
                     status = await self._screenshot(snap) if held else "busy: another action is running"
             ok = not act_failed(status)
@@ -1998,10 +2029,12 @@ class LiveAgent:
             await s.emit("say", text=SHOT_SAVED if ok else ear_says(status))
             return
         if way is not None:
-            if self._model_scrolled > started:
-                return  # the model was quicker
-            self._ear_did = s.clock.now()
             async with self.act_lock:
+                # The model may still be measuring a scroll when local
+                # recognition finishes. Check the result after it lets go.
+                if self._model_scrolled >= started:
+                    return
+                self._ear_did = s.clock.now()
                 with s.live_turn() as held:
                     status = await self._scroll(way, "ear", started) if held else "busy: another action is running"
             self._ear_did = s.clock.now()
@@ -2012,10 +2045,10 @@ class LiveAgent:
                 await s.emit("say", text="That is the top" if way.way == "up" else "That is the end")
             return
         if ask is not None:
-            if self._last_desktop > started:
-                return  # the model was quicker
-            self._ear_did = s.clock.now()
             async with self.act_lock:
+                if self._last_desktop >= started:
+                    return  # the model was quicker
+                self._ear_did = s.clock.now()
                 with s.live_turn() as held:
                     status = await self._desktop(ask) if held else "busy: another action is running"
             self._ear_did = s.clock.now()  # done or not, the model has no better way
@@ -2024,13 +2057,15 @@ class LiveAgent:
                 await s.emit("say", text=ear_says(status))
             return
         if cmd is None:
+            if await self._control_heard(text, started):
+                return
             # Not a command here, or heard wrong: that it was heard, not the words.
             return self._log_here("live_unused", True, "ear", started, words=len(text.split()))
-        shown = self.board
-        if shown is not None and (shown.read_at if cmd.kind == "pick" else shown.shown_at) > started:
-            return  # the model was quicker
-        self._ear_did = s.clock.now()
         async with self.act_lock:
+            shown = self.board
+            if shown is not None and (shown.read_at if cmd.kind == "pick" else shown.shown_at) > started:
+                return  # the model was quicker
+            self._ear_did = s.clock.now()
             with s.live_turn() as held:
                 status = await self._number(cmd, heard=True) if held else "busy: another action is running"
         ok = not act_failed(status)
@@ -2040,19 +2075,69 @@ class LiveAgent:
             self._ear_did = None  # heard wrong, perhaps: the model may do it
             await s.emit("say", text=ear_says(status))
 
+    def _overtaken(self, started: float) -> bool:
+        """A browser lookup can finish after another action or new speech."""
+        return (
+            self.closed
+            or self.heard_stop
+            or (self.last_act_t is not None and self.last_act_t >= started)
+            or (self.ear is not None and self.ear.started_t > started)
+        )
+
+    async def _control_heard(self, text: str, started: float) -> bool:
+        """Only an explicit, unqualified button or link with one exact
+        native match. No coordinates, fuzzy matching, or retry on failure."""
+        query = getattr(self.resolver, "control_query", None)
+        if query is None or self.s.platform != "windows" or self.board is not None or self.glide is not None:
+            return False
+        req = web_targets.request(text)
+        if not req or not req.role or req.scope or req.x_only or req.label == "like" or risky(req.label):
+            return False
+        if self.act_lock.locked() or self._overtaken(started):
+            return False
+        try:
+            async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
+                target = await query(req)
+        except (instant.InstantError, TimeoutError):
+            return False
+        el = target.table.elements[target.number]
+        if el.get("dialog") or el.get("layer") or unsaid(el, "") is not None:
+            return False
+        s = self.s
+        async with self.act_lock:
+            if self._overtaken(started) or self.board is not None or self.glide is not None:
+                return False
+            with s.live_turn() as held:
+                if not held:
+                    return False
+                self._ear_did = s.clock.now()
+                out = await s.live_act([target.line], control=target)
+            status = out[-1] if out else "no result"
+            self._ear_did = self.last_act_t = s.clock.now()
+            self.denials += act_denied(status)
+            self._clicked = self._spoken()
+        self._log_here("live_click", not act_failed(status), "ear", started, how="control")
+        if act_failed(status):
+            await s.emit("say", text=ear_says(status))
+        return True
+
     async def _in_browser(self) -> bool:
         """The client does not name the app in front (privacy.rs): its controls
         say what it is."""
         query = getattr(self.resolver, "ax_query", None)
+        app = self.s.target_app or self.s.state.get("frontmost_app")
+        if app and not instant.is_browser(app):
+            return False
         with contextlib.suppress(Exception):
-            return query is not None and looks_like_browser(await query() or [])
+            async with asyncio.timeout(None if self.offline else web_targets.SHORTCUT_TIMEOUT_S):
+                return query is not None and looks_like_browser(await query() or [])
         return False
 
     async def _tab_heard(self, ask: tabs.Ask, started: float) -> None:
         s = self.s
         async with self.act_lock:
             # A tab is closed once, whoever is first: looked at with the lock held.
-            if (self.last_act_t or float("-inf")) > started:
+            if self._overtaken(started):
                 return
             self._ear_did = s.clock.now()
             await self.hide_numbers()
@@ -2070,10 +2155,10 @@ class LiveAgent:
             await s.emit("live.transcript", role="user", text=self._ear_text[-400:], final=True)
         click = isinstance(ask, cursor.Click)
         # The model was quicker. It may have clicked what is there by its name.
-        if self._model_moved > started or click and (self.last_act_t or started) > started:
-            return
-        self._ear_did = s.clock.now()
         async with self.act_lock:
+            if self._model_moved >= started or click and self.last_act_t is not None and self.last_act_t >= started:
+                return
+            self._ear_did = s.clock.now()
             with s.live_turn() as held:
                 status = await self._cursor(ask) if held else "busy: another action is running"
         self._ear_did = s.clock.now()  # done or not, the model has no better way
@@ -2153,13 +2238,8 @@ class LiveAgent:
     async def _unsaid(self, check) -> str | None:
         """`check(words said)`, waiting a little: the transcript of what the
         user just said can arrive after the model has acted on it."""
-        what = check(self._words_said())
-        for _ in range(WORDS_WAIT):
-            if what is None:
-                break
-            await asyncio.sleep(0.1)
-            what = check(self._words_said())
-        return what
+        await self._wait_for_words(lambda: check(self._words_said()) is None)
+        return check(self._words_said())
 
     async def _guard_click(self, f: Found) -> str | None:
         """Never ask: why this click must wait for the user's word, or None."""
@@ -2728,6 +2808,8 @@ class LiveAgent:
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
         if op == "delegate":
+            if self._ear_was_first():
+                return {"ok": True, "note": EAR_DID}
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
             try:
