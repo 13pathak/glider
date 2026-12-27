@@ -6,7 +6,7 @@
 
 use glider_client_core::session::NumberMark;
 
-use crate::numbers::{Badge, FILL, apart, paint_on};
+use crate::numbers::{Badge, FILL, apart, over, paint_on};
 
 /// The part of the screen the numbers go on, as it is without them.
 pub struct Picture {
@@ -114,6 +114,18 @@ impl<'a> Ink<'a> {
         (1..h - gap).find(|&i| self.count([x, y + i, w, gap]) == 0).unwrap_or(h)
     }
 
+    /// The last line of a content box, if it has more than one of text. What
+    /// is under `least` high is an underline.
+    fn last_line(&self, [x, y, w, h]: [i32; 4], gap: i32, least: i32) -> [i32; 4] {
+        match (1..h - gap - least)
+            .rev()
+            .find(|&i| self.count([x, y + i, w, gap]) == 0)
+        {
+            Some(i) => self.trim([x, y + i + gap, w, h - i - gap]),
+            None => [x, y, w, h],
+        }
+    }
+
     /// The colour most of a box has.
     fn paper(&self, rect: [i32; 4]) -> [f64; 3] {
         let [l, t, r, b] = self.within(rect);
@@ -142,8 +154,9 @@ pub struct Tag {
     pub badge: Badge,
     pub chip: [f64; 3],
     pub ink: [f64; 3],
-    /// Which of the places around its control it has.
+    /// Which of the places around its control it has, and the control's box.
     spot: usize,
+    of: [i32; 4],
 }
 
 /// What a place costs besides what it would cover: before the control is where
@@ -158,9 +171,11 @@ const ON_A_NUMBER: f64 = 100.0;
 const KEEPS: f64 = 6.0;
 
 /// Give each number its place and colours. `size`: its box, its text measured.
-/// `was`: the tags drawn before.
+/// `wraps`: those whose first line may be text before them. `was`: the tags
+/// drawn before.
 pub fn settle(
     marks: &[NumberMark],
+    wraps: &[u32],
     size: &dyn Fn(u32) -> (i32, i32),
     pic: &Picture,
     scale: f64,
@@ -168,9 +183,13 @@ pub fn settle(
 ) -> Vec<Tag> {
     let ink = Ink::of(pic);
     let px = |v: f64| (v * scale).round() as i32;
+    let on = |m: &NumberMark| [m.x, m.y, m.w, m.h].map(|v| v.round() as i32);
     let shows: Vec<[i32; 4]> = marks
         .iter()
-        .map(|m| ink.content([m.x, m.y, m.w, m.h].map(|v| v.round() as i32), px(3.0)))
+        .map(|m| match ink.content(on(m), px(3.0)) {
+            own if wraps.contains(&m.n) => ink.last_line(own, px(2.0).max(1), px(6.0)),
+            own => own,
+        })
         .collect();
     let holds = |out: [i32; 4], i: [i32; 4]| {
         out[0] <= i[0] && out[1] <= i[1] && out[0] + out[2] >= i[0] + i[2] && out[1] + out[3] >= i[1] + i[3]
@@ -192,19 +211,27 @@ pub fn settle(
             (x, y + ch + px(1.0)),
         ];
         let [l, t, pw, ph] = pic.area;
-        let before = was.iter().find(|t| t.badge.n == m.n).map(|t| t.spot);
+        let before = was.iter().find(|t| t.badge.n == m.n);
         let (spot, rect) = spots
             .iter()
             .enumerate()
             .map(|(i, &(sx, sy))| {
-                let rect = [sx.clamp(l, (l + pw - w).max(l)), sy.clamp(t, (t + ph - h).max(t)), w, h];
+                let mut rect = [sx.clamp(l, (l + pw - w).max(l)), sy.clamp(t, (t + ph - h).max(t)), w, h];
+                let same = before.filter(|b| b.spot == i);
+                // What moves inside a control does not move its number.
+                if let Some(b) = same.filter(|b| b.of == on(m) && b.badge.rect[2..] == rect[2..]) {
+                    let [bx, by, ..] = b.badge.rect;
+                    if (bx - rect[0]).abs().max((by - rect[1]).abs()) <= px(8.0) {
+                        rect = b.badge.rect;
+                    }
+                }
                 let numbers = out.iter().any(|b| !apart(rect, b.badge.rect));
                 let others = shows.iter().any(|&o| o != own && !holds(o, own) && !apart(rect, o));
                 let cost = SPOTS[i]
                     + COVERS * ink.share(rect)
                     + if numbers { ON_A_NUMBER } else { 0.0 }
                     + if others { ON_ANOTHER } else { 0.0 }
-                    - if before == Some(i) { KEEPS } else { 0.0 };
+                    - if same.is_some() { KEEPS } else { 0.0 };
                 (cost, i, rect)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -216,6 +243,7 @@ pub fn settle(
             chip,
             ink,
             spot,
+            of: on(m),
         });
     }
     out
@@ -254,6 +282,66 @@ pub fn paint(px: &mut [u8], tags: &[Tag], area: [i32; 4], scale: f64, clear: boo
         paint_on(px, std::slice::from_ref(&t.badge), area, scale, [chip; 2], &mut opaque);
     }
     opaque
+}
+
+/// How many times larger than on screen a [`Stencil`] is.
+pub const FINE: i32 = 4;
+
+/// A number's digits, white on black, and nothing around them.
+pub struct Stencil {
+    w: i32,
+    h: i32,
+    cover: Vec<u8>,
+}
+
+impl Stencil {
+    /// From a picture of this width; None without anything in it.
+    pub fn new(width: i32, cover: Vec<u8>) -> Option<Stencil> {
+        let shown = |i: &usize| cover[*i] > 8;
+        let w = width as usize;
+        let (first, last) = ((0..cover.len()).find(shown)?, (0..cover.len()).rfind(shown)?);
+        let (top, bottom) = (first / w, last / w + 1);
+        let column = |x: &usize| (top..bottom).any(|y| shown(&(y * w + x)));
+        let (left, right) = ((0..w).find(column)?, (0..w).rfind(column)? + 1);
+        Some(Stencil {
+            w: (right - left) as i32,
+            h: (bottom - top) as i32,
+            cover: (top..bottom)
+                .flat_map(|y| cover[y * w + left..y * w + right].iter().copied())
+                .collect(),
+        })
+    }
+
+    fn at(&self, x: i32, y: i32) -> u32 {
+        let on = (0..self.w).contains(&x) && (0..self.h).contains(&y);
+        if on {
+            self.cover[(y * self.w + x) as usize] as u32
+        } else {
+            0
+        }
+    }
+}
+
+/// Write a number in the middle of its chip.
+pub fn write(px: &mut [u8], area: [i32; 4], [l, t, w, h]: [i32; 4], digits: &Stencil, ink: [f64; 3]) {
+    let left = (w * FINE - digits.w).div_euclid(2);
+    // On whole pixels, for a sharp top.
+    let top = ((h * FINE - digits.h) as f64 / (2 * FINE) as f64).round() as i32 * FINE;
+    for y in 0..h {
+        for x in 0..w {
+            let (on_x, on_y) = (l + x - area[0], t + y - area[1]);
+            if !(0..area[2]).contains(&on_x) || !(0..area[3]).contains(&on_y) {
+                continue;
+            }
+            let cover: u32 = (0..FINE * FINE)
+                .map(|i| digits.at(x * FINE + i % FINE - left, y * FINE + i / FINE - top))
+                .sum();
+            if cover > 0 {
+                let i = (on_y * area[2] + on_x) as usize * 4;
+                over(&mut px[i..i + 4], ink, cover as f64 / (255 * FINE * FINE) as f64);
+            }
+        }
+    }
 }
 
 /// Whether the numbers that stay show now, and how clearly. Times in seconds.
@@ -333,7 +421,7 @@ mod tests {
     }
 
     fn place(marks: &[NumberMark], pic: &Picture, was: &[Tag]) -> Vec<Tag> {
-        settle(marks, &|_| (16, 14), pic, 1.0, was)
+        settle(marks, &[], &|_| (16, 14), pic, 1.0, was)
     }
 
     #[test]
@@ -393,6 +481,54 @@ mod tests {
         let free = page(WHITE, &own);
         assert_eq!(place(&marks, &free, &was)[0].spot, was[0].spot);
         assert_ne!(place(&marks, &free, &[])[0].spot, was[0].spot);
+    }
+
+    #[test]
+    fn a_number_does_not_follow_what_moves_inside_its_control() {
+        let marks = [mark(1, [100, 40, 60, 40])];
+        let small = page(WHITE, &[([110, 55, 10, 10], INK)]);
+        let large = page(WHITE, &[([106, 51, 18, 18], INK)]);
+        let was = place(&marks, &small, &[]);
+        assert_ne!(place(&marks, &large, &[])[0].badge, was[0].badge);
+        assert_eq!(place(&marks, &large, &was)[0].badge, was[0].badge);
+        // The control itself moved, and its number with it.
+        let marks = [mark(1, [100, 41, 60, 40])];
+        assert_ne!(place(&marks, &large, &was)[0].badge, was[0].badge);
+    }
+
+    #[test]
+    fn a_link_that_wraps_has_its_number_at_its_last_line_and_one_that_does_not_at_its_own() {
+        let pic = page(WHITE, &[word(100, 50, 200), word(100, 75, 60)].concat());
+        let two = [mark(1, [100, 45, 210, 45])];
+        let at =
+            |wraps: &[u32], marks: &[NumberMark]| settle(marks, wraps, &|_| (16, 14), &pic, 1.0, &[])[0].badge.rect[1];
+        assert!((48..=49).contains(&at(&[], &two)) && (73..=74).contains(&at(&[1], &two)));
+        let one = [mark(1, [100, 40, 210, 30])];
+        assert_eq!(at(&[1], &one), at(&[], &one));
+    }
+
+    #[test]
+    fn digits_are_in_the_middle_and_as_dark_as_the_ink() {
+        // A block of 5 by 7 pixels, off centre in its picture.
+        let (w, h) = (60, 60);
+        let cover = (0..w * h).map(|i| {
+            if (3..23).contains(&(i % w)) && (30..58).contains(&(i / w)) {
+                255
+            } else {
+                0
+            }
+        });
+        let stencil = Stencil::new(w, cover.collect()).unwrap();
+        let mut px = [200u8, 200, 200, 255].repeat(40 * 30);
+        write(&mut px, [0, 0, 40, 30], [10, 8, 15, 13], &stencil, [0.0; 3]);
+        let dark: Vec<(i32, i32)> = (0..40 * 30)
+            .filter(|i| px[i * 4] == 0)
+            .map(|i| (i as i32 % 40, i as i32 / 40))
+            .collect();
+        assert_eq!((dark[0], *dark.last().unwrap(), dark.len()), ((15, 11), (19, 17), 35));
+        assert!(Stencil::new(4, vec![0; 16]).is_none());
+        // Off the picture's edge.
+        write(&mut px, [0, 0, 40, 30], [-5, 25, 15, 13], &stencil, [0.0; 3]);
     }
 
     #[test]

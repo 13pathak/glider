@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from io import BytesIO
 from typing import TYPE_CHECKING, Iterable
 
@@ -41,7 +41,6 @@ SLOW_S = 0.8  # a read this slow leaves old numbers on a page that has moved
 RETIRED_S = 4.0  # before a number is given to another control
 NEAR_PX = 3
 THUMB = 320
-LINE_PX = 18  # of text: where the last line of a link begins
 ASIDE_FROM = 200  # the numbers of what shows none are above: short ones are for the page
 MOVED = 0.25  # this share of the numbered places looks different
 
@@ -198,21 +197,6 @@ def renumber(
     return out
 
 
-def places(marks: Iterable[Mark]) -> list[list[int]]:
-    """Each number and the box its tag goes on: of a link that wraps, its own
-    last line. The top of its box is the text before it (seen on a page,
-    27 Dec 2026). Links of one height below each other are a menu's rows."""
-    shown = [(m.n, m.found.element or {}) for m in marks if not m.aside]
-    rows = Counter((_at(el)[0], _at(el)[3]) for _, el in shown if role_of(el) == "AXLink")
-    out = []
-    for n, el in shown:
-        x, y, w, h = _at(el)
-        if wrapped(el) and rows[x, h] < 3:
-            y, w, h = y + h - LINE_PX, min(w, 2 * LINE_PX), LINE_PX
-        out.append([n, x, y, w, h])
-    return out
-
-
 class Tags:
     def __init__(self, agent: LiveAgent):
         self.agent = agent
@@ -265,7 +249,15 @@ class Tags:
 
     async def _draw(self, marks: dict[int, Mark]) -> None:
         self.shown = bool(marks)
-        await self.agent.s.emit("ink.draw", shape="numbers", params={"marks": places(marks.values()), "quiet": True})
+        seen = [m for m in marks.values() if not m.aside]
+        # Of a link that wraps, the top of its box is the text before it (seen
+        # on a page, 27 Dec 2026). Only the client sees how many lines it has.
+        params = {
+            "marks": [[m.n, *_at(m.found.element or {})] for m in seen],
+            "wraps": [m.n for m in seen if wrapped(m.found.element or {})],
+            "quiet": True,
+        }
+        await self.agent.s.emit("ink.draw", shape="numbers", params=params)
 
     # -------------------------------------------------------------- reading
     async def _run(self) -> None:

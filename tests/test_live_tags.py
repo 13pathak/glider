@@ -14,7 +14,7 @@ from test_live_numbers import live, says
 from glider.live.agent import KEPT, NOT_KEPT
 from glider.live.numbers import Command, command, line
 from glider.live.numbers import says as has
-from glider.live.tags import ASIDE_FROM, places, renumber
+from glider.live.tags import ASIDE_FROM, renumber
 from glider.types import Frame
 
 
@@ -177,13 +177,6 @@ def test_one_that_comes_out_of_hiding_gets_a_new_number():
     assert [(m.n <= ASIDE_FROM, m.at) for m in now.values()] == [(True, 2.0)]
 
 
-def test_the_rows_of_a_menu_are_no_links_that_wrap():
-    menu = [
-        el("link", name, 10, 100 + 50 * i, 190, 50) for i, name in enumerate(("Home", "Notifications", "Bookmarks"))
-    ]
-    assert [p[1:] for p in places(renumber({}, menu, 1.0).values())] == [[10, 100 + 50 * i, 190, 50] for i in range(3)]
-
-
 # ------------------------------------------------------------------ on screen
 def shot(top: int = 0) -> bytes:
     im = Image.new("RGB", (1280, 800), "white")
@@ -315,9 +308,11 @@ def test_a_second_click_said_before_the_first_was_done_is_done_too():
     staying(check)
 
 
-def test_the_tag_of_a_link_that_wraps_is_on_its_own_line():
+def test_the_client_is_told_which_links_may_begin_in_the_middle_of_a_line():
     async def check(s, agent):
-        assert s.drawn[-1] == [[1, 100, 142, 36, 18], [2, 100, 200, 90, 18]]
+        params = [d["params"] for kind, d in s.sent if kind == "ink.draw"][-1]
+        assert params["marks"] == [[1, 100, 120, 600, 40], [2, 100, 200, 90, 18]]
+        assert params["wraps"] == [1] and params["quiet"]
 
     staying(
         check,

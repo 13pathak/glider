@@ -529,13 +529,13 @@ fn numbers_that_stay_are_a_setting_the_user_can_change_by_voice() {
     assert!(c.screen_settled() && !c.screen_settled(), "once");
     brain.say(
         "ink.draw",
-        json!({"shape": "numbers", "params": {"quiet": true, "marks": [[7, 0, 0, 40, 20]]}}),
+        json!({"shape": "numbers", "params": {"quiet": true, "marks": [[7, 0, 0, 40, 20]], "wraps": [7, "x"]}}),
     );
     brain.say("settings.changed", json!({"keep_numbers": false}));
     c.pump(T).unwrap();
     c.pump(T).unwrap();
     let shown = shown.borrow();
-    assert!(matches!(&shown[0], PointerEvent::QuietNumbers(m) if m[0].n == 7));
+    assert!(matches!(&shown[0], PointerEvent::QuietNumbers(m, w) if m[0].n == 7 && w[..] == [7]));
     assert_eq!(shown[1], PointerEvent::KeepNumbers(false));
     c.on_user_event(at(UserEventKind::Scroll, 0)).unwrap();
     std::thread::sleep(Duration::from_millis(220));

@@ -164,7 +164,7 @@ pub fn grid(
 }
 
 /// Lay a colour over a premultiplied BGRA pixel.
-fn over(px: &mut [u8], colour: [f64; 3], alpha: f64) {
+pub(crate) fn over(px: &mut [u8], colour: [f64; 3], alpha: f64) {
     for c in 0..3 {
         px[c] = (colour[c] * alpha + px[c] as f64 * (1.0 - alpha)).round() as u8;
     }

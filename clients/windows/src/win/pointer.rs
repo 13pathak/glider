@@ -198,9 +198,9 @@ pub fn event(e: PointerEvent) {
         with(|p| p.status.answered());
         return super::numbers::show(marks, scale_at(at));
     }
-    if let PointerEvent::QuietNumbers(marks) = e {
+    if let PointerEvent::QuietNumbers(marks, wraps) = e {
         let at = marks.first().map(|m| (m.x, m.y)).unwrap_or_default();
-        return super::numbers::show_quiet(marks, scale_at(at));
+        return super::numbers::show_quiet(&marks, &wraps, scale_at(at));
     }
     if let PointerEvent::Hearing(active) = &e {
         super::numbers::hearing(*active);
@@ -238,7 +238,7 @@ pub fn event(e: PointerEvent) {
             }
             PointerEvent::ClearShapes => super::ink::clear(),
             PointerEvent::Numbers(_)
-            | PointerEvent::QuietNumbers(_)
+            | PointerEvent::QuietNumbers(..)
             | PointerEvent::KeepNumbers(_)
             | PointerEvent::Grid { .. } => {}
             PointerEvent::Said(text) => {

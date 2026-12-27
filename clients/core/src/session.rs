@@ -130,8 +130,9 @@ pub enum PointerEvent {
     /// "Show numbers": all the numbers on screen from now on (none: they go).
     Numbers(Vec<NumberMark>),
     /// The numbers that stay on screen all the time, in place of any others:
-    /// faint, away while the user scrolls, clear while they speak.
-    QuietNumbers(Vec<NumberMark>),
+    /// faint, away while the user scrolls, clear while they speak. Then those
+    /// of links that may begin in the middle of a line.
+    QuietNumbers(Vec<NumberMark>, Vec<u32>),
     /// The user turned the numbers that stay on or off by voice.
     KeepNumbers(bool),
     /// "Show grid": numbered squares, in their place. `zoom`: the part of
@@ -168,7 +169,9 @@ fn numbers_event(ink: &brain::InkDraw, m: &Mapping) -> PointerEvent {
     let cells = number_marks(ink, m);
     let on = |key| ink.params.get(key).and_then(serde_json::Value::as_bool) == Some(true);
     if on("quiet") {
-        return PointerEvent::QuietNumbers(cells);
+        let wraps = ink.params.get("wraps").and_then(serde_json::Value::as_array);
+        let wraps = wraps.into_iter().flatten().filter_map(serde_json::Value::as_u64);
+        return PointerEvent::QuietNumbers(cells, wraps.map(|n| n as u32).collect());
     }
     if cells.is_empty() || !on("grid") {
         return PointerEvent::Numbers(cells);

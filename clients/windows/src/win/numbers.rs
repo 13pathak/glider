@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 use crate::numbers::{self, Badge, Grid};
-use crate::tags::{self, Picture, Quiet, Tag};
+use crate::tags::{self, Picture, Quiet, Stencil, Tag};
 
 thread_local! {
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
@@ -123,7 +123,7 @@ pub fn show(marks: &[NumberMark], scale: f64) {
 }
 
 /// Show exactly these numbers all the time, faintly; none hides the window.
-pub fn show_quiet(marks: Vec<NumberMark>, scale: f64) {
+pub fn show_quiet(marks: &[NumberMark], wraps: &[u32], scale: f64) {
     if marks.is_empty() {
         return hide();
     }
@@ -132,7 +132,7 @@ pub fn show_quiet(marks: Vec<NumberMark>, scale: f64) {
         let was = s.take();
         let before = was.as_ref().map(|w| w.tags.as_slice()).unwrap_or_default();
         // SAFETY: a copy of the screen in GDI objects made and freed there.
-        let tags = unsafe { settled(&marks, scale, before) };
+        let tags = unsafe { settled(marks, wraps, scale, before) };
         let mut now = match was {
             // Drawn already: nothing to do but to bring them back.
             Some(was) if was.tags == tags && was.scale == scale => was,
@@ -363,7 +363,7 @@ const STAY_ROOM: [f64; 2] = [7.0, 0.0];
 /// picture never leaves this function; Glider's own windows are not in it.
 ///
 /// SAFETY: only GDI objects made and freed here.
-unsafe fn settled(marks: &[NumberMark], scale: f64, was: &[Tag]) -> Vec<Tag> {
+unsafe fn settled(marks: &[NumberMark], wraps: &[u32], scale: f64, was: &[Tag]) -> Vec<Tag> {
     let whole = displays();
     let room = (40.0 * scale) as i32;
     let edge = |v: &dyn Fn(&NumberMark) -> f64| {
@@ -397,7 +397,7 @@ unsafe fn settled(marks: &[NumberMark], scale: f64, was: &[Tag]) -> Vec<Tag> {
             };
             let font = font(STAY_POINTS, FW_SEMIBOLD, scale);
             let old_font = SelectObject(dc, font.into());
-            out = tags::settle(marks, &|n| boxed(dc, n, STAY_ROOM, scale), &pic, scale, was);
+            out = tags::settle(marks, wraps, &|n| boxed(dc, n, STAY_ROOM, scale), &pic, scale, was);
             SelectObject(dc, old_font);
             let _ = DeleteObject(font.into());
             SelectObject(dc, old);
@@ -405,6 +405,46 @@ unsafe fn settled(marks: &[NumberMark], scale: f64, was: &[Tag]) -> Vec<Tag> {
         }
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
+        out
+    }
+}
+
+/// The digits of a number that stays, drawn large: made small again they are
+/// evenly thick and exactly in the middle, which GDI's own are not at 10
+/// points.
+///
+/// SAFETY: `like` is a live DC.
+unsafe fn stencil(like: HDC, n: u32, scale: f64) -> Option<Stencil> {
+    // SAFETY: as above; GDI objects made and freed here.
+    unsafe {
+        let dc = CreateCompatibleDC(Some(like));
+        let font = font(STAY_POINTS, FW_SEMIBOLD, scale * tags::FINE as f64);
+        let old_font = SelectObject(dc, font.into());
+        let (w, h) = boxed(dc, n, [2.0, 0.0], scale);
+        let out = canvas(dc, w, h).and_then(|(bitmap, old, px)| {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0x00FF_FFFF));
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            DrawTextW(
+                dc,
+                &mut digits(n),
+                &mut r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let _ = GdiFlush();
+            let made = Stencil::new(w, px.chunks_exact(4).map(|p| p[1]).collect());
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            made
+        });
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(font.into());
+        let _ = DeleteDC(dc);
         out
     }
 }
@@ -468,10 +508,7 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                 (None, _) => numbers::paint_numbers(pixels, &badges, area, scale),
             };
             SetBkMode(dc, TRANSPARENT);
-            let ink = |[b, g, r]: [f64; 3]| {
-                SetTextColor(dc, COLORREF((b as u32) << 16 | (g as u32) << 8 | r as u32));
-            };
-            ink(tags::CLEAR_INK);
+            SetTextColor(dc, COLORREF(0x000A_0C10));
             let write = |rect: [i32; 4], mut text: Vec<u16>| {
                 let [l, t, w, h] = rect;
                 let mut r = RECT {
@@ -487,11 +524,15 @@ unsafe fn draw(hwnd: HWND, scene: Scene, scale: f64) -> Option<()> {
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                 );
             };
-            for (i, b) in badges.iter().enumerate() {
-                if let Scene::Staying { tags, clear: false } = scene {
-                    ink(tags[i].ink);
+            if let Scene::Staying { tags, clear } = scene {
+                for t in tags {
+                    if let Some(stencil) = stencil(dc, t.badge.n, scale) {
+                        let ink = if clear { tags::CLEAR_INK } else { t.ink };
+                        tags::write(pixels, area, t.badge.rect, &stencil, ink);
+                    }
                 }
-                write(b.rect, digits(b.n));
+            } else {
+                badges.iter().for_each(|b| write(b.rect, digits(b.n)));
             }
             if let Some(g) = grid.as_ref().filter(|g| !g.letters.is_empty()) {
                 SelectObject(dc, small.into());
@@ -605,7 +646,7 @@ pub(crate) mod tests {
                 // GLIDER_NUMBERS_QUIET: "clear", or anything else for faint.
                 Err(_) => match std::env::var("GLIDER_NUMBERS_QUIET") {
                     Ok(how) => {
-                        stay = settled(&marks, 1.0, &[]);
+                        stay = settled(&marks, &[], 1.0, &[]);
                         Scene::Staying {
                             tags: &stay,
                             clear: how == "clear",
@@ -702,7 +743,7 @@ pub(crate) mod tests {
             assert!(!IsWindowVisible(hwnd).as_bool());
             // Those that stay go at once when the page moves, and come back
             // with the next ones.
-            let stay = || show_quiet(vec![mark(7, 300.0), mark(12, 500.0)], 1.0);
+            let stay = || show_quiet(&[mark(7, 300.0), mark(12, 500.0)], &[], 1.0);
             stay();
             assert!(IsWindowVisible(hwnd).as_bool());
             SendMessageW(hwnd, WM_PAGE_MOVES, None, None);
@@ -711,7 +752,7 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(350));
             stay();
             assert!(IsWindowVisible(hwnd).as_bool());
-            show_quiet(Vec::new(), 1.0);
+            show_quiet(&[], &[], 1.0);
             assert!(!IsWindowVisible(hwnd).as_bool());
         }
     }
