@@ -71,7 +71,7 @@ _GRID = re.compile(
 # What the speech model on the user's PC wrote for "show grid" (24 Dec 2026, 7
 # English voices: right 60 times in 84). None of these means anything else.
 _GRID_HEARD = re.compile(
-    r"(?:sure|short|sho|shoe|shoot|should|chill|show)(?: the)? ?(?:grid|grit)|su(?:re)?grid|sho(?:rt)?grid|sugared|grid on"
+    r"(?:sure|short|sho|so|shoe|shoot|should|chill|show)(?: the)? ?(?:grid|grit|greed)|su(?:re)?grid|sho(?:rt)?grid|sugared|grid on"
     r"|show (?:good|great)"
 )
 # For "show numbers", and for "hide numbers" while there are any.
