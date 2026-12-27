@@ -25,6 +25,7 @@ from glider.types import Frame
         ("Seven.", 7), ("number 12", 12), ("Won?", 1), ("Nein?", 9), ("Eat?", 8), ("82?", 82), ("twenty-one", 21),
         ("one hundred and four", 104), ("the number five please", 5), ("click seven", 7),
         ("fifty", 15), ("For tea?", 14), ("130", 113),
+        ("Click one seventy nine.", 179), ("click one ninety four", 194), ("two fifteen", 215), ("one fifty", 115),
     ],
 )  # fmt: skip
 def test_a_number_is_understood_as_it_is_heard(said, n):
@@ -46,6 +47,12 @@ def test_other_words_are_not_numbers():
         assert command(said) is None
     assert command("show me the numbers", shown=False) == command("Numbers.") == Command("show")
     assert command("hide numbers", shown=False).kind == command("never mind").kind == "hide"
+    # As the speech model on the user's PC wrote "show numbers" and "hide numbers".
+    for heard in ("Sure numbers.", "Short numbers."):
+        assert command(heard, shown=False) == command(heard) == Command("show"), heard
+    assert command("High numbers.") == Command("hide") and command("High numbers.", shown=False) is None
+    for said in ("sure", "sure, the numbers are good", "high numbers of people", "one and seventy nine", "ten seventy"):
+        assert command(said) is None and command(said, shown=False) is None, said
     assert command("cancel", shown=False) is None
     assert command("double click 3").verb == "double" and command("right-click seven").verb == "rightclick"
     # The model's lines: a position and a key stay what they are.

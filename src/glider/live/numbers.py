@@ -72,7 +72,11 @@ _GRID = re.compile(
 # English voices: right 60 times in 84). None of these means anything else.
 _GRID_HEARD = re.compile(
     r"(?:sure|short|sho|shoe|shoot|should|chill|show)(?: the)? ?(?:grid|grit)|su(?:re)?grid|sho(?:rt)?grid|sugared|grid on"
+    r"|show (?:good|great)"
 )
+# For "show numbers", and for "hide numbers" while there are any.
+_SHOW_HEARD = re.compile(r"(?:sure|short|sho|shoe)(?: the)? numbers")
+_HIDE_NUMBERS_HEARD = re.compile(r"(?:high|hi) numbers")
 # And for "hide grid", which only counts while a grid shows.
 _HIDE_HEARD = re.compile(r"(?:high|hi|i|hide) ?grid|hybrid")
 _BACK = re.compile(r"(?:(?:go|zoom) )?(?:back|out)|undo|(?:the )?wrong (?:one|square|number)")
@@ -113,7 +117,7 @@ _PICK = re.compile(
 
 
 def value(text: str, *, spoken: bool = True, digits: bool = False) -> int | None:
-    """ "104", "one hundred and four", "twenty-one" -> the number, else None.
+    """ "104", "one hundred and four", "one seventy nine", "twenty-one" -> the number, else None.
     `digits`: "one two" is 12, not a word said twice."""
     t = " ".join(re.sub(r"[-,]", " ", text).split())
     if re.fullmatch(r"\d{1,3}", t):
@@ -136,6 +140,11 @@ def value(text: str, *, spoken: bool = True, digits: bool = False) -> int | None
         return None
     if len(v) == 1:
         return total + v[0]
+    if not total and v[0] < 10 <= v[1] and "and" not in t.split():
+        # "One seventy nine", "two fifteen": the hundred is left out.
+        total, v = 100 * v[0], v[1:]
+        if len(v) == 1:
+            return total + v[0]
     if digits and not total and len(v) == 2 and v[0] < 10 and v[1] < 10 and "and" not in t.split():
         return 10 * v[0] + v[1]
     if len(v) == 2 and v[0] >= 20 and v[1] < 10:
@@ -158,11 +167,13 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
         return None
     while (s := _POLITE.sub("", t).strip(" ,")) != t:
         t = s
-    if _SHOW.fullmatch(t):
+    if _SHOW.fullmatch(t) or _SHOW_HEARD.fullmatch(t):
         return Command("show")
     if _GRID.fullmatch(t) or _GRID_HEARD.fullmatch(t):
         return Command("grid")
     if _HIDE.fullmatch(t) or shown and _DROP.fullmatch(t) or grid and _HIDE_HEARD.fullmatch(t):
+        return Command("hide")
+    if shown and _HIDE_NUMBERS_HEARD.fullmatch(t):
         return Command("hide")
     if grid and _BACK.fullmatch(t):
         return Command("back")
