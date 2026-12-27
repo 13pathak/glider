@@ -9,6 +9,11 @@ downloaded (`glider speech-model install parakeet:v3`), so they are quick, use
 no Gemini quota and work without internet. Without that model, Gemini hears
 them, which takes a little longer.
 
+Scrolling, the grid, the numbers and the next tab start in the first short
+pause after the words. If you go on, Glider goes along: "scroll down ... three
+posts" moves two more, and what you meant otherwise is taken back. A click
+waits until you are done.
+
 Say a command by itself, then pause. You can say it in other words too: the
 ones here are examples.
 
@@ -164,6 +169,18 @@ to the online model.
 
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.
+
+## Teach it your voice
+
+| Say | What happens |
+|---|---|
+| "Learn my voice" | Glider names nine commands one by one. Say each as you always do. It takes about a minute, and "cancel" ends it. |
+| "Forget my voice" | What it learned is deleted. |
+
+Your PC may write your "show grid" as "sugar grid". Glider then remembers that
+this is how you say it. It also learns by itself, when Gemini has understood
+the same words twice. It learns only these nine commands, never a click, and
+the list stays on your PC (`voice-learned.json` in the `.glider` folder).
 
 ## When Glider gets it wrong
 

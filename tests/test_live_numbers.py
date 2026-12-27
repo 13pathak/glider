@@ -475,7 +475,7 @@ def test_live_falls_back_to_this_computer_when_no_model_answers(monkeypatch):
         s.shows_numbers = lambda: True
         s.cfg.live_provider = "gemini-live:gemini-live-1"
         monkeypatch.setattr("glider.audio.local_speech.downloaded", lambda exclude="": "parakeet:v3")
-        monkeypatch.setattr("glider.live.agent.Ear.local", lambda *a: None)
+        monkeypatch.setattr("glider.live.agent.Ear.local", lambda *a, **kw: None)
 
         async def refuse(self, *a):
             raise RuntimeError("HTTP 429")

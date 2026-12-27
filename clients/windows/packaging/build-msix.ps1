@@ -20,7 +20,7 @@
   pwsh clients/windows/packaging/build-msix.ps1
 #>
 param(
-  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.5.2"
+  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.5.3"
 )
 
 $ErrorActionPreference = "Stop"

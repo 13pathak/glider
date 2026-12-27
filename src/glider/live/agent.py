@@ -36,8 +36,9 @@ from ..decide.base import Question
 from ..timeline import NOTED, says_wrong
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, glide, grid, numbers, scroll, shot, snap, tabs
+from . import cursor, desktops, glide, grid, learned, numbers, scroll, shot, snap, tabs
 from .ear import Ear
+from .early import Early
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
 from .resolve import click_point, describe
@@ -69,6 +70,7 @@ To move the mouse by a direction, with nothing named to move it to, as lines of 
   Once for each request. move @"target" is for a thing on the screen.
 To click where the mouse is ("click here"): click here    double click here    right click here
 When the user asks for a grid, numbered squares they see and you do not: show grid    grid 47B (they read it out: the mouse goes there)    grid 47B top left (they name a point of it: top left, top, middle, bottom right ...)    click number 47B (they say click too)    click number 47B top left    grid 47 (a number alone: that square opens)    grid back    hide grid
+When the user asks you to learn, train or teach their voice: learn my voice
 """
     if sys.platform == "win32"
     else ""
@@ -504,6 +506,32 @@ def pressed_keys(lines: list[str]) -> list[str]:
     return out[:8]
 
 
+# Read when the user begins to speak (_get_ready), and used up to so long after.
+READY_S = 3.0
+UNREAD_PAGES = 3  # slow ones nobody scrolled: no more until the next scroll
+NOTICE_S = 8.0  # the model does what was said this soon, or it was for something else
+NUMBER_PHRASES = {"grid": "show grid", "show": "show numbers"}
+GLIDE_PHRASES = {("on", 0): "keep scrolling", ("pace", 1): "faster", ("pace", -1): "slower"}
+
+
+class _Ready:
+    """The page, or what can be clicked, being read while the user speaks."""
+
+    def __init__(self, t: float, changes: int, act_t: float | None, read, page: bool = False, full: bool = False):
+        self.t, self.changes, self.act_t, self.page, self.full = t, changes, act_t, page, full
+        self.slow = False
+        self.task = asyncio.create_task(self._run(read))
+
+    async def _run(self, read) -> list[dict] | None:
+        t0 = time.monotonic()
+        try:
+            return await read()
+        except Exception:
+            return None  # read again when it is needed
+        finally:
+            self.slow = time.monotonic() - t0 > 0.3
+
+
 @dataclass
 class LiveMetrics:
     started_t: float = 0.0
@@ -684,6 +712,15 @@ class LiveAgent:
         self.ear: Ear | None = None  # hears numbers without the model
         self._ear_did: float | None = None  # when it last did what the user said
         self._ear_text = ""
+        self._ear_raw = ""  # the same as it was written, before what was learned
+        self._ear_status = ""  # how the last scroll heard here went
+        self.early = Early(self)  # does what can be undone before the user is surely done
+        self.learned = learned.Learned()  # how this computer writes what the user says
+        self.lesson: learned.Lesson | None = None
+        self._unused: tuple[str, float] | None = None  # heard here last and no command: the words, when
+        self._ready: _Ready | None = None
+        self._unread_pages = 0  # slow pages read ahead for nothing, in a row
+        self._wheel_t: float | None = None  # when the wheel first turned for this scroll
         self._last_desktop = float("-inf")  # when the model last switched one
         self._last_shot = float("-inf")  # when the model last took a screenshot
         self._model_moved = float("-inf")  # and moved the mouse by a direction
@@ -740,7 +777,9 @@ class LiveAgent:
             asyncio.create_task(self._audio()),
         ]
         if self._numbers_ok():
-            self.ear = Ear.local(self._heard_here, self.s.clock.now)
+            self.ear = Ear.local(
+                self._heard_here, self.s.clock.now, early=self.early.heard, knows=self._knows, began=self._get_ready
+            )
             if self.ear is not None:
                 self.loops.append(asyncio.create_task(self.ear.run()))
 
@@ -748,6 +787,7 @@ class LiveAgent:
         self._report_heard()
         self.closed = True
         self.cancel_tools()
+        self._drop_ready()
         await self.hide_numbers()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
@@ -1305,6 +1345,52 @@ class LiveAgent:
     async def hide_numbers(self) -> None:
         await self._put(None)
 
+    # ------------------------------------------------------------------- ready
+    def _get_ready(self) -> None:
+        """The user starts to speak: read now what a command would need first.
+        On 27 Dec 2026 a long article took 0.7 s to say where things are, and
+        1.8 s before the first scroll on it."""
+        s, was = self.s, self._ready
+        if was is not None and was.page and was.slow:
+            self._unread_pages += 1
+        self._drop_ready()
+        if self.closed or self.act_lock.locked() or self.glide is not None:
+            return
+        if self.board is not None:
+            if self.board.grid:
+                self._ready = _Ready(s.clock.now(), s.ring.changes, self.last_act_t, s.clickable)
+            return
+        reads = getattr(s, "reads_pages", None)
+        if reads is None or reads() is not True or self._unread_pages >= UNREAD_PAGES:
+            return
+        full = self._scroller is None or not self._scroller.measured
+        self._ready = _Ready(s.clock.now(), 0, self.last_act_t, lambda: s.areas(full), page=True, full=full)
+
+    def _drop_ready(self) -> None:
+        if self._ready is not None:
+            self._ready.task.cancel()
+            self._ready = None
+
+    async def _read_ahead(self, page: bool, full: bool = False) -> list[dict] | None:
+        """What was read when the user began to speak, if it still holds."""
+        r, s = self._ready, self.s
+        if r is None or r.page != page or full and not r.full:
+            return None
+        if s.clock.now() - r.t > READY_S or r.act_t != self.last_act_t:
+            return None
+        rows = await asyncio.shield(r.task)
+        # A click goes by what shows now. A scroll sees where the page went.
+        return rows if page or s.ring.changes == r.changes else None
+
+    async def _areas(self, full: bool = False) -> list[dict] | None:
+        rows = await self._read_ahead(True, full)
+        self._unread_pages = 0
+        return rows if rows else await self.s.areas(full)
+
+    async def _clickable(self) -> list[dict] | None:
+        rows = await self._read_ahead(False)
+        return rows if rows else await self.s.clickable()
+
     async def _show_offered(self) -> None:
         """Numbers on the controls the last lookup could have meant."""
         items, must_say, self._to_show, self._must_say = self._to_show, self._must_say, [], False
@@ -1474,7 +1560,7 @@ class LiveAgent:
         answer is clicked. `rows`: what it has said already."""
         if rows is None:
             with contextlib.suppress(Exception):
-                rows = await self.s.clickable()
+                rows = await self._clickable()
         there = [r for r in rows or [] if 0 <= x - r["x"] < r["w"] and 0 <= y - r["y"] < r["h"]]
         return await self._press(min(there, key=lambda r: r["w"] * r["h"], default=None), x, y, verb, line)
 
@@ -1539,7 +1625,7 @@ class LiveAgent:
         rows = None
         with contextlib.suppress(Exception):  # pointing does not wait for a slow app
             async with asyncio.timeout(None if click else POINT_WAIT_S):
-                rows = await s.clickable()
+                rows = await self._clickable()
         frame = s.ring.newest()
         rows = rows or []
         there = snap.meant(rows, part, (frame.width, frame.height)) if frame is not None else []
@@ -1706,6 +1792,9 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- scroll
     async def _wheel(self, x: int, y: int, px: int) -> str | None:
+        self._drop_ready()  # the page moves
+        if self._wheel_t is None:
+            self._wheel_t = self.s.clock.now()
         out = await self.s.live_act([f"scroll {x} {y} 0 {px}"])
         status = out[-1] if out else "no result"
         return status if act_failed(status) else None
@@ -1721,14 +1810,14 @@ class LiveAgent:
         line = f"scroll {ask.way}" + (f" {ask.count}" if ask.count > 1 else "")
         await self.hide_numbers()
         reads = getattr(s, "reads_pages", None)
-        status = None
+        self._wheel_t = status = None
         if ask.way in ("top", "end"):
             out = await s.live_act([f"press {MOD_KEY}+{'home' if ask.way == 'top' else 'end'}"])
             status = out[-1] if out else "no result"
             how, status = "key", f"error: {status}" if act_failed(status) else "ok"
         elif reads is not None and reads() is True:
             if self._scroller is None:
-                self._scroller = scroll.Scroller(s.areas, self._wheel, self._frame_size)
+                self._scroller = scroll.Scroller(self._areas, self._wheel, self._frame_size)
             how, status = "page", await self._scroller.move(ask)
         if status is None:  # no page to go by: half a screen, in its middle
             size = self._frame_size()
@@ -1741,10 +1830,14 @@ class LiveAgent:
         self.last_act_t = self._moved_t = now
         self._scrolled = True
         self._last_way = (now, ask.way)
+        ok = not status.startswith("error")
         if by == "model":
             self._model_scrolled = now
-        ok = not status.startswith("error")
-        self._log_here("live_scroll", ok, by, started, how=how, end=status == "end")
+            if ok and ask == scroll.Ask(ask.way):
+                self._notice(f"scroll {ask.way}")
+        # The rest of the time the page settles, and the scroll is put right.
+        first = {"first_ms": round((self._wheel_t - started) * 1000)} if self._wheel_t and started is not None else {}
+        self._log_here("live_scroll", ok, by, started, how=how, end=status == "end", **first)
         if status == "end":
             return f"{line} (ok, nothing more that way)"
         return f"{line} ({status})"
@@ -1808,7 +1901,7 @@ class LiveAgent:
                 return "busy: another action is running (task stop to cancel it)"
             await self.hide_numbers()
             if self._scroller is None:
-                self._scroller = scroll.Scroller(s.areas, self._wheel, self._frame_size)
+                self._scroller = scroll.Scroller(self._areas, self._wheel, self._frame_size)
             last = self._last_way[1] if ask.kind == "go" and self._last_way else ""
             g = self.glide = glide.Glide(
                 hand,
@@ -1842,6 +1935,8 @@ class LiveAgent:
                 g.turn(ask.way)
             g.go()
         self._log_here("live_glide", True, by, started, kind=ask.kind)
+        if by == "model" and (phrase := GLIDE_PHRASES.get((ask.kind, ask.pace))):
+            self._notice(phrase)
         return f"{line} (ok)"
 
     async def _run_glide(self, g: glide.Glide) -> None:
@@ -1934,84 +2029,92 @@ class LiveAgent:
             return {**out, "ok": False, "error": status}
         return out
 
-    async def _heard_here(self, text: str, started: float) -> None:
-        """An utterance `Ear` transcribed on this computer. Numbers are done
-        at once; the model, which heard it too, is then told so."""
-        if self.closed or self.heard_stop:
-            return
+    def _asked(self, text: str) -> tuple[str, Any] | None:
+        """The command a whole utterance is here, and of which kind."""
         s = self.s
-        self._ear_text, self._ear_from = text, started
-        report = getattr(s, "timeline", None)
-        if report is not None and says_wrong(text):
-            self._ear_did = s.clock.now()  # a remark, not a request: the model does nothing for it
-            report.wrong("pc")
-            return await s.emit("say", text=NOTED)
         if (ask := self._glide_ask(text)) is not None:
-            if report is not None:
-                report.heard(text, "pc", started, known=True)
-            return await self._glide_heard(ask, started)
+            return "glide", ask
         board = self.board
         cmd = numbers.command(text, shown=board is not None, grid=board is not None and board.grid is not None)
-        ask = desktops.command(text) if cmd is None and s.platform == "windows" else None
+        if cmd is not None:
+            return "number", cmd
+        if s.platform == "windows" and (ask := desktops.command(text)) is not None:
+            return "desktop", ask
         # "Again" and "a bit more" go on with the later of a scroll and a move.
         now, scrolled, moved = s.clock.now(), self._last_way, self._last_move
         if scrolled and moved:
             scrolled, moved = (scrolled, None) if scrolled[0] > moved[0] else (None, moved)
         lately = scrolled[1] if scrolled and now - scrolled[0] < SCROLL_ON_S else None
         after = moved[1] if moved and now - moved[0] < CURSOR_ON_S else None
-        nudge = None
-        if cmd is None and ask is None and s.takes_shots():
-            nudge = cursor.click(text, after is not None) or cursor.command(text, after)
-        if nudge is not None:
-            if report is not None:
-                report.heard(text, "pc", started, known=True)
-            await self._end_glide()
-            return await self._nudge_heard(nudge, started)
-        way = scroll.command(text, lately) if cmd is None and ask is None else None
-        snap = shot.command(text) if cmd is None and ask is None and way is None and s.takes_shots() else None
-        tab = None
-        if cmd is None and ask is None and way is None and snap is None and s.platform == "windows":
-            tab = tabs.command(text)
-            if tab is not None and not await self._in_browser():
-                tab = None
-        known = any(x is not None for x in (cmd, ask, way, snap, tab))
+        shots = s.takes_shots()
+        if shots and (ask := cursor.click(text, after is not None) or cursor.command(text, after)) is not None:
+            return "nudge", ask
+        if (ask := scroll.command(text, lately)) is not None:
+            return "scroll", ask
+        if shots and (ask := shot.command(text)) is not None:
+            return "shot", ask
+        if s.platform == "windows" and (ask := tabs.command(text)) is not None:
+            return "tab", ask
+        return None
+
+    def _knows(self, text: str) -> bool:
+        """Whether `text` is a command here. In a lesson nothing is."""
+        return self.lesson is None and self._asked(self.learned.meant(text)) is not None
+
+    async def _heard_here(self, text: str, started: float, early: bool = False) -> None:
+        """An utterance `Ear` transcribed on this computer. Numbers are done
+        at once; the model, which heard it too, is then told so. `early`: it
+        may go on (early.py)."""
+        if self.closed or self.heard_stop:
+            return
+        s = self.s
+        if await self._lesson_heard(text):
+            return
+        was, text = text, self.learned.meant(text)
+        if not early and await self.early.went_on(text, started):
+            return
+        before, self._ear_raw = self._ear_raw, was
+        self._ear_text, self._ear_from = text, started
+        report = getattr(s, "timeline", None)
+        if report is not None and says_wrong(text):
+            self.learned.forget(before)
+            self._ear_did = s.clock.now()  # a remark, not a request: the model does nothing for it
+            report.wrong("pc")
+            return await s.emit("say", text=NOTED)
+        kind, ask = self._asked(text) or ("", None)
+        if kind == "tab" and not await self._in_browser():
+            kind = ""
         if report is not None:
-            report.heard(text, "pc", started, known=known)
-        if known:
+            report.heard(text, "pc", started, known=bool(kind))
+        if kind == "glide":
+            return await self._glide_heard(ask, started)
+        if kind:
             await self._end_glide()
+        if kind == "nudge":
+            return await self._nudge_heard(ask, started)
         if self.offline:
             await s.emit("live.transcript", role="user", text=text[-400:], final=True)
-            if cmd is None and ask is None and way is None and snap is None and tab is None:
+            if not kind:
                 return await self._offline_command(text)
-        if tab is not None:
-            return await self._tab_heard(tab, started)
-        if snap is not None:
+        if kind == "tab":
+            return await self._tab_heard(ask, started)
+        if kind == "shot":
             if self._last_shot > started:
                 return  # the model was quicker
             self._ear_did = s.clock.now()
             async with self.act_lock:
                 with s.live_turn() as held:
-                    status = await self._screenshot(snap) if held else "busy: another action is running"
+                    status = await self._screenshot(ask) if held else "busy: another action is running"
             ok = not act_failed(status)
             self._ear_did = s.clock.now()
             self._log_here("live_shot", ok, "ear", started, part=False)
             await s.emit("say", text=SHOT_SAVED if ok else ear_says(status))
             return
-        if way is not None:
+        if kind == "scroll":
             if self._model_scrolled > started:
                 return  # the model was quicker
-            self._ear_did = s.clock.now()
-            async with self.act_lock:
-                with s.live_turn() as held:
-                    status = await self._scroll(way, "ear", started) if held else "busy: another action is running"
-            self._ear_did = s.clock.now()
-            if act_failed(status):
-                self._ear_did = None
-                await s.emit("say", text=ear_says(status))
-            elif "nothing more" in status:
-                await s.emit("say", text="That is the top" if way.way == "up" else "That is the end")
-            return
-        if ask is not None:
+            return await self._scroll_heard(ask, started)
+        if kind == "desktop":
             if self._last_desktop > started:
                 return  # the model was quicker
             self._ear_did = s.clock.now()
@@ -2023,22 +2126,73 @@ class LiveAgent:
             if act_failed(status):
                 await s.emit("say", text=ear_says(status))
             return
-        if cmd is None:
+        if not kind:
             # Not a command here, or heard wrong: that it was heard, not the words.
+            self._unused = (was, started)
             return self._log_here("live_unused", True, "ear", started, words=len(text.split()))
         shown = self.board
-        if shown is not None and (shown.read_at if cmd.kind == "pick" else shown.shown_at) > started:
+        if shown is not None and (shown.read_at if ask.kind == "pick" else shown.shown_at) > started:
             return  # the model was quicker
         self._ear_did = s.clock.now()
         async with self.act_lock:
             with s.live_turn() as held:
-                status = await self._number(cmd, heard=True) if held else "busy: another action is running"
+                status = await self._number(ask, heard=True) if held else "busy: another action is running"
         ok = not act_failed(status)
         self._ear_did = s.clock.now()
-        self._log_number(cmd, "ear", status, started)
+        self._log_number(ask, "ear", status, started)
         if not ok and not (self.board and self.board.confirm):
             self._ear_did = None  # heard wrong, perhaps: the model may do it
             await s.emit("say", text=ear_says(status))
+
+    async def _scroll_heard(self, ask: scroll.Ask, started: float) -> None:
+        s = self.s
+        self._ear_did = s.clock.now()
+        async with self.act_lock:
+            with s.live_turn() as held:
+                status = await self._scroll(ask, "ear", started) if held else "busy: another action is running"
+        self._ear_did, self._ear_status = s.clock.now(), status
+        if act_failed(status):
+            self._ear_did = None
+            await s.emit("say", text=ear_says(status))
+        elif "nothing more" in status:
+            await s.emit("say", text="That is the top" if ask.way == "up" else "That is the end")
+
+    # ---------------------------------------------------- what is said how here
+    async def _lesson_heard(self, text: str) -> bool:
+        """ "Learn my voice" and the answers to it."""
+        s = self.s
+        now, asks = s.clock.now(), learned.command(text)
+        if self.lesson is not None and self.lesson.late(now):
+            self.lesson = None
+        if self.lesson is None and asks is None:
+            return False
+        self._ear_did = now  # what is said in a lesson is not to be done
+        if asks == "forget":
+            self.lesson = None
+            self.learned.forget()
+            says = "Forgotten"
+        elif asks == "learn":
+            says = await self._begin_lesson()
+        else:
+            says = self.lesson.heard(text, now)
+            if self.lesson.over:
+                self.lesson = None
+        await s.emit("say", text=says)
+        return True
+
+    async def _begin_lesson(self) -> str:
+        await self._end_glide()
+        await self.hide_numbers()
+        self.lesson = learned.Lesson(self.learned, self.s.clock.now())
+        return self.lesson.ask()
+
+    def _notice(self, phrase: str) -> None:
+        """The model did a command that was heard here just now and not
+        understood."""
+        said, self._unused = self._unused, None
+        if said is not None and self.ear is not None and self.ear.started_t == said[1]:
+            if self.s.clock.now() - said[1] < NOTICE_S:
+                self.learned.noticed(said[0], phrase)
 
     async def _in_browser(self) -> bool:
         """The client does not name the app in front (privacy.rs): its controls
@@ -2087,6 +2241,8 @@ class LiveAgent:
 
     def _log_number(self, cmd: numbers.Command, by: str, status: str, started: float | None = None) -> None:
         why = {"fail": fail_kind(status)} if act_failed(status) else {}
+        if by == "model" and not why and cmd.kind in NUMBER_PHRASES:
+            self._notice(NUMBER_PHRASES[cmd.kind])
         self._log_here(
             "live_number", not why, by, started, kind=cmd.kind, **why, **({"how": self._snapped} if cmd.part else {})
         )
@@ -2103,6 +2259,8 @@ class LiveAgent:
         t = self._ear_did
         if t is None or self.ear is None:
             return False
+        if self.lesson is not None and not self.lesson.late(self.s.clock.now()):
+            return True  # said to be learned, not to be done
         return self.ear.started_t <= t and self.s.clock.now() - t < EAR_FIRST_S
 
     async def _offline_command(self, text: str) -> None:
@@ -2526,8 +2684,13 @@ class LiveAgent:
         # model retry the whole batch and repeat the part that already ran.
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+
         # The checked batch, unchanged across awaits.
-        own = lambda line: cursor.click(line) or any(m.line(line) for m in (numbers, desktops, shot, cursor))  # noqa: E731
+        def own(line: str) -> bool:
+            if learned.command(line) == "learn" or cursor.click(line):
+                return True
+            return any(m.line(line) for m in (numbers, desktops, shot, cursor))
+
         batch = tuple(line if own(line) else named_click(line) for line in lines)
         if (out := await self._glide_lines(batch)) is not None:
             return out
@@ -2567,6 +2730,10 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
+                    if learned.command(line) == "learn" and self.ear is not None:
+                        await self.s.emit("say", text=await self._begin_lesson())
+                        done.append(f"{line} (ok, Glider asks for the words itself: say nothing)")
+                        continue
                     if cmd := numbers.line(line):
                         status = await self._not_asked(cmd)
                         if status is not None:

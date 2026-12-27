@@ -163,6 +163,13 @@ You can also type these, or say them with push to talk.
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.
 
+### Teach it your voice
+
+| Say | What happens |
+|---|---|
+| "Learn my voice" | Glider names nine commands one by one. Say each as you always do. It takes about a minute, and "cancel" ends it. |
+| "Forget my voice" | What it learned is deleted. |
+
 ### When Glider gets it wrong
 
 With private reports on (`glider reports on you/repo`), "that was wrong" marks
@@ -238,7 +245,7 @@ then **Run anyway**. `SHA256SUMS` on the release lets you check the file
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
-4. Run `clients\windows\packaging\out\Glider-0.5.2-x64.msi`. To update,
+4. Run `clients\windows\packaging\out\Glider-0.5.3-x64.msi`. To update,
    quit Glider Tray and run the new MSI: it replaces the installed Glider.
 5. Start **Glider Tray** from the Start menu.
 6. Click **Settings**, paste a [Google Gemini key](https://aistudio.google.com/apikey)

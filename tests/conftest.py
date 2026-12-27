@@ -89,6 +89,15 @@ def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch
 
 
 @pytest.fixture(autouse=True)
+def _nothing_learned(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """What Glider learned of a voice (live/learned.py) is in the home folder."""
+    from glider.live import learned
+
+    file = tmp_path_factory.mktemp("learned") / learned.FILE_NAME
+    monkeypatch.setattr(learned, "path", lambda: file)
+
+
+@pytest.fixture(autouse=True)
 def _acting_lock_per_test(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """A live brain takes the acting lock (safety/acting.py): each test gets
     its own, never the one in the real home folder."""
