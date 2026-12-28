@@ -1852,6 +1852,13 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
         origin = "bundled in Glider.app"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
+    elif (
+        p.name == "python"
+        and p.parent.name == "brain"
+        and Path(exe) == p / "python.exe"
+        and (p.parent.parent / "bin/glider-windows.exe").is_file()
+    ):
+        origin = "bundled in Glider for Windows"
     elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/glider-linux").is_file():
         origin = "bundled in Glider AppImage"
     else:
@@ -1958,7 +1965,13 @@ def cmd_serve(args):
     if local_speech.is_local(cfg.stt):
         if why := local_speech.problem(cfg.stt):
             print(f"note: push to talk will not work yet. {why}", flush=True)
-        local_speech.preload(cfg.stt)
+        if cfg.fast_voice:
+            local_speech.preload(cfg.stt, prime=True)
+        else:
+            local_speech.preload(cfg.stt)
+    elif cfg.fast_voice and (spec := local_speech.downloaded()):
+        # Live can use an installed model alongside its configured provider.
+        local_speech.preload(spec, prime=True)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 

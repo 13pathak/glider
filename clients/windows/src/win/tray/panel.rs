@@ -96,6 +96,12 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
             tab | BS_AUTOCHECKBOX as u32,
             ID_SHOW_POINTER,
         )?;
+        let keep_numbers = child(
+            w!("BUTTON"),
+            tray::KEEP_NUMBERS_LABEL,
+            tab | BS_AUTOCHECKBOX as u32,
+            ID_KEEP_NUMBERS,
+        )?;
         // Confirmation buttons deliberately have no tab stop or default action.
         let prompt = child(w!("STATIC"), "", 0x80, -1)?; // SS_NOPREFIX preserves ampersands
         let allow = child(w!("BUTTON"), "Allow", BS_OWNERDRAW as u32, ID_ALLOW)?;
@@ -110,6 +116,9 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
         let (choice, kept) = crate::kept_safety::at_start(crate::kept_safety::default_path().as_deref());
         SendMessageW(safety, CB_SETCURSEL, Some(WPARAM(choice)), None);
         SendMessageW(show_pointer, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
+        if crate::kept_safety::numbers_stay(crate::kept_safety::default_path().as_deref()) {
+            SendMessageW(keep_numbers, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
+        }
         let _ = EnableWindow(stop, false);
         let _ = EnableWindow(key_remove, false);
         let ui = Ui {
@@ -131,6 +140,7 @@ pub(super) fn build(window: HWND, instance: HINSTANCE) -> Result<(), String> {
             safety_label,
             safety,
             show_pointer,
+            keep_numbers,
             prompt,
             allow,
             deny,
@@ -255,7 +265,8 @@ fn layout(ui: &Ui, position: Option<RECT>) {
             (ui.private, 284, 301, 272, 23, 0),
             (ui.safety_label, 40, 342, 115, 22, 1),
             (ui.safety, 160, 340, 408, 200, 0),
-            (ui.show_pointer, 40, 385, 480, 24, 0),
+            (ui.show_pointer, 40, 371, 480, 22, 0),
+            (ui.keep_numbers, 40, 395, 480, 22, 0),
         ] {
             SendMessageW(h, WM_SETFONT, Some(WPARAM(fonts[font].0 as usize)), Some(LPARAM(0)));
             let _ = SetWindowPos(h, None, s(x), s(y), s(width), s(height), SWP_NOZORDER | SWP_NOACTIVATE);
@@ -308,6 +319,7 @@ pub(super) fn settings(ui: &Ui, open: bool) {
             ui.safety_label,
             ui.safety,
             ui.show_pointer,
+            ui.keep_numbers,
         ],
         open,
     );

@@ -38,6 +38,24 @@ pub const TASK_SECONDS: u64 = 120;
 pub const MIC_RATE: u32 = 24_000;
 /// 40 ms of audio per media frame, as on macOS.
 pub const CHUNK_BYTES: usize = MIC_RATE as usize * 2 * 40 / 1000;
+pub const FAST_VOICE_ENV: &str = "GLIDER_FAST_VOICE";
+
+/// A per-user tray preference. Never start a process on login or change
+/// the user's speech provider, credentials or consent.
+pub fn fast_voice_file(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".glider").join("fast-voice.enabled")
+}
+
+pub fn set_fast_voice(home: &std::path::Path, on: bool) -> std::io::Result<()> {
+    let path = fast_voice_file(home);
+    if on {
+        std::fs::create_dir_all(home.join(".glider"))?;
+        std::fs::File::create_new(path)?;
+    } else {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
 /// Held shorter than this, the talk shortcut is a tap: it opens the Ask
 /// window and nothing recorded is sent.
 pub const TAP_MS: u64 = 300;
@@ -99,6 +117,16 @@ pub fn safety_check(index: usize) -> Option<String> {
         .map(|c| c.1)
         .filter(|v| *v != "careful")
         .map(str::to_string)
+}
+
+/// The setting for numbers that stay (`kept_safety::numbers_stay`).
+pub const KEEP_NUMBERS_LABEL: &str = "Keep numbers on screen in Live (say “click 12”)";
+pub fn keep_numbers_line(on: bool) -> &'static str {
+    if on {
+        "Numbers stay on screen while Live is on. Say “hide numbers” to turn this off."
+    } else {
+        "Numbers show only when you ask. Say “always show numbers” to keep them on screen."
+    }
 }
 
 /// Drive consent is session-local and separate from sharing the screen.
@@ -192,18 +220,27 @@ pub const LIVE_DISCLOSURE: &str = "Live: the microphone stays on and goes to the
 pub const VOICE_DISCLOSURE: &str = "While you hold the talk shortcut, your voice goes to the brain, \
     which sends it to the speech-to-text service it is set up with (or a speech model on this PC).";
 
-/// Microphone audio in [`CHUNK_BYTES`] pieces; the rest waits for more, or
+/// Microphone audio in 40 ms pieces (20 ms in Fast Voice). The rest waits for more, or
 /// for [`Chunker::flush`] when the keys are let go.
 #[derive(Debug, Default)]
 pub struct Chunker {
     pending: Vec<u8>,
+    fast: bool,
 }
 
 impl Chunker {
+    pub fn new(fast: bool) -> Self {
+        Self {
+            fast,
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, pcm: &[u8]) -> Vec<Vec<u8>> {
         self.pending.extend_from_slice(pcm);
-        let whole = self.pending.len() / CHUNK_BYTES * CHUNK_BYTES;
-        let out = self.pending[..whole].chunks(CHUNK_BYTES).map(<[u8]>::to_vec).collect();
+        let size = if self.fast { CHUNK_BYTES / 2 } else { CHUNK_BYTES };
+        let whole = self.pending.len() / size * size;
+        let out = self.pending[..whole].chunks(size).map(<[u8]>::to_vec).collect();
         self.pending.drain(..whole);
         out
     }
@@ -478,6 +515,31 @@ mod tests {
         assert!(a.live && a.text.is_none());
         assert_eq!((a.private.as_deref(), a.seconds), (Some("notepad"), LIVE_SECONDS));
         assert!(LIVE_CONSENT_TEXT.contains("Gemini Live") && LIVE_CONSENT_TEXT.contains("Esc twice"));
+    }
+
+    #[test]
+    fn fast_voice_preserves_every_sample_in_20_ms_chunks_and_a_final_tail() {
+        let pcm: Vec<_> = (0..=255).cycle().take(4962).collect();
+        let mut c = Chunker::new(true);
+        let mut packets: Vec<_> = pcm.chunks(389).flat_map(|part| c.push(part)).collect();
+        assert_eq!(packets.len(), 5);
+        assert!(packets.iter().all(|p| p.len() == 960));
+        packets.push(c.flush().unwrap());
+        assert_eq!(packets.concat(), pcm);
+        assert_eq!(c.flush(), None);
+    }
+
+    #[test]
+    fn fast_voice_preference_is_opt_in_and_reversible() {
+        let home = std::env::temp_dir().join(format!("glider-fast-voice-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        assert!(!fast_voice_file(&home).exists());
+        set_fast_voice(&home, true).unwrap();
+        assert!(fast_voice_file(&home).is_file());
+        set_fast_voice(&home, false).unwrap();
+        assert!(!fast_voice_file(&home).exists());
+        std::fs::remove_dir(home.join(".glider")).unwrap();
+        std::fs::remove_dir(home).unwrap();
     }
 
     #[test]

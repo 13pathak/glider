@@ -63,8 +63,8 @@ conversation. Choose **End voice** or press **Esc twice** to finish.
 deletes it, and **Get a key** opens Google's page for making one. To restrict
 Drive to one app, enter its executable name (e.g. `notepad.exe`). Leave this
 blank to work across apps. The same panel contains safety checks and the
-pointer checkbox. Choose **Done** to
-return to **Activity**.
+checkboxes for the pointer and for numbers that stay on screen in Live. Choose
+**Done** to return to **Activity**.
 
 Each request runs one session with the same backends as `glider-windows`,
 and its lines go to the window's log. Esc twice or the Stop button stops a
@@ -77,7 +77,9 @@ it never appears in a frame sent to the brain.
 **The safety check** picked in Settings is kept in
 `~/.glider/tray-settings.json` (`src/kept_safety.rs`). It is **Never ask**
 until the user picks another, also after an update. A file that cannot be read
-starts with Smooth.
+starts with Smooth. **Keep numbers on screen in Live** is kept in the same
+file (`keep_numbers`): off until the user ticks it or says "always show
+numbers".
 
 **Its own brain.** When nothing listens at the brain address, the tray
 starts a brain itself, the way `glider-windows` does (`src/brain.rs`): with

@@ -43,7 +43,7 @@ MAX_HEARD = 400  # characters of one utterance
 
 # ------------------------------------------------------------------- events
 _TOOL = "name ms after_voice_ms after_vad_end_ms ok sent_frame_age_ms fail repeat repeat_count finds verbs keys"
-_HERE = "by ok after_start_ms kind how end fail kept part mouse s words"
+_HERE = "by ok after_start_ms first_ms kind how end fail kept part mouse s words"
 _ACT = "turn index command verdict asked risk risk_ms risk_backend check_ms refocus_ms failed clocks"
 FIELDS: dict[str, frozenset[str]] = {
     name: frozenset(fields.split())
@@ -56,6 +56,7 @@ FIELDS: dict[str, frozenset[str]] = {
         "live_desktop": _HERE,
         "live_unused": _HERE,
         "live_number": _HERE,
+        "live_tags": "reads ms slowest_ms s",
         "live_tab": _HERE,
         "live_click": _HERE,
         "live_cursor": _HERE,

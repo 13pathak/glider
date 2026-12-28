@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from ..audio.utterance import is_stop
-from .scroll import Scroller, View, moved
+from .scroll import Scroller, View, column, moved
 
 TICK_S = 0.05
 # Wheel units a second (120 are one notch, about 100 px of a web page): a
@@ -209,18 +209,23 @@ class Glide:
         post: Callable[[str], Awaitable[str]],  # one scroll of a feed: ok | end | touched | an error
         free: Callable[[], bool],  # nothing else acts, and Glider may
         say: Callable[[str], Awaitable[None]],
+        # Where the mouse is, in frame pixels, and whether that is known to
+        # scroll by itself; None when it is the page that is to move.
+        aside: Callable[[], tuple[int, int, bool] | None] = lambda: None,
         way: str = "down",
         pace: int = 0,
         mouse: bool = False,
     ):
         self.hand, self.scroller = hand, scroller
         self.at, self.display, self.go_to, self.post, self.free, self.say = at, display, go_to, post, free, say
+        self.aside = aside
         self.way, self.pace, self.mouse = way, 0, mouse
         self.waits = False
         self.home: tuple[int, int] | None = None
         self.front = None
         self.held: frozenset[int] = frozenset()  # down since before it began
         self.at_end = False
+        self.on_page = False  # what was under the mouse is the page after all
         self._left = 0.0  # units not sent yet
         self.faster(pace)
 
@@ -291,6 +296,9 @@ class Glide:
             while why is None:
                 if time.monotonic() - start > LONGEST_S:
                     return "Stopped scrolling: that was 20 minutes"
+                if not self.on_page and (place := self.aside()) is not None:
+                    why = await self._page(None, start, place)
+                    continue
                 v = await self.scroller.look()
                 why = await (self._feed(start) if v is not None and v.posts else self._page(v, start))
             return why
@@ -322,17 +330,20 @@ class Glide:
                     done += min(time.monotonic() - t0, 4 * TICK_S) / (END_WAIT_S if ends else stay(v, self.pace))
         return None
 
-    async def _page(self, v: View | None, start: float) -> str | None:
-        if error := await self.go_to(v):
+    async def _page(self, v: View | None, start: float, place: tuple[int, int, bool] | None = None) -> str | None:
+        """`place`: turn the wheel right there, over a pop-up or a panel."""
+        if place is None and (error := await self.go_to(v)):
             return error
         self._settle()
         self.at_end = False
-        looks = asyncio.create_task(self._look_for_end())
+        looks = asyncio.create_task(self._look_beside(place) if place else self._look_for_end())
         try:
             last = time.monotonic()
             while (now := time.monotonic()) - start < LONGEST_S:
                 if self.at_end:
                     return "That is the top" if self.way == "up" else "That is the end"
+                if place is not None and self.on_page:
+                    return None
                 # A computer that was busy for a second does not make up for it.
                 self._turn((1 if self.way == "down" else -1) * speed(self.pace) * min(now - last, 4 * TICK_S))
                 last, waited = now, self.waits
@@ -343,6 +354,27 @@ class Glide:
             return None
         finally:
             looks.cancel()
+
+    async def _look_beside(self, place: tuple[int, int, bool]) -> None:
+        """At its end a pop-up hands the wheel on to the page behind it. When
+        the page moves from the start, there is no pop-up."""
+        x, y, known = place
+        before = await self.scroller.look(True)
+        while before is not None and not before.left <= x < before.right:  # else the page's column is no witness
+            await asyncio.sleep(LOOK_S)
+            v = await self.scroller.look(True)
+            if v is None or v.page != before.page:
+                return
+            went, _ = moved(column(before), column(v), 0)
+            if went and known:
+                self.at_end = True
+            elif went:
+                self.on_page = True
+            elif went is not None:
+                known, self.scroller.box = True, (v.page, x, y)
+            if went:
+                return
+            before = v
 
     async def _look_for_end(self) -> None:
         """Only on a page seen to move: some never say where things are."""

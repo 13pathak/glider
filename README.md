@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/710df94d-ae09-4e48-9273-92467d970a35
+
 <h1 align="center">
   <img src="assets/glider.svg" width="128" height="128" alt=""><br>
   Glider
@@ -7,7 +9,15 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
+  <a href="https://github.com/13pathak/glider/releases/latest"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11"></a>
+</p>
+
+<p align="center">
+  <a href="#voice-commands">Voice commands</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#safety">Safety</a> ·
+  <a href="PRIVACY.md">Privacy</a>
 </p>
 
 Glider is a voice and screen assistant for Windows. It sits in the
@@ -35,6 +45,10 @@ OpenRouter or a model on your own machine.
 - **Push to talk.** Hold **Ctrl+Shift+Space** anywhere, speak, and release.
 - **Live voice.** Select **Live voice** to keep talking while Glider works.
   Say "stop", click **End voice** or press **Esc twice** to finish.
+- **[Fast Voice](VOICE-COMMANDS.md#fast-voice).** With a local speech model
+  installed, right-click the Windows tray icon while idle and select **Fast
+  Voice**. It warms speech at startup and speeds up repeated short commands.
+  Select it again to return to standard timing.
 - **Limit access.** By default Drive can work across apps. To restrict it
   to one app, open **Settings** and enter its executable name, such as
   `notepad.exe`. The footer shows the current scope.
@@ -43,7 +57,142 @@ OpenRouter or a model on your own machine.
   Reopen the window to see everything that was said and done under
   **Activity** or click **Stop**.
 
-### What the pointer shows
+## Voice commands
+
+You can ask for anything in your own words. The commands below are the special
+ones: short phrases that do one thing at once. Turn on **Live voice**, say one
+by itself, then pause. Other wordings work too.
+
+With a [speech model on your PC](VOICE-COMMANDS.md#faster-speech-recognition-on-windows),
+Glider can start recognizing a command while you pause. Scrolling, the grid,
+the numbers and the next tab start at once, and are taken back if you meant
+something else. Clicks and everything else wait for you to finish. Local commands can work offline. When Live is connected
+to an online model, it still shares your voice and screen with that model.
+The [full guide](VOICE-COMMANDS.md) explains each command.
+
+### Stop
+
+Say **"stop"** or press **Esc twice**.
+
+### Numbers: click anything you can see
+
+| Say | What happens |
+|---|---|
+| "Show numbers" | Every button, link and field gets a number. |
+| "Hide numbers" | They go away. |
+| "Always show numbers", "keep the numbers on screen" | They stay, small and faint, so "click 12" works at any time. "Hide numbers" turns this off. |
+
+| While numbers show, say | What happens |
+|---|---|
+| "Seven", "click seven" | Clicks number 7. |
+| "Right click seven", "double click seven" | The same with another click. |
+| "Cancel" | The numbers go away. |
+
+### Grid: reach any spot on the screen
+
+| Say | What happens |
+|---|---|
+| "Show grid", "open grid" | Numbered squares cover the screen, each with parts A, B, C and D. |
+| "Hide grid" | They go away. |
+
+| While the grid shows, say | What happens |
+|---|---|
+| "53 A" | Moves the mouse to part A of square 53. |
+| "Click 53 A", "double click 53 A", "right click 53 A" | Clicks the button in that part. |
+| "Click 53 A top left", "53 A bottom" | Exactly that point of the part. |
+| "53 top left", "click 53 bottom right" | Parts A and D by their place, if a letter is not understood. |
+| "Forty three" | Opens that square, larger, with smaller squares in it. |
+| "Twenty five", "click twenty five" | In the opened square: goes there, or clicks there. |
+| "Back" | One grid back. |
+
+### Scrolling
+
+| Say | What happens |
+|---|---|
+| "Scroll down", "scroll up" | The next or the last post, or nearly a screen. |
+| "Scroll down a little" | A small step. |
+| "Scroll down three posts" | Several at once, up to 10. |
+| "Next post", "previous post" | One post on or back. |
+| "Scroll the page", "scroll the page up" | The page, when your mouse is on a pop-up or a side panel. Otherwise "scroll down" moves what the mouse is on. |
+| "Scroll to the top", "go to the bottom" | The start or the end of the page. |
+| "Keep scrolling", "keep scrolling up", "auto scroll" | The page moves until you say "stop". |
+| "Scroll slowly" | The same, at a slower pace. |
+| "Mouse scroll" | The page follows your mouse: below the middle it goes down, above it up. |
+
+| While it moves, say | What happens |
+|---|---|
+| "Faster", "slower", "much faster" | Changes the pace. |
+| "Up", "down" | Goes the other way. |
+| "Wait", "go on" | Pauses, and continues. |
+| "Stop" | Ends it. |
+
+### Mouse
+
+| Say | What happens |
+|---|---|
+| "Click here", "double click here", "right click here" | Clicks where the mouse is. |
+| "Move cursor right", "move cursor up a little" | A step, or a small one. |
+| "Move cursor far left", "move cursor to the top right corner" | To an edge or a corner. |
+| "Move cursor to the center" | To the middle of the screen. |
+| "Move cursor down 200 pixels" | Exactly that far. |
+| "Click and drag down", "click and drag right 200 pixels" | Holds the button from where the mouse is: a scroll bar, a slider. |
+
+| Right after a move, say | What happens |
+|---|---|
+| "Left", "a bit more", "back" | Goes on from there. |
+| "Too far" | Half of the way back. |
+| "Click" | Clicks there. |
+| "Drag it down", "drag it up a little" | Drags from there. |
+
+### Browser commands, desktops and screenshots
+
+| Say | What happens |
+|---|---|
+| "New tab", "close this tab" | Opens or closes a tab. |
+| "Next tab", "previous tab", "tab three" | Goes to that tab. |
+| "Reopen the last tab" | Brings back the one you closed. |
+| "Go back", "go forward", "reload" | Navigates the current browser tab. |
+| "Open the find bar", "find on this page" | Opens the browser's find bar. |
+| "Switch desktop", "next desktop", "previous desktop", "desktop two" | Changes the Windows desktop. |
+| "Take a screenshot" | Saves the whole screen in Pictures > Screenshots and copies it. |
+
+For a part of a page, put the mouse where it starts and say "take a screenshot
+from here to", then the last few words you want.
+
+### Apps, keys and pages
+
+You can also type these, or say them with push to talk.
+
+| Say or type | What happens |
+|---|---|
+| "Open Notepad", "open youtube.com" | Opens an app, a folder or a website. |
+| "Type hello" | Types it where the text cursor is. |
+| "Press control S" | Presses those keys. |
+| "Zoom in", "zoom out" | Larger or smaller. |
+| "Undo" | Undoes the last thing. |
+
+### Buttons by their name
+
+In Live on Windows, try **"Click the Search button"** or **"Click the Help link"**.
+With a speech model on your PC, Glider can act as soon as it hears the whole
+command and verifies one exact match on the page. The usual safety checks apply.
+
+"Click Subscribe", "click Download for Invoice 24" or "like the second post".
+If more than one fits, Glider puts numbers on those: say the one you mean.
+
+### Teach it your voice
+
+| Say | What happens |
+|---|---|
+| "Learn my voice" | Glider names nine commands one by one. Say each as you always do. It takes about a minute, and "cancel" ends it. |
+| "Forget my voice" | What it learned is deleted. |
+
+### When Glider gets it wrong
+
+With private reports on (`glider reports on you/repo`), "that was wrong" marks
+the mistake in the report. It does not undo anything.
+
+## What the pointer shows
 
 <p align="center">
   <img src="assets/pointer-symbols.png" width="760" alt="Glider's pointer in nine states: listening, hearing you, working it out, acting, needs you, paused, moving, clicked here, and something to read">
@@ -65,12 +214,7 @@ The pointer is not your mouse: clicks go through it, and it is never in a
 screenshot. To hide it, open **Settings** and clear **Show Glider’s pointer
 and drawings**.
 
-### What you can say
-
-[Voice commands](VOICE-COMMANDS.md) lists the special commands, such as "show
-numbers", "show grid", "keep scrolling" and "click here".
-
-### Picking a button on a web page
+## Picking a button on a web page
 
 Keep the page in front and name the visible
 button and its item. Try “Click Download for Invoice 24”, “Click Add to
@@ -118,7 +262,7 @@ then **Run anyway**. `SHA256SUMS` on the release lets you check the file
    powershell -ExecutionPolicy Bypass -File clients/windows/packaging/build-msi.ps1 -HostPython "C:\path\to\python.exe"
    ```
 
-4. Run `clients\windows\packaging\out\Glider-0.5.0-x64.msi`. To update,
+4. Run `clients\windows\packaging\out\Glider-0.5.4-x64.msi`. To update,
    quit Glider Tray and run the new MSI: it replaces the installed Glider.
 5. Start **Glider Tray** from the Start menu.
 6. Click **Settings**, paste a [Google Gemini key](https://aistudio.google.com/apikey)
@@ -175,6 +319,10 @@ sometimes too often:
   or "next post" puts the next post at the top, whole; an article moves nearly
   a screen, so you keep your place. "Scroll down two posts", "a little" and
   "scroll to the top" work too. Live scrolls on only when you ask.
+- **A pop-up or a side panel under the mouse (Windows).** Point at it once, by
+  hand or with "show grid" and "53 A", and "scroll down" and "keep scrolling"
+  stay inside it. At its end the page behind it stays where it is. "Scroll the
+  page" goes back to the page.
 - **Keep scrolling (Windows).** Say "keep scrolling" once and the page moves
   until you say "stop": an article glides, a feed stops at each post. "Faster",
   "slower", "wait", "go on" and "up" work meanwhile. A click, a key or your
@@ -193,11 +341,12 @@ sometimes too often:
   "back". "Too far" goes half of the way back, and again half of that.
 - **Any spot on the screen (Windows).** "Show grid" covers the screen with
   numbered squares, each with four lettered parts. "53 A" puts the mouse on
-  that part and "click 53 A" clicks there. For something tiny, say a number
-  alone: its square opens, magnified, as a finer grid, and a second number
-  gets within about 10 pixels. "Back" goes one grid back. "Click here", "double click
-  here" and "right click here" click where the mouse is. All of it is done on
-  your PC and works without internet.
+  that part and "click 53 A" clicks the button there; when there are several,
+  they get numbers. "Click 53 A top left" clicks exactly that point. For
+  something tiny, say a number alone: its square opens, magnified, as a finer
+  grid, and a second number gets within about 10 pixels. "Back" goes one grid
+  back. "Click here", "double click here" and "right click here" click where
+  the mouse is. All of it is done on your PC and works without internet.
 - **Browser keys, not toolbar clicks.** New tab is Ctrl+T, the address bar
   Ctrl+L, back Alt+Left; a click aimed at the new-tab button is turned into
   Ctrl+T, so it never lands on an extension.
@@ -213,9 +362,10 @@ Live turns itself off after 4 hours.
 
 - **Say "show numbers".** In Live, every button, link and field gets a
   number: say "seven" to click number 7, "right click seven", or "hide
-  numbers". When Glider is not sure which button you mean, it numbers just
-  those. Numbers are heard on your PC when a speech model is downloaded
-  (`glider speech-model install parakeet:v3`), and then work without internet.
+  numbers". To have them there all the time, tick **Keep numbers on screen
+  in Live** in **Settings** or say "always show numbers". When Glider is not
+  sure which button you mean, it numbers just those. Numbers work offline with a
+  [downloaded speech model](VOICE-COMMANDS.md#faster-speech-recognition-on-windows).
 - **Press Esc twice to stop.** Glider releases any keys it holds. Moving
   the mouse or typing lets you take over.
 - **Drive permission.** The tray asks "Let Glider drive?" before your first

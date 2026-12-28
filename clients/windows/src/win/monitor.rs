@@ -58,7 +58,10 @@ thread_local! {
     static MOVES: std::cell::RefCell<hooks::MoveBurst> = std::cell::RefCell::new(hooks::MoveBurst::default());
 }
 
-fn forward(e: Option<UserEvent>) {
+fn forward(e: Option<UserEvent>, vk: u32) {
+    if e.as_ref().is_some_and(|e| hooks::moves_page(e, vk)) {
+        super::numbers::page_moves();
+    }
     if let Some(e) = &e
         && (hooks::counts_as_user_input(e) || MOVES.with(|m| m.borrow_mut().observe(e)))
     {
@@ -81,7 +84,10 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
+        forward(
+            hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()),
+            k.vkCode,
+        );
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -91,7 +97,7 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()), 0);
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

@@ -98,6 +98,7 @@ fn client_payloads_fit_the_spec() {
             drive_consent: None,
             platform: Some("windows".into()),
             safety_check: Some("quick_typing".into()),
+            keep_numbers: Some(true),
             owner_nonce: Some("0123456789abcdef".repeat(4)),
             owner_proof: Some("3093f75d82617c2d42a7aced72b7fead6b5f09f7d335270704752aa432a1faf6".into()),
         },
@@ -208,6 +209,8 @@ fn client_payloads_fit_the_spec() {
             frame: Some([10, 10]),
             spots: Some(vec![vec![[1, 2, 3, 4]]]),
             selected: Some(false),
+            full_screen: Some(true),
+            page: Some([0, 1, 9, 9]),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

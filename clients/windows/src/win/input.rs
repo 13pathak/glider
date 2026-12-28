@@ -12,17 +12,19 @@ use glider_client_core::backend::Input;
 use glider_client_core::plan::{Held, PlannedEvent};
 use glider_client_core::privacy::TargetBinding;
 use glider_client_core::protocol::Mode;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    EnumChildWindows, GUITHREADINFO, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 use windows::core::BOOL;
 
@@ -427,6 +429,27 @@ impl Input for WinInput {
             pid,
             start_time: probe::start_time(pid)?,
         })
+    }
+
+    fn full_screen(&self) -> bool {
+        let mut rect = RECT::default();
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: plain queries on the foreground window.
+        let (h, style) = unsafe {
+            let h = GetForegroundWindow();
+            if h.0.is_null()
+                || GetWindowRect(h, &mut rect).is_err()
+                || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+            {
+                return false;
+            }
+            (h, GetWindowLongPtrW(h, GWL_STYLE) as u32)
+        };
+        let sides = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        winlist::covers_monitor(sides(rect), sides(info.rcMonitor), style, &probe::class_name(h))
     }
 
     fn post(

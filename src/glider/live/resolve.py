@@ -221,6 +221,13 @@ def _inside(o: dict, x: float, y: float) -> bool:
 WRAPPED_H = 26
 
 
+def wrapped(c: dict) -> bool:
+    """A link in a paragraph that goes on in the next line: its box holds text
+    that is not its own, but its last line starts at the box's left."""
+    w, h = c.get("w", 0), c.get("h", 0)
+    return role_of(c) == "AXLink" and h >= WRAPPED_H and w > 1.5 * h and len(visible_name(c)) >= 8
+
+
 def click_point(c: dict, others: list[dict] | None = None) -> tuple[int, int]:
     """Where to click `c`: its centre, unless a smaller control sits there
     (a link or chip inside a text box, a button on a tile): then the first
@@ -233,9 +240,7 @@ def click_point(c: dict, others: list[dict] | None = None) -> tuple[int, int]:
     spots = [(cx, cy), (x + w - ix, cy), (x + ix, cy), (cx, y + iy), (cx, y + h - iy)]
     if role_of(c) in FIELD_ROLES and c.get("value"):
         spots.insert(0, (x + w - ix, cy))
-    if role_of(c) == "AXLink" and h >= WRAPPED_H and w > 1.5 * h and len(visible_name(c)) >= 8:
-        # A link that wraps in a paragraph: the middle of its box is often the
-        # text beside it, its last line always starts at the box's left.
+    if wrapped(c):
         spots.insert(0, (x + min(10.0, w / 8), y + h - min(10.0, h / 4)))
     area = w * h
     inner = [
@@ -299,9 +304,14 @@ def outside_page(candidates: list[dict], target_words: list[str]) -> set[int]:
 def looks_like_browser(candidates: list[dict]) -> bool:
     """A web browser in front: a page (document) and an address field
     ("Address and search bar", "Search with Google or enter address")."""
-    page = any(role_of(c) in PAGE_ROLES for c in candidates)
-    return page and any(
-        role_of(c) in FIELD_ROLES | {"AXComboBox"} and "address" in candidate_text(c).lower() for c in candidates
+    toolbar = outside_page(candidates, [])
+    return any(
+        id(c) in toolbar
+        and role_of(c) in FIELD_ROLES | {"AXComboBox"}
+        and c.get("w", 0) > 0
+        and c.get("h", 0) > 0
+        and web_targets.address_bar(visible_name(c))
+        for c in candidates
     )
 
 

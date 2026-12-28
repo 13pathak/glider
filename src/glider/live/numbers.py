@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
-from .grid import Grid
+from .grid import SPOTS, Grid
 from .resolve import Found
 
 ROUND = frozenset(range(30, 100, 10))
@@ -48,12 +48,16 @@ def labels(count: int, skip: frozenset[int] = frozenset()) -> list[int]:
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # show | hide | pick; with a grid also grid | back
+    kind: str  # show | hide | keep | pick; with a grid also grid | back
     n: int = 0
     verb: str = "click"
     # "Click 12", not only "12": on a grid the one clicks, the other points.
     clicks: bool = field(default=False, compare=False)
     part: str = ""  # A to D: a quarter of a grid's square
+    spot: str = ""  # "top left": a point in that part
+    raw: int = field(default=0, compare=False)  # the number as it was heard: 50, when n is 15
+    # "Cancel", "hide grid": not said about the numbers that stay on screen.
+    drop: bool = field(default=False, compare=False)
 
 
 _POLITE = re.compile(
@@ -70,13 +74,29 @@ _GRID = re.compile(
 # What the speech model on the user's PC wrote for "show grid" (24 Dec 2026, 7
 # English voices: right 60 times in 84). None of these means anything else.
 _GRID_HEARD = re.compile(
-    r"(?:sure|short|sho|shoe|shoot|should|chill|show)(?: the)? ?(?:grid|grit)|su(?:re)?grid|sho(?:rt)?grid|sugared|grid on"
+    r"(?:sure|short|sho|so|shoe|shoot|should|chill|show)(?: the)? ?(?:grid|grit|greed)|su(?:re)?grid|sho(?:rt)?grid|sugared|grid on"
+    r"|show (?:good|great)"
 )
+# For "show numbers", and for "hide numbers" while there are any.
+_SHOW_HEARD = re.compile(r"(?:sure|short|sho|shoe)(?: the)? numbers")
+_HIDE_NUMBERS_HEARD = re.compile(r"(?:high|hi) numbers")
 # And for "hide grid", which only counts while a grid shows.
 _HIDE_HEARD = re.compile(r"(?:high|hi|i|hide) ?grid|hybrid")
 _BACK = re.compile(r"(?:(?:go|zoom) )?(?:back|out)|undo|(?:the )?wrong (?:one|square|number)")
 _HIDE = re.compile(
     r"(?:hide|remove|clear|close|turn off|take away)(?: the| all)* (?:numbers|grid)|(?:numbers|grid) off|no (?:numbers|grid)"
+)
+# Numbers that stay on screen (tags.py): on, and off besides "hide numbers".
+_STAY = r"(?: (?:on|visible|showing|there|up))?(?: (?:on )?(?:the |my )?screen)?"
+_KEEP = re.compile(
+    rf"(?:always|keep)(?: on)? (?:show|showing|display|displaying)(?: me)?(?: the| all)* numbers{_STAY}"
+    rf"|(?:always )?(?:keep|leave)(?: the| all)* numbers(?: always)?{_STAY}(?: always| all the time)?"
+    rf"|always(?: the)? numbers{_STAY}|(?:the )?numbers always{_STAY}"
+    rf"|(?:show|display)(?: me)?(?: the| all)* numbers{_STAY} (?:always|all the time)"
+)
+_STOP_SHOWING = re.compile(
+    r"(?:stop|don ?t|do not|never|no longer|turn off)(?: always| keep)* (?:show|showing|display|displaying|keeping)"
+    r"(?: me)?(?: the| all)* numbers(?: on(?: the)? screen)?(?: any ?more)?"
 )
 _DROP = re.compile(r"cancel|never ?mind|go away|none(?: of (?:them|these))?|no")
 # A square's quarters, in reading order, by letter or by place.
@@ -86,7 +106,9 @@ PARTS = "ABCD"
 # voices, 2800 clips). Without these no clip named another square on screen.
 NOT_LETTERED = frozenset({4, 6, 7, 8, 9, 20})
 _PLACES = {"top left": "A", "top right": "B", "bottom left": "C", "bottom right": "D"}
-_PLACES |= {"toplet": "A", "top lift": "A", "top let": "A", "bottom net": "C"}  # heard for them
+_CORNERS_HEARD = {"toplet": "top left", "top lift": "top left", "top let": "top left", "bottom net": "bottom left"}
+_PLACES |= {heard: _PLACES[place] for heard, place in _CORNERS_HEARD.items()}
+_SPOTS = {name: name for name in SPOTS} | _CORNERS_HEARD | {"center": "middle", "centre": "middle"}
 _LETTERS = {"a": "A", "b": "B", "c": "C", "d": "D"}
 # What was written for a letter after a number, and never for another one.
 _LETTERS |= {"eight": "A", "8": "A", "p": "B", "v": "B", "sea": "C", "see": "C"}
@@ -95,11 +117,14 @@ _UNSURE = {"day": "A"}
 _BY_NAME = {**_LETTERS, **_UNSURE, **_PLACES}
 # Numbers written wrong in front of a letter.
 _BEFORE_PART = (
-    (re.compile(r"^clifty (?=\w+ [abcd]$)"), "click fifty "),
-    (re.compile(r"^((?:click )?)a te[ea][nm] (?=[abcd]$)"), r"\1eighteen "),
-    (re.compile(r"^((?:click )?)a ?[dtv]? ?(?:six|6) ?(?=[abcd]$)"), r"\1eighty six "),
+    (re.compile(r"^clifty (?=\w+ [abcd]\b)"), "click fifty "),
+    (re.compile(r"^((?:click )?)a te[ea][nm] (?=[abcd]\b)"), r"\1eighteen "),
+    (re.compile(r"^((?:click )?)a ?[dtv]? ?(?:six|6) ?(?=[abcd]\b)"), r"\1eighty six "),
 )
-_PART = re.compile(rf"(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join(_BY_NAME)})(?: (?:part|corner))?")
+_SPOT = rf"(?: (?:(?:at|in|on|to) )?(?:the )?(?P<spot>{'|'.join(_SPOTS)})(?: (?:part|corner|side|edge))?)?"
+_PART = re.compile(
+    rf"(?:(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join(_BY_NAME)})(?: (?:part|corner))?){_SPOT}"
+)
 _PICK = re.compile(
     r"(?:(double[ -]?click|right[ -]?click|click|clip|flick|press|tap|open|select|choose|pick|say)(?: on)? )?"
     r"(?:the )?(?:number |no\.? |option |#)?(.+)"
@@ -107,7 +132,7 @@ _PICK = re.compile(
 
 
 def value(text: str, *, spoken: bool = True, digits: bool = False) -> int | None:
-    """ "104", "one hundred and four", "twenty-one" -> the number, else None.
+    """ "104", "one hundred and four", "one seventy nine", "twenty-one" -> the number, else None.
     `digits`: "one two" is 12, not a word said twice."""
     t = " ".join(re.sub(r"[-,]", " ", text).split())
     if re.fullmatch(r"\d{1,3}", t):
@@ -130,6 +155,11 @@ def value(text: str, *, spoken: bool = True, digits: bool = False) -> int | None
         return None
     if len(v) == 1:
         return total + v[0]
+    if not total and v[0] < 10 <= v[1] and "and" not in t.split():
+        # "One seventy nine", "two fifteen": the hundred is left out.
+        total, v = 100 * v[0], v[1:]
+        if len(v) == 1:
+            return total + v[0]
     if digits and not total and len(v) == 2 and v[0] < 10 and v[1] < 10 and "and" not in t.split():
         return 10 * v[0] + v[1]
     if len(v) == 2 and v[0] >= 20 and v[1] < 10:
@@ -142,21 +172,36 @@ def meant(n: int) -> int:
     return n - n % 100 + 10 + n % 100 // 10 if n % 100 in ROUND else n
 
 
-def command(text: str, shown: bool = True, grid: bool = False) -> Command | None:
+# With numbers on screen all the time a verb is needed, and these say more
+# than a number: "press 5" is a key, "say 5" a word.
+_NOT_A_CLICK = ("", "press", "say")
+_UNSURE_SOUNDS = _SOUNDS.keys() - {"to", "too", "for", "ate"}
+
+
+def command(text: str, shown: bool = True, grid: bool = False, always: bool = False) -> Command | None:
     """What a whole utterance (or a line of the model's) asks of the numbers.
     A number alone counts only while numbers are `shown`; "back" only while
-    they are a `grid`'s."""
+    they are a `grid`'s. `always`: they are there all the time, so "seven" and
+    "no" may be about anything, and only "click seven" is about them."""
     t = re.sub(r"[.!?\"“”']+", " ", text.casefold())
     t = " ".join(t.split()).strip(" ,")
     if len(t) > 60:
         return None
     while (s := _POLITE.sub("", t).strip(" ,")) != t:
         t = s
-    if _SHOW.fullmatch(t):
+    if _KEEP.fullmatch(t):
+        return Command("keep")
+    if _STOP_SHOWING.fullmatch(t):
+        return Command("hide")
+    if _SHOW.fullmatch(t) or _SHOW_HEARD.fullmatch(t):
         return Command("show")
     if _GRID.fullmatch(t) or _GRID_HEARD.fullmatch(t):
         return Command("grid")
-    if _HIDE.fullmatch(t) or shown and _DROP.fullmatch(t) or grid and _HIDE_HEARD.fullmatch(t):
+    if _HIDE.fullmatch(t):
+        return Command("hide", drop="numbers" not in t)
+    if shown and not always and _DROP.fullmatch(t) or grid and _HIDE_HEARD.fullmatch(t):
+        return Command("hide", drop=True)
+    if shown and _HIDE_NUMBERS_HEARD.fullmatch(t):
         return Command("hide")
     if grid and _BACK.fullmatch(t):
         return Command("back")
@@ -169,11 +214,13 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
         t = wrong.sub(right, t)
     if not (m := _PICK.fullmatch(t)):
         return None
-    said, number, part = m[1] or "", m[2], ""
+    said, number, part, spot = m[1] or "", m[2], "", ""
     clicks = said not in ("", "select", "choose", "pick", "say")
+    if always and "number" not in t and (said in _NOT_A_CLICK or number in _UNSURE_SOUNDS):
+        return None
     # "Eighty eight" is a number, "fifty three eight" is 53A.
-    if grid and value(number) is None and (p := _PART.fullmatch(re.sub(r"[-,]", " ", number))):
-        number, part = p["n"] or p["said"], p["digit"] or p["part"]
+    if grid and value(number) is None and (p := _PART.fullmatch(" ".join(re.sub(r"[-,]", " ", number).split()))):
+        number, part, spot = p["n"] or p["said"], p["digit"] or p["part"], _SPOTS.get(p["spot"], "")
         if clicks and part in _UNSURE:
             return None
         part = _BY_NAME[part]
@@ -181,11 +228,26 @@ def command(text: str, shown: bool = True, grid: bool = False) -> Command | None
     if n is None or not 0 < n <= MAX_NUMBER:
         return None
     verb = {"d": "double", "r": "rightclick"}.get(said[:1], "click")
-    return Command("pick", meant(n), verb, clicks=clicks, part=part)
+    return Command("pick", meant(n), verb, clicks=clicks, part=part, spot=spot, raw=n)
 
 
-_LINE = re.compile(r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3}) ?([a-d])?", re.I)
-_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3}) ?([a-d])?)", re.I)
+def says(text: str, n: int) -> bool:
+    """Whether `n` is among these words, in digits or not."""
+    words = re.findall(r"\w+", text.casefold())
+    runs = (" ".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, min(i + 6, len(words)) + 1))
+    return any((v := value(run, digits=True)) is not None and n in (v, meant(v)) for run in runs)
+
+
+def drops(text: str) -> bool:
+    """ "No", "cancel": words that take numbers away, and mean more elsewhere."""
+    return _DROP.fullmatch(" ".join(re.sub(r"[.!?,]+", " ", text.casefold()).split())) is not None
+
+
+_LINE = re.compile(
+    r"(?:(double|right)?[ -]?click|(double|rightclick))(?: on)?(?: @?number)? (\d{1,3})(?: ?([a-d])(?: (?:the )?(.+))?)?",
+    re.I,
+)
+_GRID_LINE = re.compile(r"grid (?:(back)|(?:number )?(\d{1,3})(?: ?([a-d])(?: (?:the )?(.+))?)?)", re.I)
 
 
 def line(text: str) -> Command | None:
@@ -197,12 +259,18 @@ def line(text: str) -> Command | None:
     if (cmd := command(t, shown=False)) is not None:
         return cmd
     if m := _GRID_LINE.fullmatch(t):
-        return Command("back") if m[1] else Command("pick", meant(int(m[2])), part=(m[3] or "").upper())
-    if not (m := _LINE.fullmatch(t)):
+        if m[1]:
+            return Command("back")
+        n, part, spot, how, clicks = m[2], m[3], m[4], "", False
+    elif m := _LINE.fullmatch(t):
+        n, part, spot, how, clicks = m[3], m[4], m[5], (m[1] or m[2] or "").lower(), True
+    else:
         return None
-    how = (m[1] or m[2] or "").lower()
+    if spot and (spot := _SPOTS.get(spot.lower())) is None:
+        return None
     verb = {"double": "double", "": "click"}.get(how, "rightclick")
-    return Command("pick", meant(int(m[3])), verb, clicks=True, part=(m[4] or "").upper())
+    n = int(n)
+    return Command("pick", meant(n), verb, clicks=clicks, part=(part or "").upper(), spot=spot or "", raw=n)
 
 
 @dataclass
@@ -212,6 +280,8 @@ class Mark:
     near: str = ""  # what tells it from others with its name
     at: float = 0.0  # when it was read, and the frames changed by then
     changes: int = 0
+    # It has a number, and only "show numbers" shows it (tags.py).
+    aside: bool = False
 
     @property
     def rect(self) -> list[int] | None:

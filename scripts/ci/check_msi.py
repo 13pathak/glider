@@ -147,7 +147,11 @@ def _read_msidll(msi: Path, dll=None) -> dict[str, Table]:
     ok(dll.MsiOpenDatabaseW(str(msi), None, ctypes.byref(db)), f"MsiOpenDatabaseW {msi}")  # read only
     try:
         names = [r[0] for r in query(db.value, "SELECT `Name` FROM `_Tables`") if r[0] in TABLES]
-        return {n: [dict(zip(columns(db.value, n), r)) for r in query(db.value, f"SELECT * FROM `{n}`")] for n in names}
+        tables = {}
+        for name in names:
+            fields = columns(db.value, name)
+            tables[name] = [dict(zip(fields, row)) for row in query(db.value, f"SELECT * FROM `{name}`")]
+        return tables
     finally:
         dll.MsiCloseHandle(db)
 

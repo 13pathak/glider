@@ -227,6 +227,7 @@ fn xvfb_end_to_end() {
             yes: false,
             live: false,
             safety_check: None,
+            keep_numbers: false,
             live_audio: None,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");

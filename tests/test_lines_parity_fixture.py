@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sys
+import types
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -222,7 +223,9 @@ def test_event_plans_and_mappings_are_the_same(monkeypatch):
     from glider.act import events
     from glider.act.mapping import Mapping
 
-    host(monkeypatch, False)  # the fixture has a Mac's key codes
+    # The fixture has a Mac's key codes; events.py names them for the OS it runs on.
+    host(monkeypatch, False)
+    monkeypatch.setattr(events, "sys", types.SimpleNamespace(platform="darwin"))
     act = fixture()["act"]
     assert len(act["plans"]) >= 40
     fields = ("kind", "x", "y", "button", "click_state", "keycode", "key", "flags", "text", "dx", "dy", "ms")

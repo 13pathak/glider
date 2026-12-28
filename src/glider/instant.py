@@ -187,6 +187,33 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def _request(text: str) -> str:
+    request = _POLITE.sub("", text.strip())
+    if please := _PLEASE_SUFFIX.search(request):
+        request = request[: please.start()].rstrip().removesuffix(",")
+    return request
+
+
+def _shortcut(s: str) -> str | None:
+    # Quoted words are text to act on, never a shortcut. Normalize accents
+    # on this copy only, leaving any text to type untouched.
+    if any(q in s for q in "\"'“”‘«»"):
+        return None
+    m = _SHORTCUT.fullmatch(unicodedata.normalize("NFC", s.lower()).lstrip("¡¿").strip())
+    return m.lastgroup if m else None
+
+
+def browser_shortcut(text: str) -> Intent | None:
+    """A possible Windows shortcut. Only a fresh browser check may turn
+    browser_press into press. plan() cannot execute it as it stands."""
+    if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
+        return None
+    name = _shortcut(_request(text).rstrip(" .!").strip())
+    if name and name in BROWSER_ONLY:
+        return Intent("browser_press", keys=_shortcut_keys(name, "windows"))
+    return None
+
+
 def match(
     text: str,
     *,
@@ -208,9 +235,7 @@ def match(
         return None
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
-    request = _POLITE.sub("", text.strip())
-    if please := _PLEASE_SUFFIX.search(request):
-        request = request[: please.start()].rstrip().removesuffix(",")
+    request = _request(text)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -248,18 +273,11 @@ def match(
     verb = verb_match.group(1).lower()
     rest = (verb_match.group(2) or "").strip()
 
-    # Quoted words are text to act on, never a shortcut ("search 'undo'").
-    if not any(q in s for q in "\"'“”‘«»"):
-        # Dictation and some keyboards send decomposed accents ("atra" plus a
-        # combining acute), which the phrases below never match. Normalise
-        # only this copy: the text that gets typed must stay as it was sent.
-        m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
-        if m and m.lastgroup:
-            if m.lastgroup in BROWSER_ONLY and not is_browser(app):
-                # Not here, and not as anything else either: "open the find
-                # bar" must not become `open "find bar"`.
-                return None
-            return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+    if name := _shortcut(s):
+        if name in BROWSER_ONLY and not is_browser(app):
+            # "Open the find bar" must not become open "find bar".
+            return None
+        return Intent("press", keys=_shortcut_keys(name, platform))
 
     if verb == "type" and rest:
         q = _quoted(rest)

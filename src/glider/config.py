@@ -109,6 +109,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        "fast_voice",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -266,6 +267,7 @@ class Config:
     # (audio/early.py). "auto": only when speech-to-text stays on this
     # computer; "on": any vendor (a cloud service may be called twice); "off".
     stt_early: str = "auto"
+    fast_voice: bool = False  # opt in to local warmup and short-command acceleration
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-live-1"

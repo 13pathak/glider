@@ -74,6 +74,18 @@ pub const SHELL_CLASSES: [&str; 5] = [
     "#32769",
 ];
 
+/// A window's caption bit pair (WS_CAPTION).
+const CAPTION: u32 = 0x00C0_0000;
+
+/// A window (left, top, right, bottom) that covers its whole monitor: a film,
+/// a game, a slide show. A maximized window keeps its title bar style, and the
+/// desktop itself is not one.
+pub fn covers_monitor(window: [i32; 4], monitor: [i32; 4], style: u32, class: &str) -> bool {
+    let covers =
+        window[0] <= monitor[0] && window[1] <= monitor[1] && window[2] >= monitor[2] && window[3] >= monitor[3];
+    covers && style & CAPTION != CAPTION && !is_shell_window(class)
+}
+
 /// The window class is one of the shell's desktop or taskbar windows.
 pub fn is_shell_window(class: &str) -> bool {
     SHELL_CLASSES.contains(&class)
@@ -365,6 +377,21 @@ fn considered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_film_or_a_game_covers_the_monitor() {
+        const SCREEN: [i32; 4] = [0, 0, 1920, 1080];
+        let popup = 0x9000_0000; // WS_POPUP | WS_VISIBLE
+        let framed = popup | 0x00CF_0000; // WS_OVERLAPPEDWINDOW
+        assert!(covers_monitor(SCREEN, SCREEN, popup, "Chrome_WidgetWin_1"));
+        assert!(
+            !covers_monitor([-8, -8, 1928, 1088], SCREEN, framed, "Chrome_WidgetWin_1"),
+            "maximized, with a taskbar that hides"
+        );
+        assert!(!covers_monitor([0, 0, 1920, 1040], SCREEN, popup, "Steam"));
+        assert!(!covers_monitor(SCREEN, SCREEN, popup, "WorkerW"), "the desktop");
+        assert!(!covers_monitor(SCREEN, [1920, 0, 3840, 1080], popup, "Game"));
+    }
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
         RawWindow {

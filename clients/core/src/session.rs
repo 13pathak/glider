@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -39,6 +39,9 @@ pub struct ClientConfig {
     /// `safety_check` in session.create (careful, quick_typing, fast_model,
     /// offline). None: the brain's default, careful.
     pub safety_check: Option<String>,
+    /// `keep_numbers` in session.create: the user's setting. A voice command
+    /// changes it (`settings.changed`).
+    pub keep_numbers: bool,
 }
 
 impl ClientConfig {
@@ -52,6 +55,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             safety_check: None,
+            keep_numbers: false,
         }
     }
 }
@@ -125,6 +129,12 @@ pub enum PointerEvent {
     ClearShapes,
     /// "Show numbers": all the numbers on screen from now on (none: they go).
     Numbers(Vec<NumberMark>),
+    /// The numbers that stay on screen all the time, in place of any others:
+    /// faint, away while the user scrolls, clear while they speak. Then those
+    /// of links that may begin in the middle of a line.
+    QuietNumbers(Vec<NumberMark>, Vec<u32>),
+    /// The user turned the numbers that stay on or off by voice.
+    KeepNumbers(bool),
     /// "Show grid": numbered squares, in their place. `zoom`: the part of
     /// the screen they divide (x, y, w, h), to be shown magnified. `parts`:
     /// each square's quarters are lettered A to D.
@@ -158,6 +168,11 @@ const MAX_NUMBERS: usize = 300;
 fn numbers_event(ink: &brain::InkDraw, m: &Mapping) -> PointerEvent {
     let cells = number_marks(ink, m);
     let on = |key| ink.params.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    if on("quiet") {
+        let wraps = ink.params.get("wraps").and_then(serde_json::Value::as_array);
+        let wraps = wraps.into_iter().flatten().filter_map(serde_json::Value::as_u64);
+        return PointerEvent::QuietNumbers(cells, wraps.map(|n| n as u32).collect());
+    }
     if cells.is_empty() || !on("grid") {
         return PointerEvent::Numbers(cells);
     }
@@ -328,6 +343,9 @@ pub fn ink_event(ink: &brain::InkDraw, m: &Mapping) -> Option<PointerEvent> {
 
 /// Receives [`PointerEvent`]s. It must return at once (send them on).
 pub type PointerSink = Box<dyn FnMut(PointerEvent)>;
+
+/// How long the user's input must have been over for the screen to be still.
+const SETTLE: Duration = Duration::from_millis(200);
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -506,6 +524,8 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// The last scroll, click or key, until `screen_settled` has said so.
+    moved: Option<Instant>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -548,6 +568,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            moved: None,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -624,6 +645,7 @@ impl<T: Transport> Client<T> {
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
             safety_check: self.cfg.safety_check.clone(),
+            keep_numbers: self.cfg.keep_numbers.then_some(true),
             owner_nonce: None,
             owner_proof: None,
         };
@@ -954,6 +976,8 @@ impl<T: Transport> Client<T> {
                             frame: mapping.map(|m| m.frame),
                             selected: found.as_ref().map(|f| f.selected),
                             spots: found.map(|f| f.spots),
+                            full_screen: None,
+                            page: None,
                         },
                     )?;
                     return Ok(());
@@ -975,14 +999,18 @@ impl<T: Transport> Client<T> {
                             frame: mapping.map(|m| m.frame),
                             spots: None,
                             selected: None,
+                            full_screen: None,
+                            page: None,
                         },
                     )?;
                     return Ok(());
                 }
+                let mut page = None;
                 let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
                         Ok(tree) => {
                             let rows = if q.clickable {
+                                page = privacy::page(&tree, target, m.frame);
                                 let mut rows = privacy::clickable(&tree, target, m.frame);
                                 if q.areas {
                                     rows.extend(privacy::areas(&tree, target, m.frame));
@@ -1029,8 +1057,14 @@ impl<T: Transport> Client<T> {
                         frame,
                         spots: None,
                         selected: None,
+                        full_screen: (q.clickable && self.b.input.full_screen()).then_some(true),
+                        page,
                     },
                 )?;
+            }
+            BrainEvent::SettingsChanged(s) => {
+                self.cfg.keep_numbers = s.keep_numbers;
+                self.show(PointerEvent::KeepNumbers(s.keep_numbers));
             }
             BrainEvent::TaskUpdated(_)
             | BrainEvent::LiveState(_)
@@ -1391,6 +1425,13 @@ impl<T: Transport> Client<T> {
         Ok(json!({ "via": via, "element": read_back }))
     }
 
+    /// Once, when the user has scrolled, clicked or typed and then paused
+    /// for [`SETTLE`]: numbers that stay must follow what is on screen now,
+    /// and the next frame may be a second away.
+    pub fn screen_settled(&mut self) -> bool {
+        self.moved.take_if(|t| t.elapsed() >= SETTLE).is_some()
+    }
+
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     ///
@@ -1399,6 +1440,14 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if self.cfg.keep_numbers
+            && matches!(
+                e.kind,
+                UserEventKind::Scroll | UserEventKind::MouseUp | UserEventKind::KeyDown { .. }
+            )
+        {
+            self.moved = Some(Instant::now()); // Glider's own scrolls too
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         if self.stopped {

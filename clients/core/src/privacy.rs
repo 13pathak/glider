@@ -573,6 +573,20 @@ pub fn areas(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> Vec<A
     nearest_areas(out, frame)
 }
 
+/// The part of the screen the target's page or document has: its largest one.
+pub fn page(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> Option<[i64; 4]> {
+    areas(roots, binding, frame)
+        .into_iter()
+        .filter(|e| e.role == "document")
+        .map(|e| {
+            let (l, t) = (e.x.max(0), e.y.max(0));
+            let (r, b) = ((e.x + e.w).min(frame[0] as i64), (e.y + e.h).min(frame[1] as i64));
+            [l, t, r - l, b - t]
+        })
+        .filter(|r| r[2] > 0 && r[3] > 0)
+        .max_by_key(|r| r[2] * r[3])
+}
+
 /// The areas nearest the screen (a long page can have thousands), without
 /// those inside another: a quoted post is part of its post.
 pub fn nearest_areas(mut out: Vec<AxElement>, frame: [u32; 2]) -> Vec<AxElement> {
@@ -681,6 +695,15 @@ mod tests {
         let names: Vec<&str> = out.iter().filter_map(|e| e.title.as_deref()).collect();
         assert_eq!(names, ["Story", "Star", "Plain row"]);
         assert_eq!(out[2].n, Some(3));
+        let framed = [
+            node("document", "Side", [0, 0, 100, 600], vec![]),
+            node("document", "Page", [100, 80, 900, 900], vec![]),
+        ];
+        assert_eq!(page(&framed, APP, [800, 600]), Some([100, 80, 700, 520]));
+        assert_eq!(
+            page(&[node("button", "Save", [0, 0, 9, 9], vec![])], APP, [800, 600]),
+            None
+        );
         let many = vec![node(
             "group",
             "",

@@ -26,7 +26,8 @@ Keep Win32 calls behind platform checks. Test event encoding with a fake dispatc
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
 part, on every pull request (macOS and Linux; Windows runs the same pytest and
-cargo commands). It stops at the first problem:
+cargo commands). Pushes to `main` run all but the macOS tests, which run weekly
+(`.github/workflows/mac.yml`). It stops at the first problem:
 
 | Part | Target | What it checks |
 | --- | --- | --- |

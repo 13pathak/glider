@@ -34,7 +34,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.5.0",
+  [string] $Version = "0.5.4",
   [string] $WixVersion = "5.0.2"
 )
 
@@ -310,16 +310,36 @@ $UiExt = "WixToolset.UI.wixext/$WixVersion"
 $Assets = Join-Path $Root "assets"
 & (Join-Path $Here "installer-art.ps1") -Logo (Join-Path $Assets "glider.png") -OutDir $Out
 Push-Location -LiteralPath $Out
+$StageLink = $null
 try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
+  # WiX 5's native cabinet writer can close its pipe on a source path
+  # that reaches MAX_PATH. Keep the harvest absolute, even in deep checkouts.
+  $WixStage = $Stage
+  $Longest = (Get-ChildItem -LiteralPath $Stage -Recurse -File |
+    ForEach-Object { $_.FullName.Length } | Measure-Object -Maximum).Maximum
+  if ($Longest -ge 260) {
+    $Short = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+    if ($Longest - $Stage.Length + $Short.Length -ge 260) {
+      throw "WiX needs shorter source paths. Set TMP and TEMP to a short local directory and rebuild."
+    }
+    $StageLink = New-Item -ItemType Junction -Path $Short -Target $Stage -ErrorAction Stop
+    $WixStage = $StageLink.FullName
+  }
   & $Wix build (Join-Path $Here "Glider.wxs") -arch x64 -ext $UiExt `
-    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" `
+    -d "Version=$Version" -d "StageDir=$WixStage" -d "LicenseRtf=$LicenseRtf" `
     -d "AssetsDir=$Assets" -d "ArtDir=$Out" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
   Pop-Location
+  # Non-recursive deletion removes only the junction we created.
+  if ($null -ne $StageLink) { [IO.Directory]::Delete($StageLink.FullName) }
 }
+
+# WiX can report an empty harvest with just a warning.
+& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") tables $Msi
+if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete" }
 
 $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Msi).Hash
 Write-Host "built $Msi"

@@ -2,7 +2,8 @@
 no name and no number of its own (a picture, a map, a canvas, a game).
 
 Each of about 84 squares has its quarters lettered: "53B" puts the mouse in
-the middle of one, which is enough for most things. For a smaller target the
+one, on the control there when that is clear (snap.py), and "53B top left"
+on one of nine points in it, about 25 pixels apart. For a smaller target the
 number alone opens its square, magnified by the client, as a grid of 9 by 9,
 and a second number puts the mouse within about 10 pixels of anywhere. No
 model is needed. Which numbers are on screen, and what a number means, is numbers.py's.
@@ -18,6 +19,9 @@ FINE = 9  # along each side of a square that opened
 # An opened square shows this much of its size beyond each edge: what the user
 # aims at may lie on the line between two squares.
 AROUND = 1 / 20
+
+# The nine points of a part, in reading order.
+SPOTS = ("top left", "top", "top right", "left", "middle", "right", "bottom left", "bottom", "bottom right")
 
 Box = tuple[float, float, float, float]  # left, top, width, height in frame px
 
@@ -46,10 +50,17 @@ class Grid:
         return Grid(self.size, (left, top, right - left, bottom - top), FINE, FINE, self)
 
 
-def quarter(cell: Box, i: int) -> tuple[int, int]:
-    """The middle of a square's quarter: 0 to 3, in reading order."""
+def quarter(cell: Box, i: int) -> Box:
+    """A square's quarter: 0 to 3, in reading order."""
     x, y, w, h = cell
-    return int(x + w * (0.25 + i % 2 / 2)), int(y + h * (0.25 + i // 2 / 2))
+    return x + w / 2 * (i % 2), y + h / 2 * (i // 2), w / 2, h / 2
+
+
+def spot(part: Box, name: str = "middle") -> tuple[int, int]:
+    """One of a part's nine points: the middle of that ninth of it."""
+    x, y, w, h = part
+    down, right = divmod(SPOTS.index(name), 3)
+    return int(x + w * (2 * right + 1) / 6), int(y + h * (2 * down + 1) / 6)
 
 
 def whole(size: tuple[int, int]) -> Grid:

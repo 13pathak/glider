@@ -65,6 +65,9 @@ pub struct SessionCreate {
     pub platform: Option<Platform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
+    /// Numbers stay on every control while Live runs; absent: they do not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_numbers: Option<bool>,
     /// careful, quick_typing, fast_model or offline; absent: careful.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safety_check: Option<String>,
@@ -287,6 +290,10 @@ pub struct AxResult {
     pub spots: Option<Vec<Vec<[i64; 4]>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_screen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<[i64; 4]>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -603,6 +610,13 @@ pub struct LiveActivity {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<bool>,
+}
+
+/// The user changed a setting by voice: the client keeps it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsChanged {
+    pub keep_numbers: bool,
 }
 
 /// One brain envelope as JSON text: brain frames always carry id, session and ts.

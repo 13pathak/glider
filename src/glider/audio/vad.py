@@ -49,6 +49,7 @@ class EnergyVAD:
     noise_steady_db: float = 6.0  # and within this range of levels the whole time
     max_utterance_s: float = 20.0
     noise_db: float = -60.0
+    pre_roll_ms: int = 0  # 0 keeps the original ten chunks
     _voiced_samples: int = 0
     _silent_samples: int = 0
     _steady_samples: int = 0  # how long the sound has been steady and quiet
@@ -78,6 +79,10 @@ class EnergyVAD:
         out: list[VADEvent] = []
         if not self._active:
             self._pre = (self._pre + [pcm])[-10:]
+            if self.pre_roll_ms:
+                # Store a duration, independent of packet size. The first
+                # chunk of each new phrase must include the lead-in.
+                self._pre = [b"".join(self._pre)[-int(self.rate * self.pre_roll_ms / 1000) * 2 :]]
             self._voiced_samples = self._voiced_samples + samples if voiced else 0
             self._peak_db = max(self._peak_db, db) if voiced else -120.0
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
@@ -90,6 +95,11 @@ class EnergyVAD:
         self._buf.extend(pcm)
         if voiced:
             self._peak_db = max(self._peak_db, db)
+        elif self.noise_db + self.margin_db > self.min_db and db <= self.min_db - self.margin_db:
+            # The fan stopped. Its old threshold may have counted a soft
+            # syllable as silence. Count from the return to a quiet room.
+            self.noise_db = self.min_db - self.margin_db
+            self._silent_samples = 0
         self._silent_samples = 0 if voiced else self._silent_samples + samples
         self._steady(db, voiced, samples)
         if emit_speech:
@@ -112,9 +122,27 @@ class EnergyVAD:
             self._pre = []
         return out
 
+    @property
+    def utterance_s(self) -> float:
+        """Length of the open recording without copying its samples."""
+        return len(self._buf) / 2 / self.rate if self._active else 0.0
+
+    def discard_until_end(self) -> None:
+        """Forget the pre-roll. Drain speech already starting, even if it
+        hasn't reached start_ms. The caller drops the corresponding end."""
+        self._pre.clear()
+        if self._voiced_samples and not self._active:
+            self._active = True
+            self._silent_samples = self._steady_samples = 0
+
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""
         return bytes(self._buf) if self._active else b""
+
+    @property
+    def silent_ms(self) -> float:
+        """How long the open utterance has been silent; 0 between utterances."""
+        return self._silent_samples * 1000 / self.rate if self._active else 0.0
 
     def _steady(self, db: float, voiced: bool, samples: int) -> None:
         """Track the run of quiet, steady sound (see the module doc). Silence

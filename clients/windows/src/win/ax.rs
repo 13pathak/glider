@@ -57,7 +57,7 @@ const _: () = {
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
-const MAX_NODES: usize = 3000;
+const MAX_NODES: usize = 30_000;
 const MAX_DEPTH: usize = 40;
 
 /// Bounds of one text lookup: pieces of the page read, places reported.

@@ -2,6 +2,8 @@
 //! like. Pure; `win::numbers` shows all of them in one click-through window
 //! that screen capture leaves out. What a number stands for is the brain's to
 //! know.
+//!
+//! The numbers that stay on screen all the time (a setting) are in `tags`.
 
 use glider_client_core::session::NumberMark;
 
@@ -12,7 +14,7 @@ pub struct Badge {
     pub rect: [i32; 4],
 }
 
-fn apart(a: [i32; 4], b: [i32; 4]) -> bool {
+pub(crate) fn apart(a: [i32; 4], b: [i32; 4]) -> bool {
     a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
 }
 
@@ -162,7 +164,7 @@ pub fn grid(
 }
 
 /// Lay a colour over a premultiplied BGRA pixel.
-fn over(px: &mut [u8], colour: [f64; 3], alpha: f64) {
+pub(crate) fn over(px: &mut [u8], colour: [f64; 3], alpha: f64) {
     for c in 0..3 {
         px[c] = (colour[c] * alpha + px[c] as f64 * (1.0 - alpha)).round() as u8;
     }
@@ -216,26 +218,36 @@ pub fn paint_lines(px: &mut [u8], grid: &Grid, scale: f64) {
     }
 }
 
-const FILL: [f64; 3] = [51.0, 98.0, 255.0]; // Glider's orange, BGR
+pub(crate) const FILL: [f64; 3] = [51.0, 98.0, 255.0]; // Glider's orange, BGR
 const EDGE: [f64; 3] = [255.0, 255.0, 255.0];
 const INK: [f64; 3] = [25.0, 25.0, 25.0];
 
 /// Paint the badges' boxes (no text) over premultiplied BGRA, top-down.
 /// Returns which pixels are fully opaque: GDI's text clears their alpha.
 pub fn paint_numbers(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64) -> Vec<bool> {
-    paint_on(px, badges, area, scale, [FILL, EDGE])
+    let mut opaque: Vec<bool> = px.chunks_exact(4).map(|p| p[3] == 255).collect();
+    paint_on(px, badges, area, scale, [FILL, EDGE], &mut opaque);
+    opaque
 }
 
 /// Paint a grid's letters, white, and its numbers over `px`.
 pub fn paint_grid(px: &mut [u8], grid: &Grid, scale: f64) -> Vec<bool> {
-    paint_on(px, &grid.letters, grid.area, scale, [EDGE, INK]);
+    let mut opaque = vec![false; px.len() / 4];
+    paint_on(px, &grid.letters, grid.area, scale, [EDGE, INK], &mut opaque);
     paint_numbers(px, &grid.badges, grid.area, scale)
 }
 
-/// Paint boxes in these colours: inside and edge.
-fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64, [fill, rim]: [[f64; 3]; 2]) -> Vec<bool> {
+/// Paint boxes in these colours: inside and edge. Notes the pixels they cover
+/// fully.
+pub(crate) fn paint_on(
+    px: &mut [u8],
+    badges: &[Badge],
+    area: [i32; 4],
+    scale: f64,
+    [fill, rim]: [[f64; 3]; 2],
+    opaque: &mut [bool],
+) {
     let (w, h) = (area[2], area[3]);
-    let mut opaque: Vec<bool> = px.chunks_exact(4).map(|p| p[3] == 255).collect();
     for b in badges {
         let [l, t, bw, bh] = b.rect;
         let radius = (4.0 * scale).min(bh as f64 / 2.0);
@@ -260,7 +272,6 @@ fn paint_on(px: &mut [u8], badges: &[Badge], area: [i32; 4], scale: f64, [fill, 
             }
         }
     }
-    opaque
 }
 
 #[cfg(test)]

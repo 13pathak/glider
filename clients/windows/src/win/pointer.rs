@@ -198,6 +198,13 @@ pub fn event(e: PointerEvent) {
         with(|p| p.status.answered());
         return super::numbers::show(marks, scale_at(at));
     }
+    if let PointerEvent::QuietNumbers(marks, wraps) = e {
+        let at = marks.first().map(|m| (m.x, m.y)).unwrap_or_default();
+        return super::numbers::show_quiet(&marks, &wraps, scale_at(at));
+    }
+    if let PointerEvent::Hearing(active) = &e {
+        super::numbers::hearing(*active);
+    }
     if let PointerEvent::Grid { cells, zoom, parts } = &e {
         let at = cells.first().map(|m| (m.x, m.y)).unwrap_or_default();
         with(|p| p.status.answered());
@@ -230,7 +237,10 @@ pub fn event(e: PointerEvent) {
                 super::ink::add(&shape, now, scale, p.hwnd);
             }
             PointerEvent::ClearShapes => super::ink::clear(),
-            PointerEvent::Numbers(_) | PointerEvent::Grid { .. } => {}
+            PointerEvent::Numbers(_)
+            | PointerEvent::QuietNumbers(..)
+            | PointerEvent::KeepNumbers(_)
+            | PointerEvent::Grid { .. } => {}
             PointerEvent::Said(text) => {
                 p.status.answered();
                 p.bubble = Bubble::new(&text, now);

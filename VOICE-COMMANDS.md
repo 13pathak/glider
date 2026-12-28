@@ -4,18 +4,77 @@ Glider understands ordinary requests, such as "open YouTube and search for
 rain sounds". The commands on this page are the special ones: short phrases
 that do one thing at once. They work while **Live voice** is on, on Windows.
 
-The commands in the tables are heard on your PC when a speech model is
-downloaded (`glider speech-model install parakeet:v3`), so they are quick, use
-no Gemini quota and work without internet. Without that model, Gemini hears
-them, which takes a little longer.
+With a speech model on your PC, Glider can recognize short commands while
+you pause. In Live, scrolling, the grid, the numbers and the next tab start
+in the first short pause after the words. If you go on, Glider goes along:
+"scroll down ... three posts" moves two more, and what you meant otherwise is
+taken back. A click, and anything else, waits for half a second of quiet, or
+in push to talk for you to release the talk keys. For dictation and
+open-ended requests it uses the full recording. Set `stt_early` to `off` to
+disable this head start.
+
+With an online Live connection, your voice and screen still go to the Live
+model. Without a downloaded speech model, Glider waits for the online model.
 
 Say a command by itself, then pause. You can say it in other words too: the
 ones here are examples.
+
+## Fast Voice
+
+Install a [local speech model](#faster-speech-recognition-on-windows).
+While Glider is idle, right-click its Windows tray icon and select **Fast
+Voice**. The check mark stays on between launches. Select it again to go
+back to standard timing. Fast Voice is off by default.
+
+- The tray starts its local server in the background and warms the installed
+  speech model with silence. It can keep about 800 MB in memory until you
+  quit or turn Fast Voice off. Warming needs no microphone or screen access.
+- Voice uses 20 ms packets. During Live, try saying “scroll down” three
+  times, pausing between commands. After two matching examples, the next
+  repetition can start after 180 ms of quiet. Scroll up, next or previous
+  tab, show grid and show numbers work the same way. The usual speech
+  model checks each match. If you continue, Glider adjusts or takes back
+  the early action. A wrong match can briefly move the page.
+- Glider can look up a browser or named control during the pause. A click
+  still waits for the end of the request and goes through the usual checks.
+  For push to talk, release **Ctrl+Shift+Space** as you finish speaking.
+  The keys must be released before Glider acts.
+- The short-command recognizer keeps sound features in memory for this
+  Live session only. “Forget my voice” clears these examples and the usual
+  learned phrases. Ending Live clears the examples. Fast Voice does not
+  change your online providers, shared content or confirmation settings.
+
+For a separately started brain, set `fast_voice = true` at the top level of
+your user config. For the complete tray experience use the menu, or set
+`GLIDER_FAST_VOICE=1` before starting the tray. An environment override
+locks the menu choice. Setting `stt_early = "off"` keeps warmup and smaller
+packets but disables recognition and actions during pauses.
 
 ## To stop
 
 - Say **"stop"**, or press **Esc twice**. Esc twice stops everything at once.
 - Moving the mouse or typing while Glider acts also takes over from it.
+
+## Faster speech recognition on Windows
+
+If you installed the MSI, check for Parakeet in PowerShell. Run the last
+line only if `parakeet:v3` is missing.
+
+```powershell
+$python = Join-Path $env:ProgramFiles "Glider\brain\python\python.exe"
+& $python -I -B -m glider.cli speech-model status
+& $python -I -B -m glider.cli speech-model install parakeet:v3
+```
+
+Restart Glider Tray after downloading the model. The first command can take
+longer while the model loads.
+
+- **Live voice** picks up a downloaded model automatically. Keep your
+  existing speech-to-text setting if you use an online Live model.
+- **Local push to talk** uses Parakeet when you set `stt = "parakeet:v3"`
+  at the top level of `%USERPROFILE%\.config\glider\config.toml` and restart
+  the tray. This setting keeps microphone audio local and disables online
+  Live voice. Hold **Ctrl+Shift+Space** to speak and release to act.
 
 ## Scrolling
 
@@ -25,10 +84,19 @@ ones here are examples.
 | "Scroll down a little" | A small step. |
 | "Scroll down three posts" | Several at once, up to 10. |
 | "Next post", "previous post" | One post on or back. |
+| "Scroll the page", "scroll the page up" | The page itself, when your mouse is on something else that scrolls. |
 | "Scroll to the top", "go to the bottom" | The start or the end of the page. |
 
 Right after a scroll, "next", "more" or "again" does the same once more, "a bit
 more" goes a small step on, and "up" or "down" is enough for the other way.
+
+### Scroll inside a pop-up or a side panel
+
+On Windows, "scroll down" moves what your mouse is on. Point anywhere at the
+pop-up, by hand or with "show grid" and "53 A", and say "scroll down" or "keep
+scrolling". You do not need its scroll bar. At its end the page behind it
+stays where it is. After Glider clicks a button or a link by its name or
+number, "scroll down" is about the page again.
 
 ### Keep scrolling
 
@@ -66,12 +134,32 @@ on" work here too.
 |---|---|
 | "Show numbers" | Every button, link and field gets a number. |
 | "Hide numbers" | They go away. |
+| "Always show numbers", "keep the numbers on screen" | They stay, small and faint, so "click 12" works at any time. "Hide numbers" turns this off. |
 
 | While numbers show, say | What happens |
 |---|---|
 | "Seven", "click seven" | Number 7 is clicked. |
 | "Right click seven", "double click seven" | The same with another click. |
 | "Cancel" | The numbers go away. |
+
+### Numbers that stay on screen
+
+Tick **Keep numbers on screen in Live** in **Settings**, or say "always show
+numbers". It is off until you do, and Glider remembers your choice.
+
+- The numbers are small, in a tint of the page's own colour, and sit just before
+  what they belong to, where the page is empty. They turn orange while you
+  speak and hide while you scroll.
+- In a browser only the page has them. Tabs, bookmarks and the browser's own
+  buttons keep theirs out of sight: "show numbers" shows them too. A person in
+  a post has one number, not one each for picture, name and handle.
+- A button keeps its number for as long as it is there. What scrolls into view
+  gets new ones.
+- Say "click" with the number: "click 115". A number alone may mean something
+  else then.
+- There are none over a full-screen video or game, or while Glider scrolls by
+  itself.
+- "Hide numbers" turns them off, and "always show numbers" on again.
 
 If a number lands on something like Send, Delete or Pay that you did not ask
 for, Glider asks you to say "one" first.
@@ -82,16 +170,21 @@ For places without a button: a picture, a map or a game.
 
 | Say | What happens |
 |---|---|
-| "Show grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
+| "Show grid", "open grid" | Numbered squares cover the screen, each with four lettered parts: A and B at the top, C and D at the bottom. |
 | "Hide grid" | They go away. |
+
+Where Glider finds no button, as in a picture, "click 53 A" clicks the middle
+of the part. A button on a line belongs to the part that holds most of it, or
+to both when they hold about as much.
 
 The grid leaves out a few numbers, such as 8 and 20, because they sound like
 others once a letter follows.
 
 | While the grid shows, say | What happens |
 |---|---|
-| "53 A" | The mouse goes to part A of square 53. |
-| "Click 53 A", "double click 53 A", "right click 53 A" | The mouse goes there and clicks. |
+| "53 A" | The mouse goes to part A of square 53, onto the button there. |
+| "Click 53 A", "double click 53 A", "right click 53 A" | The button in that part is clicked. If there are several, they get numbers: say one. |
+| "Click 53 A top left", "53 A bottom" | Exactly that point of the part, whatever is there: top left, top, top right, left, middle, right, bottom left, bottom or bottom right. |
 | "53 top left", "click 53 bottom right" | The same, if a letter is not understood. |
 | "Forty three" | For something tiny: that square opens, larger, with smaller squares in it. |
 | "Twenty five", in the opened square | The mouse goes there. |
@@ -106,6 +199,7 @@ others once a letter follows.
 | "Move cursor far left", "move cursor to the top right corner" | To an edge or a corner. |
 | "Move cursor to the center" | To the middle of the screen. |
 | "Move cursor down 200 pixels" | Exactly that far. |
+| "Click and drag down", "click and drag right 200 pixels" | It holds the button where the mouse is, moves and lets go: for a scroll bar or a slider. |
 | "Click here", "double click here", "right click here" | Clicks where the mouse is. |
 
 | Right after a move, say | What happens |
@@ -113,8 +207,9 @@ others once a letter follows.
 | "Left", "a bit more", "back" | It goes on from there. |
 | "Too far" | Half of the way back. |
 | "Click" | Clicks there. |
+| "Drag it down", "drag it up a little" | It drags from there. |
 
-## Browser tabs
+## Browser commands
 
 | Say, with a browser in front | What happens |
 |---|---|
@@ -122,6 +217,12 @@ others once a letter follows.
 | "Next tab", "previous tab", "tab three" | Goes to that tab. |
 | "Close this tab" | Closes the tab you see. With Never ask on, it does so at once. |
 | "Reopen the last tab" | Brings back the one you closed. |
+| "Go back", "go forward", "reload" | Navigates the current tab. |
+| "Open the find bar", "find on this page" | Opens the browser's find bar. |
+
+You can also type the navigation and find commands or use push to talk.
+When Windows omits the app name, Glider checks for a web page and an address
+bar outside it before using a shortcut.
 
 ## Desktops
 
@@ -140,10 +241,40 @@ For a part of a page, put the mouse where it starts and say "take a screenshot
 from here to", then the last few words you want. Both ends must be on the
 screen. Gemini finds the words, so this one needs internet.
 
+## Apps, keys and pages
+
+You can also type these, or say them with push to talk. In Live voice they go
+to the online model.
+
+| Say or type | What happens |
+|---|---|
+| "Open Notepad", "open youtube.com" | Opens an app, a folder or a website. |
+| "Type hello" | Types it where the text cursor is. |
+| "Press control S" | Presses those keys. |
+| "Zoom in", "zoom out" | Larger or smaller. |
+| "Undo" | Undoes the last thing. |
+
 ## Buttons by their name
+
+Try **"Click the Search button"** or **"Click the Help link"**. Say the word
+"button" or "link" for the fastest response in Live on Windows. Glider checks
+for a single enabled control on the page with that exact name and role.
+Ambiguous requests, sensitive actions and dialogs stay on the usual path.
 
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.
+
+## Teach it your voice
+
+| Say | What happens |
+|---|---|
+| "Learn my voice" | Glider names nine commands one by one. Say each as you always do. It takes about a minute, and "cancel" ends it. |
+| "Forget my voice" | What it learned is deleted. |
+
+Your PC may write your "show grid" as "sugar grid". Glider then remembers that
+this is how you say it, after it heard it twice. It also learns by itself, when Gemini has understood
+the same words twice. It learns only these nine commands, never a click, and
+the list stays on your PC (`voice-learned.json` in the `.glider` folder).
 
 ## When Glider gets it wrong
 

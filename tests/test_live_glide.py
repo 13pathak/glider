@@ -166,6 +166,27 @@ def test_faster_and_slower(monkeypatch):
     live(check)
 
 
+def test_the_model_changes_the_pace_once_for_one_request(monkeypatch):
+    async def check(s, agent):
+        on(monkeypatch, s, agent, Site())
+        agent.ear = None
+        says(agent, "keep scrolling")
+        assert (await agent.tool_act(["keep scrolling down"]))["ok"] and agent.glide.pace == 0
+        says(agent, "faster")
+        assert not (await agent.tool_act(["scroll faster"])).get("repeat")
+        for _ in range(9):
+            assert (await agent.tool_act(["scroll faster"]))["repeat"]
+        assert agent.glide.pace == 1
+        says(agent, "slower")
+        assert (await agent.tool_act(["scroll slower"]))["ok"] and agent.glide.pace == 0
+        says(agent, "keep scrolling slowly")
+        for _ in range(3):
+            assert (await agent.tool_act(["keep scrolling slowly"]))["ok"]
+        assert agent.glide.pace == -1
+
+    live(check)
+
+
 def test_a_feed_stops_at_each_post_until_its_end(monkeypatch):
     async def check(s, agent):
         site = Site(POSTS, 66)
@@ -395,31 +416,46 @@ def agent_show():
 
 
 # ------------------------------------------------------------------ the list
-def test_every_command_on_the_list_is_understood():
-    """VOICE-COMMANDS.md, for users: what its tables say must work as said."""
+def _listed(name):
+    """(table heading, phrase) for each command in a file's tables."""
     import re
     from pathlib import Path
 
-    from glider.live import cursor, desktops, numbers, shot, tabs
-    from glider.live.cursor import Ask as Move
-
-    text = (Path(__file__).parent.parent / "VOICE-COMMANDS.md").read_text(encoding="utf-8")
-    heads, seen = "", 0
+    text = (Path(__file__).parent.parent / name).read_text(encoding="utf-8")
+    heads = ""
     for row in re.findall(r"^\| (.+?) \|", text, re.M):
         if '"' not in row:
             heads = row
-            continue
-        for said in re.findall(r'"([^"]+)"', row):
-            seen += 1
-            if "it moves" in heads:
-                known = command(said, on=True)
-            elif "numbers show" in heads or "grid shows" in heads:
-                known = numbers.command(said, shown=True, grid="grid" in heads)
-            elif "Right after a move" in heads:
-                known = cursor.command(said, Move(1, 0)) or cursor.click(said, moved=True)
-            else:
-                known = command(said) or numbers.command(said, shown=False) or scroll.command(said)
-                known = known or desktops.command(said) or tabs.command(said) or shot.command(said)
-                known = known or cursor.click(said) or cursor.command(said)
-            assert known is not None, (heads, said)
+        yield from ((heads, said) for said in re.findall(r'"([^"]+)"', row))
+
+
+@pytest.mark.parametrize("name", ["README.md", "VOICE-COMMANDS.md"])
+def test_every_command_on_the_list_is_understood(name):
+    """For users: what the tables say must work as said."""
+    from glider import instant
+    from glider.live import cursor, desktops, learned, numbers, shot, tabs
+    from glider.live.cursor import Ask as Move
+
+    seen = 0
+    for heads, said in _listed(name):
+        seen += 1
+        if "it moves" in heads:
+            known = command(said, on=True)
+        elif "numbers show" in heads or "grid shows" in heads:
+            known = numbers.command(said, shown=True, grid="grid" in heads)
+        elif "Right after a move" in heads:
+            known = cursor.command(said, Move(1, 0)) or cursor.click(said, moved=True)
+        elif "or type" in heads:
+            known = instant.match(said, platform="windows", app="chrome.exe")
+        else:
+            known = command(said) or numbers.command(said, shown=False) or scroll.command(said)
+            known = known or desktops.command(said) or tabs.command(said) or shot.command(said)
+            known = known or cursor.click(said) or cursor.command(said) or learned.command(said)
+        assert known is not None, (heads, said)
     assert seen > 40
+
+
+def test_the_readme_lists_every_command():
+    front = {said.casefold() for _, said in _listed("README.md")}
+    guide = {said.casefold() for _, said in _listed("VOICE-COMMANDS.md")}
+    assert guide == front

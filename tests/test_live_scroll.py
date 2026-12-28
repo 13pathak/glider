@@ -22,7 +22,7 @@ from glider.live.scroll import Ask, Scroller, command, view
         ("scroll down two posts", Ask("down", 2)), ("scroll down 3 times", Ask("down", 3)),
         ("go to the next post", Ask("down")), ("previous tweet", Ask("up")), ("skip to the next article", Ask("down")),
         ("scroll down to the next post please", Ask("down")), ("scroll all the way up to the top", Ask("top")),
-        ("go to the bottom of the page", Ask("end")),
+        ("go to the bottom of the page", Ask("end", page=True)),
     ],
 )  # fmt: skip
 def test_a_scroll_is_asked_for_in_many_ways(said, ask):

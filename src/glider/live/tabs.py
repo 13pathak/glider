@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .. import instant
 from .numbers import WORDS
 
 _POLITE = re.compile(r"^(?:(?:please|glider|hey|now|ok|okay|and|just|can you|could you) )+|(?: (?:please|now))+$")
@@ -26,7 +27,7 @@ _KEYS = {"new": "ctrl+t", "close": "ctrl+w", "next": "ctrl+tab", "previous": "ct
 
 @dataclass(frozen=True)
 class Ask:
-    kind: str  # new | close | next | previous | reopen | nth
+    kind: str  # new | close | next | previous | reopen | nth | navigation
     keys: str
 
     @property
@@ -42,4 +43,6 @@ def command(text: str) -> Ask | None:
             return Ask(kind, _KEYS[kind])
     if m := _NTH.fullmatch(t):
         return Ask("nth", f"ctrl+{WORDS.get(m['n']) or int(m['n'])}")
+    if shortcut := instant.browser_shortcut(text):
+        return Ask("navigation", "+".join(shortcut.keys).replace("control+", "ctrl+"))
     return None

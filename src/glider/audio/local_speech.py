@@ -382,10 +382,13 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
-def preload(spec: str) -> None:
+def preload(spec: str, *, prime: bool = False) -> None:
     """Load the model in the background, so the first request does not wait."""
     if problem(spec) is None:
-        threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
+        # A silent inference also initializes the runtime's first-use kernels.
+        # Never open a recording device to warm a model.
+        pcm = bytes(RATE) if prime else None
+        threading.Thread(target=_run, args=(spec, pcm), name="speech-model", daemon=True).start()
 
 
 def release() -> None:
