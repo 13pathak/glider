@@ -23,6 +23,8 @@ from glider.live.scroll import Ask, Scroller, command, view
         ("go to the next post", Ask("down")), ("previous tweet", Ask("up")), ("skip to the next article", Ask("down")),
         ("scroll down to the next post please", Ask("down")), ("scroll all the way up to the top", Ask("top")),
         ("go to the bottom of the page", Ask("end", page=True)),
+        ("Stroll down.", Ask("down")), ("Stroll up.", Ask("up")),
+        ("Scroll just a little bit down.", Ask("down", little=True)), ("scroll a bit up", Ask("up", little=True)),
     ],
 )  # fmt: skip
 def test_a_scroll_is_asked_for_in_many_ways(said, ask):
@@ -31,9 +33,11 @@ def test_a_scroll_is_asked_for_in_many_ways(said, ask):
 
 def test_other_words_are_the_models():
     for said in ("scroll down and open the first one", "scroll the panel on the left", "keep scrolling", "go on",
-                 "go to the next tab", "go back", "go home", "next page", "next", "again", "move on"):  # fmt: skip
+                 "go to the next tab", "go back", "go home", "next page", "next", "again", "move on",
+                 "stroll", "stroll on", "go for a stroll", "just a little bit down", "a little bit down the road"):  # fmt: skip
         assert command(said) is None, said
     assert command("next", "down") == command("again", "down") == Ask("down")  # right after a scroll
+    assert command("Just a little bit down.", "up") == Ask("down", little=True)
     assert command("one more", "up") == Ask("up") and command("next tab", "down") is None
 
 

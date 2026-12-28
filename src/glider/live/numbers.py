@@ -126,7 +126,7 @@ _PART = re.compile(
     rf"(?:(?P<n>.*?\d) ?(?P<digit>[a-d])|(?P<said>.+?) (?P<part>{'|'.join(_BY_NAME)})(?: (?:part|corner))?){_SPOT}"
 )
 _PICK = re.compile(
-    r"(?:(double[ -]?click|right[ -]?click|click|clip|flick|press|tap|open|select|choose|pick|say)(?: on)? )?"
+    r"(?:(double[ -]?click|right[ -]?click|click|clip|flick|take|press|tap|open|select|choose|pick|say)(?: on)? )?"
     r"(?:the )?(?:number |no\.? |option |#)?(.+)"
 )
 
@@ -175,6 +175,7 @@ def meant(n: int) -> int:
 # With numbers on screen all the time a verb is needed, and these say more
 # than a number: "press 5" is a key, "say 5" a word.
 _NOT_A_CLICK = ("", "press", "say")
+_TAKES = 21  # "take one fifty six" is how "click 156" was heard; "take five" is a rest
 _UNSURE_SOUNDS = _SOUNDS.keys() - {"to", "too", "for", "ate"}
 
 
@@ -225,7 +226,7 @@ def command(text: str, shown: bool = True, grid: bool = False, always: bool = Fa
             return None
         part = _BY_NAME[part]
     n = value(number, spoken=not part, digits="number" in t)
-    if n is None or not 0 < n <= MAX_NUMBER:
+    if n is None or not 0 < n <= MAX_NUMBER or always and said == "take" and n < _TAKES:
         return None
     verb = {"d": "double", "r": "rightclick"}.get(said[:1], "click")
     return Command("pick", meant(n), verb, clicks=clicks, part=part, spot=spot, raw=n)

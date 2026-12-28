@@ -126,3 +126,43 @@ def test_no_desktops_off_windows():
         assert not s.ran
 
     live(check)
+
+
+def test_desktop_two_is_understood_as_it_is_heard():
+    for said in ("Move to desktop too.", "to desktop tool.", "to desktop 2"):
+        assert command(said) == Ask(2), said
+    for said in ("my desktop too", "desktop too", "desktop tool", "I use the desktop too", "to desktop"):
+        assert command(said) is None, said
+
+
+def test_ways_to_ask_for_the_start_menu():
+    for said in ("Windows button", "Click Windows step button.", "click the Windows button", "press the Windows key",
+                 "open the start menu please"):  # fmt: skip
+        assert command(said) == Ask("start"), said
+    for said in ("click Windows", "windows", "start", "click the start button", "close the window", "menu"):
+        assert command(said) is None, said
+    for by_model in ('click @"Windows button"', "press win", "desktop start"):
+        assert line(by_model) == Ask("start"), by_model
+    assert line("press win+r") is None and line('click @"Start button"') is None
+
+
+def test_the_start_menu_is_opened_once(monkeypatch):
+    async def check(s, agent):
+        screens(monkeypatch, s, 2)
+        agent.ear = SimpleNamespace(started_t=s.clock.now())
+        await agent._heard_here("Windows button", s.clock.now())
+        assert s.ran == ["press win"]
+        for late in ('click @"Windows button"', "press win"):  # again would close it
+            assert (await agent.tool_act([late]))["note"] == EAR_DID
+        assert len(s.ran) == 1
+
+    live(check)
+
+    async def by_model(s, agent):
+        screens(monkeypatch, s, 2)
+        began = s.clock.now() - 1
+        assert (await agent.tool_act(['click @"Windows button"']))["ok"]
+        await agent._heard_here("Windows button", began)
+        assert s.ran == ["press win"]
+
+    live(by_model)

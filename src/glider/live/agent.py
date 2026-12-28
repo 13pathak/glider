@@ -49,7 +49,7 @@ from .tags import Tags
 
 DESKTOP_HELP = (
     """
-Windows desktops ("switch desktop", "next desktop", "desktop 2") are not browser tabs: act(["desktop switch"]), act(["desktop next"]), act(["desktop previous"]) or act(["desktop 2"]), never ctrl+tab or win keys.
+Windows desktops ("switch desktop", "next desktop", "desktop 2") are not browser tabs: act(["desktop switch"]), act(["desktop next"]), act(["desktop previous"]) or act(["desktop 2"]), never ctrl+tab or win keys. The Start menu or the Windows button: act(["press win"]).
 """
     if sys.platform == "win32"
     else ""
@@ -1852,9 +1852,14 @@ class LiveAgent:
         return f"{line} (ok)"
 
     async def _desktop(self, ask: desktops.Ask) -> str:
-        """Switch Windows' desktop and look whether it did. The caller holds
-        the acting turn."""
+        """Switch Windows' desktop and look whether it did, or open its Start
+        menu. The caller holds the acting turn."""
         line = f"desktop {ask.to}"
+        if ask.to == desktops.START:
+            await self.hide_numbers()
+            out = await self.s.live_act(["press win"])
+            self.last_act_t = self._moved_t = self.s.clock.now()
+            return status if act_failed(status := out[-1] if out else "no result") else f"{line} (ok)"
         at = desktops.where()
         n = desktops.steps(ask, at)
         if isinstance(n, str):

@@ -13,12 +13,17 @@ from .. import instant
 from .numbers import WORDS
 
 _POLITE = re.compile(r"^(?:(?:please|glider|hey|now|ok|okay|and|just|can you|could you) )+|(?: (?:please|now))+$")
+# "Open the tab in the left": the one beside this one.
+_SIDE = (
+    r"(?:go|switch|move|open)(?: to)? (?:the )?"
+    r"(?:tab (?:(?:in|on|to|at) (?:the |my )?|next to (?:the )?){0}(?: side)?|{0} tab)"
+)
 _THIS = r"(?:(?:the|this|that|my) )?(?:current )?"
 _KINDS = {
     "new": r"(?:(?:open|make|start) )?(?:a |another )?new tab|open (?:a|another) tab",
     "close": rf"close {_THIS}tab",
-    "next": r"(?:(?:go|switch|move) to )?(?:the )?next tab",
-    "previous": r"(?:(?:go|switch|move)(?: back)? to )?(?:the )?prev(?:ious)? tab",
+    "next": r"(?:(?:go|switch|move) to )?(?:the )?next tab|" + _SIDE.format("right"),
+    "previous": r"(?:(?:go|switch|move)(?: back)? to )?(?:the )?prev(?:ious)? tab|" + _SIDE.format("left"),
     "reopen": r"(?:reopen|restore|bring back) (?:the |that |my )?(?:last |closed |last closed )?tab",
 }
 _NTH = re.compile(rf"(?:(?:go|switch|move) to )?(?:the )?tab (?:number )?(?P<n>[1-8]|{'|'.join(list(WORDS)[:8])})")

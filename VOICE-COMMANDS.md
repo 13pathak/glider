@@ -230,6 +230,7 @@ bar outside it before using a shortcut.
 |---|---|
 | "Switch desktop", "next desktop", "previous desktop" | Changes the Windows desktop. |
 | "Desktop two" | Goes to that one. |
+| "Start menu", "click the Windows button" | Opens the Windows Start menu. |
 
 ## Screenshots
 

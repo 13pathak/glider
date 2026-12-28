@@ -59,7 +59,7 @@ _THING = r"(?:posts?|tweets?|articles?|stor(?:y|ies)|videos?|items?|ones?|times?
 _LITTLE = r"(?:(?:just )?a (?:little|tiny|bit)(?: bit)?(?: more)?|slightly|a smidge)"
 _PAGE = r"the (?:main |whole )?(?:page|article)"
 _SCROLL = re.compile(
-    rf"{_POLITE}(?:scroll|go|move|page)(?: (?P<page>{_PAGE})| it)? ?(?P<way>down|up|further|on)?"
+    rf"{_POLITE}(?:s[ct]roll|go|move|page)(?: (?P<page>{_PAGE})| it)? ?(?P<way>down|up|further|on)?"
     rf"(?: (?:on )?(?P<page2>{_PAGE}))?"
     rf"(?: (?P<little>{_LITTLE}))?(?: (?:by )?{_N}(?: {_THING})?)?(?: (?P<little2>{_LITTLE}))?"
     r"(?: to (?:the )?(?P<to>next|previous|last) (?:post|tweet|article|story|video|item|one))?(?: please| now| again)?"
@@ -77,6 +77,7 @@ _AGAIN = re.compile(
     rf"{_POLITE}(?:next(?: one)?|again|once more|one more|more|further|(?:scroll|go) (?:more|further|again)"
     rf"|(?P<way>up|down)|(?P<little>{_LITTLE}))(?: please)?"
 )
+_LITTLE_FIRST = re.compile(rf"{_POLITE}(?P<scroll>scroll )?{_LITTLE} (?P<way>up|down)(?: please)?")
 _MORE = re.compile(
     rf"({_POLITE}(?:scroll|go) (?:up|down)) (?:once more|one more|some more|more|again|further)(?: please)?"
 )
@@ -109,6 +110,8 @@ def command(text: str, last: str | None = None) -> Ask | None:
         up = m["way"] == "up" or m["to"] in ("previous", "last")
         page = bool(m["page"] or m["page2"])
         return Ask("up" if up else "down", _count(m["n"]), bool(m["little"] or m["little2"]), page)
+    if (m := _LITTLE_FIRST.fullmatch(t)) and (m["scroll"] or last):
+        return Ask(m["way"], little=True)  # "scroll just a little bit down"
     if last in ("down", "up") and (m := _AGAIN.fullmatch(t)):
         return Ask(m["way"] or last, 1, bool(m["little"]))
     return None

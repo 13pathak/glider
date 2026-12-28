@@ -57,6 +57,27 @@ def test_commands_and_mishearings_are_kept(said):
     assert spoken(said) == (said, "")
 
 
+@pytest.mark.parametrize("said, n", [("यह एक परीक्षण है।", 4), ("OK, это проверка", 3), ("네.", 1)])
+def test_talk_in_another_script_is_counted_not_kept(said, n):
+    assert spoken(said) == (f"[{n} word{'' if n == 1 else 's'}]", "talk")
+    assert spoken("ouvre un café à côté") == ("ouvre un café à côté", "")
+
+
+def test_what_the_pc_made_of_that_talk_is_not_kept_either(tmp_path):
+    line = Timeline(tmp_path, SessionClock(), "s_1")
+    line.heard("Yeah, a park is nigh.", "pc", 10.0)
+    line.heard("यह एक परीक्षण है।", "live", 10.4)
+    line.heard("Show grid.", "pc", 12.0, known=True)
+    line.heard("So good.", "pc", 20.0)
+    kept = [r["text"] for r in lines(line.rotate()) if r["type"] == "heard"]
+    assert kept == ["[5 words]", "[4 words]", "Show grid.", "So good."]
+
+
+def test_dictation_in_another_script_still_covers_what_follows():
+    assert spoken("type यह एक परीक्षण है") == ("[5 words]", "dictation")
+    assert spoken("my password is यह")[1] == "secret"
+
+
 def test_addresses_long_numbers_and_keys_are_not_kept():
     assert spoken("it is ann at example dot com")[0].endswith("[email]")
     assert spoken("ann@example.com")[0] == "[email]"

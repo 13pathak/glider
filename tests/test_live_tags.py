@@ -42,10 +42,29 @@ def test_ways_to_turn_them_off():
 
 
 def test_only_a_click_is_about_numbers_that_are_always_there():
-    for said, n in (("click 115", 115), ("Click one fifteen.", 115), ("tap 12", 12), ("number seven", 7)):
+    for said, n in (
+        ("click 115", 115),
+        ("Click one fifteen.", 115),
+        ("tap 12", 12),
+        ("number seven", 7),
+        ("Take one fifty six.", 156),
+        ("take one hundred fifteen", 115),
+    ):
         assert command(said, always=True) == Command("pick", n), said
     assert command("double click 3", always=True).verb == "double"
-    for said in ("seven", "115", "press 5", "say five", "to", "click free", "flick won"):
+    for said in (
+        "seven",
+        "115",
+        "press 5",
+        "say five",
+        "to",
+        "click free",
+        "flick won",
+        "take five",
+        "take two",
+        "take a break",
+        "it takes fifty six",
+    ):
         assert command(said, always=True) is None, said
     assert has("could you click one fifteen for me", 115) and has("click 150", 115) and has("the twelfth, 12", 12)
     assert not has("click the reply button", 1) and not has("click 11", 1)

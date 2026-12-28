@@ -14,6 +14,8 @@ What never gets in, however the rest of Glider changes:
   utterance is cut after such a verb, and `clean` looks at the whole part
   again before it is sealed: words around a `type` step keep only the names of
   ordinary controls and commands (`VOCABULARY`), the rest is counted.
+- Talk in the room. Commands are English: what is written in another script was
+  said to somebody else, and is counted only, with what the PC made of it.
 
 A part is written as `<name>.raw` while its session runs and becomes
 `<name>.jsonl` when it is sealed. Only sealed parts are ever sent.
@@ -25,6 +27,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -230,14 +233,21 @@ def _long_numbers(text: str) -> str:
 
 def spoken(text: str) -> tuple[str, str]:
     """An utterance as it may be written down, and what it was cut for:
-    "dictation", "secret" or ""."""
+    "dictation", "secret", "talk" or ""."""
     text = " ".join(redact(text[: MAX_HEARD * 4]).split())
+    other = _count(len(text.split())) if _other_script(text) else ""
     if _SECRET.search(text):
-        return hidden(text), "secret"
+        return other or hidden(text), "secret"
     why = ""
     if m := _DICTATION.search(text):
         text, why = f"{text[: m.end()].rstrip()} {hidden(text[m.end() :])}", "dictation"
+    if other:
+        return other, why or "talk"
     return _long_numbers(_SPOKEN_EMAIL.sub("[email]", text))[:MAX_HEARD], why
+
+
+def _other_script(text: str) -> bool:
+    return any(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in text)
 
 
 WRONG = re.compile(
@@ -273,7 +283,8 @@ def clean(records: list[dict]) -> list[dict]:
     recs = [r for r in records if r["type"] != "heard" or r.get("by") != "live" or whole[r["t"]] == id(r)]
     recs.sort(key=lambda r: r["t"])
     heard = [r for r in recs if r["type"] == "heard"]
-    cuts = [(r["t"], r["cut"]) for r in heard if r.get("cut")]
+    cuts = [(r["t"], r["cut"]) for r in heard if r.get("cut") and r["cut"] != "talk"]
+    talk = [r["t"] for r in heard if r.get("cut") == "talk"]
     typing = [r["t"] for r in recs if _types(r)]
     commands = [r["t"] for r in heard if r.get("known")]
     ended = any(r["type"] == "end" for r in recs)
@@ -290,7 +301,7 @@ def clean(records: list[dict]) -> list[dict]:
             continue
         t, text, known = r["t"], r["text"], bool(r.get("known"))
         secret = any(why == "secret" and (abs(t - c) <= NEAR_S or c < t <= c + DICTATING_S) for c, why in cuts)
-        if secret:
+        if secret or not known and any(abs(t - c) <= NEAR_S for c in talk):
             text = hidden(text)
         elif not known:
             twin = not r.get("cut") and any(abs(t - c) <= NEAR_S for c, _ in cuts)

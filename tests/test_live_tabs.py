@@ -22,6 +22,8 @@ from glider.live.scroll import Ask
         ("New tab.", "ctrl+t"), ("open a new tab please", "ctrl+t"), ("Close this tab.", "ctrl+w"),
         ("close the current tab", "ctrl+w"), ("Next tab", "ctrl+tab"), ("go to the previous tab", "ctrl+shift+tab"),
         ("Reopen the last closed tab", "ctrl+shift+t"), ("tab three", "ctrl+3"), ("switch to tab number 2", "ctrl+2"),
+        ("Open the tab in the left.", "ctrl+shift+tab"), ("Move to tab in the left", "ctrl+shift+tab"),
+        ("open the tab next to left", "ctrl+shift+tab"), ("go to the tab on the right side", "ctrl+tab"),
     ],
 )  # fmt: skip
 def test_tabs_are_understood(said, keys):
@@ -30,7 +32,8 @@ def test_tabs_are_understood(said, keys):
 
 def test_other_words_close_no_tab():
     for said in ("close the tab with the video", "close all tabs", "close the other tabs", "don't close this tab",
-                 "close", "close it", "close this", "close the window", "next", "new tab and go to x.com", "tab", "tab 12"):  # fmt: skip
+                 "close", "close it", "close this", "close the window", "next", "new tab and go to x.com", "tab", "tab 12",
+                 "close the tab on the right", "the tab on the left", "open the tab on the left of the video"):  # fmt: skip
         assert tabs.command(said) is None, said
 
 

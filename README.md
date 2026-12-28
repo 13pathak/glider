@@ -154,6 +154,7 @@ Say **"stop"** or press **Esc twice**.
 | "Go back", "go forward", "reload" | Navigates the current browser tab. |
 | "Open the find bar", "find on this page" | Opens the browser's find bar. |
 | "Switch desktop", "next desktop", "previous desktop", "desktop two" | Changes the Windows desktop. |
+| "Start menu", "click the Windows button" | Opens the Windows Start menu. |
 | "Take a screenshot" | Saves the whole screen in Pictures > Screenshots and copies it. |
 
 For a part of a page, put the mouse where it starts and say "take a screenshot

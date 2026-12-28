@@ -1,4 +1,6 @@
 """Windows' virtual desktops: "switch desktop", "next desktop", "desktop 2".
+And its Start menu, which is in no window: a search for a control named
+"Windows button" finds none.
 
 Understood here, without the model: on 22 Dec 2026 it pressed ctrl+tab (the
 browser's next tab) or nothing. Windows keeps which desktop shows, and how many
@@ -18,26 +20,36 @@ _ORDER = {w: i + 1 for i, w in enumerate("first second third fourth fifth sixth 
 _N = "|".join([*list(WORDS)[:9], r"[1-9]"])
 _ASK = re.compile(
     r"(?:(?:please|glider|now|ok|okay),? )*"
-    r"(?P<verb>(?:swi(?:tch(?:ed)?|t|ch)|change|go|move|jump|take me|swap)(?: back| over)?(?: to)? )?"
+    r"(?P<verb>(?:swi(?:tch(?:ed)?|t|ch)|change|go|move|jump|take me|swap)(?: back| over)?(?: to)? |to )?"
     r"(?:the |my |another |a different )?"
     rf"(?P<which>next|previous|prev|last|other|left|right|{'|'.join(_ORDER)})? ?"
-    rf"(?:virtual )?desktops?(?: (?:number )?(?P<n>{_N}))?(?: please)?"
+    rf"(?:virtual )?desktops?(?: (?:number )?(?P<n>{_N}|too|tool))?(?: please)?"
 )
-_LINE = re.compile(rf"desktop (next|previous|switch|{_N})", re.I)
-NEXT, PREVIOUS, SWITCH = "next", "previous", "switch"
+_LINE = re.compile(rf"desktop (next|previous|switch|start|{_N})", re.I)
+NEXT, PREVIOUS, SWITCH, START = "next", "previous", "switch", "start"
+# "Step" is how "start" was heard. "Start button" alone may be one on a page.
+_MENU = r"windows(?: (?:start|step))? (?:button|key|menu|icon|logo)|start menu"
+_START = re.compile(
+    rf"(?:(?:please|glider|now|ok|okay),? )*(?:(?:click|press|open|show|tap|hit)(?: on)? )?(?:the )?(?:{_MENU})(?: please)?"
+)
+_START_LINE = re.compile(rf'press (?:win|windows|cmd|super|meta)|click @"(?:the )?(?:{_MENU})"', re.I)
 
 
 @dataclass(frozen=True)
 class Ask:
-    to: str | int  # next | previous | switch | its number, from 1
+    to: str | int  # next | previous | switch | its number, from 1 | start: the Start menu
 
 
 def command(text: str) -> Ask | None:
     """The desktop a whole utterance asks for. "Show desktop" is not one."""
     t = " ".join(re.sub(r"[.!?,]+", " ", text.casefold()).split())
+    if _START.fullmatch(t):
+        return Ask(START)
     m = _ASK.fullmatch(t)
     if not m:
         return None
+    if m["n"] in ("too", "tool"):
+        return Ask(2) if m["verb"] else None  # "my desktop too" is talk
     if m["n"]:
         return Ask(WORDS.get(m["n"]) or int(m["n"]))
     which = m["which"]
@@ -59,12 +71,14 @@ def command(text: str) -> Ask | None:
 
 
 def line(text: str) -> Ask | None:
-    """The model's line for it: `desktop next`, `desktop 2`."""
+    """The model's line for it: `desktop next`, `desktop 2`, `press win`."""
+    if _START_LINE.fullmatch(text.strip()):
+        return Ask(START)
     m = _LINE.fullmatch(text.strip())
     if not m:
         return None
     to = m[1].lower()
-    return Ask(to if to in (NEXT, PREVIOUS, SWITCH) else WORDS.get(to) or int(to))
+    return Ask(to if to in (NEXT, PREVIOUS, SWITCH, START) else WORDS.get(to) or int(to))
 
 
 def where() -> tuple[int, int] | None:
