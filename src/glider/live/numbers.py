@@ -194,6 +194,8 @@ def command(text: str, shown: bool = True, grid: bool = False, always: bool = Fa
         return Command("keep")
     if _STOP_SHOWING.fullmatch(t):
         return Command("hide")
+    if shown and not grid and t == "numbers":
+        return None  # "hide numbers" with its first word lost, as often as "show": the model heard it whole
     if _SHOW.fullmatch(t) or _SHOW_HEARD.fullmatch(t):
         return Command("show")
     if _GRID.fullmatch(t) or _GRID_HEARD.fullmatch(t):

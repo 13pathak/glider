@@ -77,7 +77,8 @@ and nothing is kept for it either. We cannot see these reports.
   as in "type [4 words]", and so is everything said about a password or a PIN.
   Glider recognizes dictation by the words around it, so a sentence can slip
   through. Do not turn reports on if that would matter. Talk that Glider hears
-  in a language with another alphabet is replaced by the number of words too.
+  in a language with another alphabet is replaced by the number of words too,
+  and so are the words of a page that you ask Glider to select.
 - **Before each upload** Glider asks GitHub whether the repository is private,
   and sends nothing if it is not. `glider reports show` prints what is waiting.
 - **Deleting:** each upload replaces the repository's history and leaves out

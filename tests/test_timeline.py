@@ -57,6 +57,20 @@ def test_commands_and_mishearings_are_kept(said):
     assert spoken(said) == (said, "")
 
 
+def test_words_read_off_a_page_to_select_them_are_not_kept():
+    assert spoken("Drag select marmalade.") == ("Drag select [1 word]", "page")
+    assert spoken("select from blue to green lamp") == ("select [2 words] to [2 words]", "page")
+    for said in ("select all", "Select five.", "select number 12", "select the second tab", "select it"):
+        assert spoken(said) == (said, "")
+    recs = [
+        {"t": 1.0, "type": "heard", "by": "pc", "text": "and marmalade.", "known": False},
+        {"t": 1.2, "type": "heard", "by": "live", "text": "Drag select [1 word]", "known": False, "cut": "page"},
+        {"t": 6.0, "type": "heard", "by": "pc", "text": "Stroll up.", "known": False},
+        {"t": 60.0, "type": "end"},
+    ]
+    assert [r.get("text") for r in clean(recs)] == ["[2 words]", "Drag select [1 word]", "Stroll up.", None]
+
+
 @pytest.mark.parametrize("said, n", [("यह एक परीक्षण है।", 4), ("OK, это проверка", 3), ("네.", 1)])
 def test_talk_in_another_script_is_counted_not_kept(said, n):
     assert spoken(said) == (f"[{n} word{'' if n == 1 else 's'}]", "talk")

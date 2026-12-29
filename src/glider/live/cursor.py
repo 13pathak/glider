@@ -20,7 +20,9 @@ from .numbers import value
 STEP, LITTLE, LOT = 1 / 8, 1 / 40, 1 / 3
 FINE = 1 / 6  # of these, after a grid: "a little left" is 8 pixels, not 48
 # "Far right" stays this far from the edge: beside a scroll bar, not on it.
+# Said again from there, it goes to the edge itself.
 MARGIN = 1 / 64
+NEAR = 4
 MAX_STEPS = 10
 
 _POLITE = re.compile(r"^(?:(?:please|glider|hey|now|ok|okay|and|just|can you|could you) )+|(?: (?:please|now))+$")
@@ -238,8 +240,14 @@ def target(ask: Ask, at: tuple[int, int], display: tuple[int, int, int, int], la
     if ask.center:
         x, y = (left + right) // 2, (top + bottom) // 2
     if ask.size == "far":
+        was = x, y
         x = {-1: left + edge, 0: x, 1: right - 1 - edge}[ask.dx]
         y = {-1: top + edge, 0: y, 1: bottom - 1 - edge}[ask.dy]
+        # A frame has fewer pixels than the screen: near is there.
+        there = (x - was[0]) * ask.dx <= NEAR and (y - was[1]) * ask.dy <= NEAR
+        if not ask.center and (ask.dx or ask.dy) and there:
+            x = {-1: left, 0: x, 1: right - 1}[ask.dx]
+            y = {-1: top, 0: y, 1: bottom - 1}[ask.dy]
     else:
         x, y = x + ask.dx * px, y + ask.dy * px
     return min(max(x, left), right - 1), min(max(y, top), bottom - 1), px

@@ -45,7 +45,10 @@ def test_numbers_that_sound_alike_are_never_both_on_screen():
 def test_other_words_are_not_numbers():
     for said in ("for the second one", "click subscribe", "two two", "seven hundred", "select this text", ""):
         assert command(said) is None
-    assert command("show me the numbers", shown=False) == command("Numbers.") == Command("show")
+    assert command("show me the numbers", shown=False) == command("Numbers.", shown=False) == Command("show")
+    # With numbers there it may be "hide numbers": the PC lost the first word of both.
+    assert command("Numbers.") is None and command("numbers", always=True) is None
+    assert command("Show numbers.") == command("numbers", grid=True) == Command("show")
     assert command("hide numbers", shown=False).kind == command("never mind").kind == "hide"
     # As the speech model on the user's PC wrote "show numbers" and "hide numbers".
     for heard in ("Sure numbers.", "Short numbers."):

@@ -14,6 +14,8 @@ What never gets in, however the rest of Glider changes:
   utterance is cut after such a verb, and `clean` looks at the whole part
   again before it is sealed: words around a `type` step keep only the names of
   ordinary controls and commands (`VOCABULARY`), the rest is counted.
+- Words read off a page. "Select ..." is said with the page's own words: they
+  are counted, here and in the other transcript of the same moment.
 - Talk in the room. Commands are English: what is written in another script was
   said to somebody else, and is counted only, with what the PC made of it.
 
@@ -164,6 +166,12 @@ _LEADS = (
 _CONTROL = r"(?!(?:button|bar|box|field|icon|link|tab)\b(?:$|[,.;!?]| and\b| then\b))"
 _DICTATION = re.compile(rf"(?:\b(?:{_DICTATES})|{_LEADS}(?:{_AS_VERB}))(?=\S){_CONTROL}", re.I)
 
+# What follows is text on the page, unless it is a number or a control.
+_SELECTS = re.compile(r"\b(?:select|selecting|highlight|highlighting)\b(?= \S)", re.I)
+_SELECTS_ANY = frozenset(
+    "a all and at box check checkbox everything from it item number of option text that the them this".split()
+)
+
 # Commands and the names of ordinary controls. No numbers and no small words
 # ("my", "and", "tomorrow"): together those give a message away.
 VOCABULARY = frozenset(
@@ -233,7 +241,7 @@ def _long_numbers(text: str) -> str:
 
 def spoken(text: str) -> tuple[str, str]:
     """An utterance as it may be written down, and what it was cut for:
-    "dictation", "secret", "talk" or ""."""
+    "dictation", "secret", "page", "talk" or ""."""
     text = " ".join(redact(text[: MAX_HEARD * 4]).split())
     other = _count(len(text.split())) if _other_script(text) else ""
     if _SECRET.search(text):
@@ -243,7 +251,14 @@ def spoken(text: str) -> tuple[str, str]:
         text, why = f"{text[: m.end()].rstrip()} {hidden(text[m.end() :])}", "dictation"
     if other:
         return other, why or "talk"
+    if not why and (m := _SELECTS.search(text)) and _off_page(text[m.end() :]):
+        text, why = f"{text[: m.end()]} {strict(text[m.end() :])}", "page"
     return _long_numbers(_SPOKEN_EMAIL.sub("[email]", text))[:MAX_HEARD], why
+
+
+def _off_page(text: str) -> bool:
+    known = VOCABULARY | _NUMBER_WORDS | _SELECTS_ANY
+    return any(w.lower() not in known and not w.isdigit() for w in _WORD.findall(text))
 
 
 def _other_script(text: str) -> bool:
@@ -283,7 +298,8 @@ def clean(records: list[dict]) -> list[dict]:
     recs = [r for r in records if r["type"] != "heard" or r.get("by") != "live" or whole[r["t"]] == id(r)]
     recs.sort(key=lambda r: r["t"])
     heard = [r for r in recs if r["type"] == "heard"]
-    cuts = [(r["t"], r["cut"]) for r in heard if r.get("cut") and r["cut"] != "talk"]
+    cuts = [(r["t"], r["cut"]) for r in heard if r.get("cut") and r["cut"] not in ("talk", "page")]
+    page = [r["t"] for r in heard if r.get("cut") == "page"]
     talk = [r["t"] for r in heard if r.get("cut") == "talk"]
     typing = [r["t"] for r in recs if _types(r)]
     commands = [r["t"] for r in heard if r.get("known")]
@@ -312,6 +328,7 @@ def clean(records: list[dict]) -> list[dict]:
             elif (
                 on
                 or _size(text) > LONG
+                or any(abs(t - c) <= NEAR_S for c in page)
                 or any(_led_to(t, ty, heard) for ty in typing)
                 or (not ended and t > last - DICTATING_S)  # cut off: what it led to is not known
             ):

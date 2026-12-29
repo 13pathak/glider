@@ -81,6 +81,12 @@ def test_where_it_goes():
     assert target(Ask(1, 0, "far"), (900, 500), screen)[:2] == (1889, 500)
     assert target(Ask(1, -1, "far"), (900, 500), screen)[:2] == (1889, 30)
     assert target(Ask(size="far", center=True), (5, 5), screen)[:2] == (960, 540)
+    # Said again there, or from beyond: to the edge itself, and never back.
+    for at in ((900, 1049), (900, 1046), (900, 1075)):
+        assert target(Ask(0, 1, "far"), at, screen)[:2] == (900, 1079), at
+    assert target(Ask(1, 0, "far"), (900, 1049), screen)[:2] == (1889, 1049)
+    assert target(Ask(1, -1, "far"), (1889, 500), screen)[:2] == (1889, 30)
+    assert target(Ask(1, -1, "far"), (1889, 30), screen)[:2] == (1919, 0)
     assert target(RIGHT, (1900, 500), screen)[:2] == (1919, 500)  # never off the screen
     assert target(Ask(0, 1, "px", 9999), (900, 500), screen)[:2] == (900, 1079)
     # A second screen on the left, and a mouse that is on neither.
@@ -135,6 +141,8 @@ def test_it_moves_once_and_goes_on_from_there(monkeypatch):
         assert near(1368, 500), at
         await hears("Move cursor to the far left.")
         assert near(30, 500) and not s.told, at
+        await hears("Move cursor to the far left.")
+        assert near(0, 500) and not s.told, at
 
     live(check)
 
