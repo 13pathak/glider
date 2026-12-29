@@ -239,7 +239,11 @@ still use screenshot coordinates where no named control is available.
 
 ## Install
 
-**Download:** get `Glider-<version>-x64.msi` from
+**From the Microsoft Store:** [Glider Voice](https://apps.microsoft.com/detail/9P93X65752BG).
+It installs without a SmartScreen warning. The Store can be a few versions
+behind the installer below.
+
+**Or download the newest version:** get `Glider-<version>-x64.msi` from
 [Releases](https://github.com/13pathak/glider/releases/latest) and run it,
 then follow steps 5 and 6 below. The installer is not code-signed yet, so
 Windows SmartScreen says "Windows protected your PC": click **More info**,
