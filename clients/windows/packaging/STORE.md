@@ -51,8 +51,9 @@ Microsoft's own checklist:
 > for you.
 >
 > Things you can say in Live voice:
-> - "Show grid" covers the screen with numbered squares. "Click 53 A" clicks
->   there.
+> - "Show numbers" puts a number on each button and link. "Click 12" clicks it.
+> - "Show grid" covers the screen with numbered squares. "Click 53 A" clicks the
+>   button there.
 > - "Keep scrolling" moves the page until you say "stop".
 > - "Mouse scroll" lets you steer the page with the mouse.
 > - "Next tab", "new tab" and "close this tab" work in your browser.
@@ -72,6 +73,8 @@ Microsoft's own checklist:
 >
 > Your screen, your requests and your voice go only to the AI service you
 > choose. Glider has no account, no ads and no tracking. It is open source.
+> Reports of what Glider heard and did are off. If you turn them on, they go to
+> a private GitHub repository of your own.
 >
 > To report something the AI said or did, right-click Glider's icon near the
 > clock and choose "Report a problem or a bad answer".
@@ -80,6 +83,16 @@ Microsoft's own checklist:
 
 > Talk to your Windows PC. An AI looks at the screen and clicks, types and
 > scrolls for you.
+
+### What's new in this version
+
+> Since 0.5.0:
+> - "Click 65 A" on the grid clicks the button in that square, and "click 65 A
+>   top left" clicks an exact point.
+> - Numbers can stay on screen: tick "Keep numbers on screen in Live" in
+>   Settings, or say "always show numbers".
+> - "Scroll down" works inside pop-ups and side panels.
+> - "Click and drag down" holds the mouse button, for scroll bars and sliders.
 
 ### Search terms
 
