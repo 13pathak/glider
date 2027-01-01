@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import array
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -50,6 +51,7 @@ class EnergyVAD:
     max_utterance_s: float = 20.0
     noise_db: float = -60.0
     pre_roll_ms: int = 0  # 0 keeps the original ten chunks
+    voice: Callable[[bytes], bool] | None = None  # says no to a loud sound that is no voice
     _voiced_samples: int = 0
     _silent_samples: int = 0
     _steady_samples: int = 0  # how long the sound has been steady and quiet
@@ -73,8 +75,11 @@ class EnergyVAD:
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
-        voiced = db > max(self.min_db, self.noise_db + self.margin_db)
-        if not voiced and not self._active:
+        # Asked about every chunk, so that it has heard what came before.
+        voice = self.voice is None or self.voice(pcm)
+        loud = db > max(self.min_db, self.noise_db + self.margin_db)
+        voiced = loud and voice
+        if not loud and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
         if not self._active:

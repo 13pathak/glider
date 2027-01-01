@@ -37,9 +37,10 @@ from ..decide.local import risky
 from ..timeline import NOTED, says_wrong
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, glide, grid, learned, numbers, scroll, shot, snap, tabs
+from . import cursor, desktops, everyday, glide, grid, jump, later, learned, misheard, numbers, scroll, shot, snap, tabs
 from .ear import Ear, names_control, short_command
 from .early import Early
+from .later import Later
 from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
 from .resolve import _inside as on_control
 from .resolve import click_point, describe
@@ -80,6 +81,18 @@ When the user asks you to learn, train or teach their voice: learn my voice
     else ""
 )
 
+LATER_HELP = (
+    """
+Apps, pages and waiting, as lines of act:
+    open "Notepad"    (an installed app, a folder or a web address, and it comes to the front)
+    jump "refund policy"    (the page scrolls to those words, wherever on it they are; the same line again goes to the next place)
+    wait for "Upload complete" 600    wait gone "Processing" 600    (words as they will stand on the screen, and the seconds to wait at most)
+  Put what comes after a wait in the same act: ["wait for \\"Upload complete\\" 600", "click @\\"Publish\\""]. Glider then waits by itself and goes on without you, so end your turn. Only when the user asks for something to happen later. They end it with "scratch that", or you with: stop waiting
+"""
+    if sys.platform == "win32"
+    else ""
+)
+
 KEEP_HELP = (
     """Only when the user asks to keep scrolling, one line starts it and the page moves by itself until they say stop: keep scrolling down    keep scrolling up    scroll faster    scroll slower    pause scrolling    resume scrolling    stop scrolling
   "Mouse scroll" (the user's mouse, below or above the middle, moves the page): mouse scroll"""
@@ -111,7 +124,7 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 In a browser use its keys, never toolbar clicks: {"ctrl" if sys.platform != "darwin" else "cmd"}+t new tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+l address bar, {"ctrl" if sys.platform != "darwin" else "cmd"}+r reload, {"alt+left" if sys.platform != "darwin" else "cmd+["} back, ctrl+tab / ctrl+shift+tab next / previous tab, {"ctrl" if sys.platform != "darwin" else "cmd"}+shift+t reopen a closed tab. Extension buttons sit next to them and can be named anything.
-{DESKTOP_HELP}{SHOT_HELP}{CURSOR_HELP}
+{DESKTOP_HELP}{SHOT_HELP}{CURSOR_HELP}{LATER_HELP}
 Close a pop-up, menu or compose box with press escape (or its close button); never press ctrl+w or ctrl+f4 unless the user asks to close a tab: they close the whole tab.
 
 An act that returns ok is done, even if the screen takes a moment to show it: never send the same act again unless the user asks.
@@ -718,6 +731,9 @@ class LiveAgent:
         self._last_act: _LastAct | None = None
         self.board: numbers.Board | None = None  # the numbers on screen now
         self._board_task: asyncio.Task | None = None
+        self.hand: everyday.Hand | None = None  # for tests; Windows itself otherwise
+        self.later = Later(self)  # what waits for something else to happen first
+        self._jumped: tuple[float, str, int] | None = None  # the last jump: when, the words, which place
         self.tags = Tags(self)  # the numbers that stay, by the user's setting
         # Controls to put numbers on once the act has failed, and whether the
         # user must say so before one of them is clicked.
@@ -842,6 +858,7 @@ class LiveAgent:
         alone: `task stop` is itself a tool and has to finish Session.stop
         and send its reply."""
         self._drop_glide()
+        self.later.drop()
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         if self._preview is not None:
@@ -2339,6 +2356,11 @@ class LiveAgent:
             return "shot", ask
         if s.platform == "windows" and (ask := tabs.command(text)) is not None:
             return "tab", ask
+        if s.jumps() and (ask := jump.command(text)) is not None:
+            return "jump", ask
+        if s.platform == "windows" and (ask := everyday.command(text)) is not None:
+            if s.takes_shots() or not (ask.by_window or ask.by_media):
+                return "everyday", ask
         return None
 
     def _knows(self, text: str) -> bool:
@@ -2379,6 +2401,10 @@ class LiveAgent:
             self._ear_did = s.clock.now()  # a remark, not a request: the model does nothing for it
             report.wrong("pc")
             return await s.emit("say", text=NOTED)
+        if not early:
+            if (rest := await self.later.heard(text)) is None:
+                return
+            text = rest
         kind, ask = self._asked(text) or ("", None)
         if kind == "tab" and not (await self._prepared(ask, started) or await self._in_browser()):
             kind = ""
@@ -2396,6 +2422,10 @@ class LiveAgent:
                 return await self._offline_command(text)
         if kind == "tab":
             return await self._tab_heard(ask, started)
+        if kind == "everyday":
+            return await self._everyday_heard(ask, started)
+        if kind == "jump":
+            return await self._jump_heard(ask, started)
         if kind == "shot":
             async with self.act_lock:
                 if self._last_shot > started:
@@ -2599,7 +2629,7 @@ class LiveAgent:
             return False
         try:
             async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
-                target = await self._prepared(req, started) or await self.resolver.control_query(req)
+                target = await self._prepared(req, started) or await self._control_named(req)
         except (instant.InstantError, TimeoutError):
             return False
         el = target.table.elements[target.number]
@@ -2623,6 +2653,25 @@ class LiveAgent:
         if act_failed(status):
             await s.emit("say", text=ear_says(status))
         return True
+
+    async def _control_named(self, req: web_targets.Request) -> web_targets.Target:
+        """The control of that name, or the only one it can be if the name
+        was heard a little wrong: "seddings" for Settings."""
+        try:
+            return await self.resolver.control_query(req)
+        except web_targets.NoDocument:
+            raise
+        except instant.InstantError:
+            query = getattr(self.resolver, "ax_query", None)
+            if req.scope or req.label == "like" or query is None:
+                raise
+            rows = [r for r in await query() or [] if role_of(r) in BUTTON_ROLES]
+            names = [web_targets.name(r) for r in rows]
+            heard = None if req.label in names else misheard.only(req.label, names)
+            # Twice on the page: which one is not for a guess to say.
+            if heard is None or names.count(heard) != 1:
+                raise
+            return await self.resolver.control_query(replace(req, label=heard))
 
     async def _in_browser(self) -> bool:
         """The client does not name the app in front (privacy.rs): its controls
@@ -2651,6 +2700,84 @@ class LiveAgent:
         self._log_here("live_tab", not act_failed(status), "ear", started, kind=ask.kind)
         if act_failed(status):
             await s.emit("say", text=ear_says(status))
+
+    async def _everyday_heard(self, ask: everyday.Ask, started: float) -> None:
+        s = self.s
+        if ask.name and await self._shows(ask.name):
+            return  # a button or link of that name: the model sees which is meant
+        async with self.act_lock:
+            if self._overtaken(started):
+                return
+            self._ear_did = s.clock.now()
+            await self.hide_numbers()
+            with s.live_turn() as held:
+                status = await self._everyday(ask) if held else "busy: another action is running"
+            self._ear_did = self.last_act_t = self._moved_t = s.clock.now()
+        ok = not act_failed(status)
+        self._log_here("live_everyday", ok, "ear", started, kind=ask.kind)
+        if not ok and ask.name:
+            self._ear_did = None  # no app by that name: a website or something on the page, perhaps
+        elif not ok:
+            await s.emit("say", text=ear_says(status))
+
+    async def _everyday(self, ask: everyday.Ask) -> str:
+        """The caller holds the acting turn."""
+        if ask.lines:
+            out = await self.s.live_act(ask.lines)
+            return next((o for o in out if act_failed(o)), out[-1] if out else "no result")
+        if (why := self.s.frame_hold()) is not None:
+            return f"{ask.kind} (error: {why})"
+        hand = self.hand or everyday.hand()
+        if hand is None:
+            return f"{ask.kind} (error: this works on Windows only)"
+        try:
+            if ask.by_media:
+                await asyncio.to_thread(hand.media, everyday._MEDIA_KEYS[ask.kind])
+            elif not await asyncio.to_thread(hand.window, ask.kind):
+                return f"{ask.kind} (error: this window could not be changed)"
+        except OSError:
+            return f"{ask.kind} (error: Windows did not take it)"
+        return f"{ask.kind} (ok)"
+
+    async def _jump_heard(self, ask: jump.Ask, started: float) -> None:
+        s = self.s
+        async with self.act_lock:
+            if self._overtaken(started):
+                return
+            self._ear_did = s.clock.now()
+            with s.live_turn() as held:
+                status = await self._jump(ask) if held else "busy: another action is running"
+        ok = not act_failed(status)
+        # Words that are not on this page: the model may see what is meant.
+        self._ear_did = s.clock.now() if ok else None
+        self._log_here("live_jump", ok, "ear", started)
+
+    async def _jump(self, ask: jump.Ask) -> str:
+        """Scroll the page to words on it. The caller holds the acting turn."""
+        s, line, last = self.s, f"jump {quote(ask.words)}", self._jumped
+        if (why := s.frame_hold()) is not None:
+            return f"{line} (error: {why})"
+        again = last is not None and last[1] == ask.words and s.clock.now() - last[0] < jump.AGAIN_S
+        await self.hide_numbers()
+        at = await s.reveal_text(ask.words, last[2] + 1 if again else 1)
+        if at is None:
+            return f"{line} (error: this page cannot be read that way; use the browser's find, or scroll)"
+        if at == 0:
+            return f"{line} (error: those words are not on this page; read them off the page, or scroll)"
+        now = self.last_act_t = self._moved_t = s.clock.now()
+        self._jumped = (now, ask.words, at)
+        return f"{line} (ok{f', place {at}' if at > 1 else ''})"
+
+    async def _shows(self, name: str) -> bool:
+        """Something that can be clicked on the screen has exactly this name."""
+        query = getattr(self.resolver, "ax_query", None)
+        if query is None or "://" in name:
+            return False
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
+                want = web_targets.clean(name)
+                return any(web_targets.name(r) == want for r in await query() or [] if role_of(r) in BUTTON_ROLES)
+        return False
 
     async def _nudge_heard(self, ask: cursor.Ask | cursor.Click, started: float) -> None:
         s = self.s
@@ -2697,7 +2824,7 @@ class LiveAgent:
         """The user's last words were done here already: the model's call for
         them comes a second later and must not act again."""
         t = self._ear_did
-        if t is None or self.ear is None:
+        if t is None or self.ear is None or later.NOW.get():
             return False
         if self.lesson is not None and not self.lesson.late(self.s.clock.now()):
             return True  # said to be learned, not to be done
@@ -2746,7 +2873,9 @@ class LiveAgent:
     def _words_said(self) -> str:
         now = self.s.clock.now()
         self._said = [(t, w) for t, w in self._said if now - t <= SAID_S]
-        return "\n".join([*(w.strip() for _, w in self._said), self._heard.strip(), self._ear_text.strip()])
+        return "\n".join(
+            [*(w.strip() for _, w in self._said), self._heard.strip(), self._ear_text.strip(), self.later.words]
+        )
 
     async def _unsaid(self, check) -> str | None:
         """`check(words said)`, waiting a little: the transcript of what the
@@ -3110,6 +3239,23 @@ class LiveAgent:
                     )
         return resolved, None
 
+    async def _later_lines(self, lines: list[str]) -> dict | None:
+        """A batch with `wait for "words"` in it: what comes before is done
+        now, and what follows once they show (later.py)."""
+        at, wait = next(((i, w) for i, l in enumerate(lines) if (w := later.line(l))), (0, None))
+        if wait is None:
+            if [l.strip().lower() for l in lines] == ["stop waiting"]:
+                was = self.later.stop_waiting()
+                return {"ok": True, "done": ["stop waiting (ok)" if was else "stop waiting (ok, nothing was waiting)"]}
+            return None
+        if self._ear_was_first():
+            return {"ok": True, "done": [], "note": EAR_DID}
+        out = await self.tool_act(lines[:at]) if at else {"ok": True, "done": []}
+        if not out.get("ok"):
+            return out
+        then = await self.later.begin(wait, lines[at + 1 :])
+        return {**then, "done": out.get("done", [])}
+
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         lines = act_lines(lines)
         if not lines:
@@ -3126,6 +3272,8 @@ class LiveAgent:
                 return True
             return any(m.line(line) for m in (numbers, desktops, shot, cursor))
 
+        if (out := await self._later_lines(lines)) is not None:
+            return out
         batch = tuple(line if own(line) else named_click(line) for line in lines)
         if (out := await self._glide_lines(batch)) is not None:
             return out
@@ -3181,6 +3329,13 @@ class LiveAgent:
                         self._log_number(cmd, "model", status)
                         if cmd.kind == "pick" and not act_failed(status):
                             self._model_picked = (self.s.clock.now(), cmd.n)
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                        continue
+                    if (to := jump.line(line)) and self.s.jumps():
+                        status = await self._jump(to)
+                        done.append(status)
+                        self._log_here("live_jump", not act_failed(status), "model", None)
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
                         continue

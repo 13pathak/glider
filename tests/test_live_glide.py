@@ -433,7 +433,7 @@ def _listed(name):
 def test_every_command_on_the_list_is_understood(name):
     """For users: what the tables say must work as said."""
     from glider import instant
-    from glider.live import cursor, desktops, learned, numbers, shot, tabs
+    from glider.live import cursor, desktops, everyday, jump, later, learned, numbers, shot, tabs
     from glider.live.cursor import Ask as Move
 
     seen = 0
@@ -450,6 +450,8 @@ def test_every_command_on_the_list_is_understood(name):
         else:
             known = command(said) or numbers.command(said, shown=False) or scroll.command(said)
             known = known or desktops.command(said) or tabs.command(said) or shot.command(said)
+            known = known or everyday.command(said) or jump.command(said) or later.drops(said) or None
+            known = known or everyday.command(later.after(said) or "")
             known = known or cursor.click(said) or cursor.command(said) or learned.command(said)
         assert known is not None, (heads, said)
     assert seen > 40

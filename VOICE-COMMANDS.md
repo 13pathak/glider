@@ -76,6 +76,15 @@ longer while the model loads.
   the tray. This setting keeps microphone audio local and disables online
   Live voice. Hold **Ctrl+Shift+Space** to speak and release to act.
 
+Background noise: when the local speech model is installed, a small detector
+(Silero VAD, about 1 MB, part of Glider) tells a voice from a noise. Typing or
+a fan then no longer keeps a command waiting for its end.
+
+If words lose their start, your microphone's driver may remove too much as
+noise. Try the sound as it is before that: quit Glider, run `setx
+GLIDER_RAW_MIC 1` in PowerShell, and start it again. `setx GLIDER_RAW_MIC 0`
+goes back.
+
 ## Scrolling
 
 | Say | What happens |
@@ -127,6 +136,19 @@ another window. Any other command ends it.
 
 Click, press a key or say "stop" to end it. "Faster", "slower", "wait" and "go
 on" work here too.
+
+## Jump to words on a page
+
+| Say | What happens |
+|---|---|
+| "Jump to refund policy", "scroll to the comments" | The page scrolls until those words show, wherever on it they are. |
+| "Go to the shipping section" | The same. |
+| "Find battery life on this page" | The same. |
+
+A heading with the words comes first, then other text from the top down. Say
+it again within a minute for the next place. Nothing is clicked or selected.
+It works where the page tells Windows its text, as Chrome, Edge and Brave do.
+If the words are not on the page, the online model takes over.
 
 ## Numbers: click anything you can see
 
@@ -242,10 +264,44 @@ For a part of a page, put the mouse where it starts and say "take a screenshot
 from here to", then the last few words you want. Both ends must be on the
 screen. Gemini finds the words, so this one needs internet.
 
+## Everyday keys, sound and windows
+
+With a speech model on your PC these are done there, without the online model.
+
+| Say | What happens |
+|---|---|
+| "Copy that", "cut that", "paste", "undo", "redo" | As the keys do. |
+| "Select all", "save this file" | The same. |
+| "Volume up", "volume down a little", "louder" | 10 points of 100, or 4. "A lot" is 30. |
+| "Mute", "unmute" | Presses the mute key, so either word turns the sound off or on again. |
+| "Pause the music", "next song", "previous song" | Presses the media keys, for what plays in any app. Pause and resume are one key. |
+| "Minimize", "maximize this window" | The window in front. |
+| "Show desktop", "press escape" | As the keys do. |
+
+## Later: wait, and one thing after another
+
+| Say | What happens |
+|---|---|
+| "After that, open Notepad" | It is done once what Glider does now is over. |
+| "Scratch that", "never mind" | Takes back the last thing that waits, or ends the waiting. |
+
+Ask in your own words to wait: "when it says upload complete, click Publish".
+Glider watches the window for those words, then does the rest.
+
+- The online model sets up the waiting. From then on your PC looks once a
+  second and sends nothing for it.
+- Glider looks only while the window it began in is in front. If you go to
+  another window it waits for you to come back, so nothing is clicked there.
+- It stops after five minutes, or the time you name, up to an hour, and says so.
+- Send, Delete, Pay and the like follow your safety setting as always. With
+  Never ask, they need your own word for it in the request.
+- "Stop" and **Esc twice** end the waiting and clear the list.
+
 ## Apps, keys and pages
 
-You can also type these, or say them with push to talk. In Live voice they go
-to the online model.
+You can also type these, or say them with push to talk. In Live voice, "open"
+an app and zoom are done on the PC. Typing and other keys go to the online
+model.
 
 | Say or type | What happens |
 |---|---|
@@ -261,6 +317,11 @@ Try **"Click the Search button"** or **"Click the Help link"**. Say the word
 "button" or "link" for the fastest response in Live on Windows. Glider checks
 for a single enabled control on the page with that exact name and role.
 Ambiguous requests, sensitive actions and dialogs stay on the usual path.
+
+If your PC hears a name a little wrong ("the seddings button"), Glider takes
+the one button or link it can be. If two could be meant, or a number in the
+name differs, it does not guess. Apps work the same way: "open notpad" starts
+Notepad.
 
 "Click Subscribe", "click Download for Invoice 24" or "like the second post".
 If more than one fits, Glider puts numbers on those: say the one you mean.

@@ -126,6 +126,14 @@ Say **"stop"** or press **Esc twice**.
 | "Wait", "go on" | Pauses, and continues. |
 | "Stop" | Ends it. |
 
+### Jump to words on a page
+
+| Say | What happens |
+|---|---|
+| "Jump to refund policy", "scroll to the comments" | The page goes to those words, a heading first. Say it again for the next place. |
+| "Go to the shipping section" | The same. |
+| "Find battery life on this page" | The same. |
+
 ### Mouse
 
 | Say | What happens |
@@ -159,6 +167,28 @@ Say **"stop"** or press **Esc twice**.
 
 For a part of a page, put the mouse where it starts and say "take a screenshot
 from here to", then the last few words you want.
+
+### Everyday keys, sound and windows
+
+| Say | What happens |
+|---|---|
+| "Copy that", "cut that", "paste", "undo", "redo" | As the keys do. |
+| "Select all", "save this file" | The same. |
+| "Volume up", "volume down a little", "louder" | 10 points of 100, or 4. "A lot" is 30. |
+| "Mute", "unmute" | Turns the sound off, or on again. |
+| "Pause the music", "next song", "previous song" | For what plays, in any app. |
+| "Minimize", "maximize this window" | The window in front. |
+| "Show desktop", "press escape" | As the keys do. |
+
+### Later: wait, and one thing after another
+
+| Say | What happens |
+|---|---|
+| "After that, open Notepad" | It is done once what Glider does now is over. |
+| "Scratch that", "never mind" | Takes back the last thing that waits, or ends the waiting. |
+
+Ask in your own words to wait: "when it says upload complete, click Publish".
+Glider watches the window for those words, then does the rest.
 
 ### Apps, keys and pages
 

@@ -1797,6 +1797,18 @@ class Session:
             return None
         return [s for s in reply["spots"] if s], reply.get("selected") is True
 
+    def jumps(self) -> bool:
+        """Whether a page can be scrolled to words anywhere on it."""
+        return self.mode == "drive" and not self.local and "ax.reveal" in self.capabilities
+
+    async def reveal_text(self, text: str, place: int = 1) -> int | None:
+        """Scroll the page in front to the `place`th place of `text`. Which
+        one it went to; 0: the page has none; None: it cannot be read."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 5.0, query_id=key, text=text, reveal=place)
+        at = reply.get("revealed") if reply else None
+        return at if type(at) is int else None
+
     def shows_numbers(self) -> bool:
         """Whether the client can put numbers on screen ("show numbers")."""
         return "numbers" in self.capabilities and not self.local

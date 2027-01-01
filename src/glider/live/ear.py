@@ -23,7 +23,8 @@ from .. import web_targets
 from ..audio import local_speech
 from ..audio.utterance import SILENCE_DBFS, is_stop
 from ..audio.vad import EnergyVAD, rms_dbfs
-from . import cursor, desktops, fast, glide, learned, numbers, scroll, shot, tabs
+from ..audio.voice_gate import VoiceGate
+from . import cursor, desktops, everyday, fast, glide, learned, numbers, scroll, shot, tabs
 
 # A command is short. Longer speech is for the model and is not transcribed.
 MAX_S = 6.0
@@ -52,6 +53,7 @@ def short_command(text: str) -> bool:
         or shot.command(text)
         or desktops.command(text)
         or tabs.command(text)
+        or everyday.command(text)
     ):
         return True
     return names_control(text)
@@ -97,6 +99,8 @@ class Ear:
         self.started_t = float("-inf")  # when the user last began to speak
         self.starts = 0  # and how often they have
         self.errors: list[str] = []
+        self.gate: VoiceGate | None = None  # tells a voice from a noise, once it is loaded
+        self.load_gate: Callable[[], VoiceGate | None] = lambda: None
         self.q: asyncio.Queue[_Said] = asyncio.Queue(maxsize=4)
         self.early_enabled = True
         self._ready = False
@@ -131,7 +135,9 @@ class Ear:
         spec = local_speech.downloaded()
         if spec is None:
             return None
-        return cls(heard, now, local_speech.LocalTranscription(spec, "en").transcribe)
+        ear = cls(heard, now, local_speech.LocalTranscription(spec, "en").transcribe)
+        ear.load_gate = VoiceGate.load
+        return ear
 
     def feed(self, pcm: bytes) -> None:
         """Microphone PCM16 at 24 kHz; returns at once."""
@@ -184,7 +190,7 @@ class Ear:
     def _sounds(self, pcm: bytes) -> bool:
         """A soft last word, said after some quiet: they were not done. Before
         any quiet it is the end of the word before."""
-        return self._quiet and self._loud(pcm)
+        return self._quiet and self._loud(pcm) and (self.gate is None or self.gate.near)
 
     def _speaks(self) -> None:
         if self.invalidate is not None:
@@ -224,6 +230,8 @@ class Ear:
         except Exception as exc:
             self.errors.append(f"local speech: {type(exc).__name__}")
             return
+        self.gate = await asyncio.to_thread(self.load_gate)
+        self.vad.voice = self.gate.voice if self.gate is not None else None
         self._ready = True
         try:
             while True:
