@@ -100,6 +100,17 @@ def test_a_text_box_holding_a_link_is_clicked_at_its_end_not_on_the_link():
     assert (x, y) == (1400, 977) and not (700 <= x < 1200)
 
 
+def test_a_number_box_is_found_as_a_box_and_clicked_off_its_arrows():
+    # The clients list a number box as a field, without its value.
+    box = dict(role="field", title="Quantity", x=400, y=300, w=60, h=24)
+    offer = dict(role="button", title="Quantity discounts", x=400, y=360, w=160, h=30)
+    for said in ("Quantity", "Quantity field", "the quantity box"):
+        c, _ = match_ax(said, [offer, box])
+        assert c is box, said
+    x, _ = click_point(box, [offer, box])
+    assert x == 430  # the arrows take the last 16 px or so
+
+
 def test_an_empty_text_box_and_a_plain_button_keep_their_centre():
     empty = dict(role="field", label="Search", x=100, y=100, w=200, h=20)
     assert click_point(empty, [empty]) == (200, 110)

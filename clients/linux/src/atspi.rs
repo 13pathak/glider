@@ -289,14 +289,20 @@ impl Walk<'_> {
             .extents
             .map(|e| to_frame(e, self.region, self.frame))
             .unwrap_or([0, 0, 0, 0]);
+        // A number box that takes text is a text field; bare arrows are not.
+        // Its text is not read: a field that holds text is clicked at its
+        // right end, where the arrows are.
+        let number_box = info.role_name == "spin button" && info.has("EditableText");
         let role_name = if secure {
             "password text".to_string()
+        } else if number_box {
+            "entry".to_string()
         } else {
             info.role_name.clone()
         };
         let (norm, _) = role(&role_name);
         // Password text: no Text call, no children, never listed.
-        let text = if !secure && matches!(norm, "field" | "terminal") && info.has("Text") {
+        let text = if !secure && !number_box && matches!(norm, "field" | "terminal") && info.has("Text") {
             self.src.text(obj, MAX_TEXT)
         } else {
             None
@@ -786,6 +792,28 @@ pub mod tests {
         };
         let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
+    }
+
+    #[test]
+    fn a_number_box_that_takes_text_is_a_field() {
+        let mut bus = FakeBus::fixture();
+        for (path, name, text) in [("/qty", "Quantity", Some("1")), ("/zoom", "Zoom", None)] {
+            let rect = [150, 150, 60, 20];
+            bus.add(obj(":1.5", path), "spin button", 52, name, rect, vec![], text);
+            bus.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1.push(obj(":1.5", path));
+        }
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let find = |t: &str| table.iter().find(|e| e.title.as_deref() == Some(t)).unwrap();
+        assert_eq!(find("Quantity").role, "field");
+        // No value: a field that holds text is clicked at its right end, on the arrows.
+        assert_eq!(find("Quantity").value, None);
+        assert_eq!(find("Zoom").role, "slider", "arrows alone");
+        // The action finds the same object again by the same role.
+        let object = listed.iter().find(|l| l.title.as_deref() == Some("Quantity")).unwrap();
+        assert_eq!(object.role, "field");
     }
 
     #[test]

@@ -130,6 +130,19 @@ pub struct WinAx {
     last: Vec<UiaElement>,
 }
 
+/// Can text be typed into this element? It holds text (TextPattern) and its
+/// value may be changed. Reads no text.
+fn takes_text(e: &IUIAutomationElement) -> bool {
+    // SAFETY: pattern reads on a live element from this thread's UIA client.
+    unsafe {
+        e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|p| p.CurrentIsReadOnly())
+            .is_ok_and(|read_only| !read_only.as_bool())
+            && e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .is_ok()
+    }
+}
+
 impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
@@ -170,7 +183,7 @@ impl WinAx {
             let r = e.CachedBoundingRectangle().unwrap_or_default();
             let mut out = UiaElement {
                 handle: self.store.len(),
-                control_type,
+                control_type: uia::listed_type(control_type, is_password || under_password, || takes_text(e)),
                 aria_role: if uia::role(control_type) == "group" && !is_password && !under_password {
                     e.CachedAriaRole().map(|s| s.to_string()).unwrap_or_default()
                 } else {
@@ -333,6 +346,7 @@ impl WinAx {
                 control::RADIO_BUTTON,
                 control::COMBO_BOX,
                 control::EDIT,
+                control::SPINNER,
             ] {
                 let is = self
                     .uia
@@ -712,6 +726,7 @@ impl Accessibility for WinAx {
             let control = e.CurrentControlType().map_err(err("focus control type"))?.0;
             let name = e.CurrentName().map_err(err("focus name"))?.to_string();
             let password = e.CurrentIsPassword().map_err(err("focus password"))?.as_bool();
+            let control = uia::listed_type(control, password, || takes_text(&e));
             Ok(Some(uia::focus_report(control, &name, password)))
         }
     }
@@ -740,6 +755,7 @@ impl Accessibility for WinAx {
             let control = e.CurrentControlType().map_err(err("focus control type"))?.0;
             let name = e.CurrentName().map_err(err("focus name"))?.to_string();
             let password = e.CurrentIsPassword().map_err(err("focus password"))?.as_bool();
+            let control = uia::listed_type(control, password, || takes_text(&e));
             Ok(Some(uia::focus_report(control, &name, password)))
         }
     }

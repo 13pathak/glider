@@ -52,6 +52,19 @@ pub fn role(control_type: i32) -> &'static str {
     }
 }
 
+/// The control type an element is listed as. A number box (`<input
+/// type="number">`, a box with arrows in a dialog) is a Spinner, as are a bare
+/// pair of arrows and each part of a date. It is a text field when it takes
+/// text, which only the live element can say (`takes_text`, asked for a
+/// Spinner alone). Never asked for a password, which is not listed at all.
+pub fn listed_type(control_type: i32, secret: bool, takes_text: impl FnOnce() -> bool) -> i32 {
+    if control_type == control::SPINNER && !secret && takes_text() {
+        control::EDIT
+    } else {
+        control_type
+    }
+}
+
 /// UIA_*PropertyId values the backend's one cache request holds. The value
 /// (ValuePattern.Value) is deliberately not cached: it is read afterwards for
 /// text fields only, and never for a password field or anything under it.
@@ -105,7 +118,9 @@ pub fn is_dialog(e: &UiaElement) -> bool {
 pub const MAX_VALUE_CHARS: usize = 200;
 
 /// Is the value of this element read for the table? Text fields and combo
-/// boxes only, never a password field, never anything under one.
+/// boxes only, never a password field, never anything under one. Asked with
+/// the app's own control type: a number box stays without a value, because a
+/// field that holds text is clicked at its right end, where its arrows are.
 pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -> bool {
     !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX)
 }
@@ -713,11 +728,44 @@ mod tests {
     }
 
     #[test]
+    fn a_number_box_that_takes_text_is_a_field() {
+        let listed = listed_type(control::SPINNER, false, || true);
+        assert_eq!(role(listed), "field");
+        // Bare arrows and the parts of a date hold no text.
+        assert_eq!(role(listed_type(control::SPINNER, false, || false)), "slider");
+        let never = || -> bool { panic!("asked") };
+        assert_eq!(listed_type(control::SPINNER, true, never), control::SPINNER);
+        for other in [control::SLIDER, control::BUTTON, control::EDIT] {
+            assert_eq!(listed_type(other, false, never), other);
+        }
+        // Pressing it puts the cursor in it, and it takes typed text.
+        let mut quantity = UiaElement {
+            control_type: listed,
+            name: "Quantity".into(),
+            ..Default::default()
+        };
+        quantity.patterns.value = true;
+        assert_eq!(
+            plan_act(&quantity, &AxAction::Press, None, false).unwrap(),
+            UiaAct::Focus
+        );
+        assert_eq!(
+            plan_act(&quantity, &AxAction::Insert("3".into()), Some(""), false).unwrap(),
+            UiaAct::SetValue("3".into())
+        );
+        assert_eq!(focus_report(listed, "Quantity", false).role, "field");
+    }
+
+    #[test]
     fn values_are_read_for_plain_fields_only() {
         assert!(reads_value(control::EDIT, false, false));
         assert!(!reads_value(control::EDIT, true, false), "password field");
         assert!(!reads_value(control::EDIT, false, true), "under a password field");
         assert!(!reads_value(control::BUTTON, false, false));
+        assert!(
+            !reads_value(control::SPINNER, false, false),
+            "its right end is its arrows"
+        );
         assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
         assert_eq!(clip_value(&"x".repeat(500)).len(), MAX_VALUE_CHARS);
         assert!(
