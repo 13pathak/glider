@@ -43,6 +43,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
+from ..providers import second_ask
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import (
@@ -1831,7 +1832,14 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+
+        def asked_again(silent_s: float) -> None:
+            self.print(f"no answer from the model in {silent_s:.0f} s; asking once more")
+            self._log("asked_again", turn=turn, silent_ms=round(silent_s * 1000))
+
+        stream = second_ask.stream(
+            self.provider, messages, asked_again=asked_again, images=images, max_tokens=self.cfg.max_tokens
+        )
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
