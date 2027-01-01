@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, Opened};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -951,6 +951,29 @@ impl<T: Transport> Client<T> {
                     Some(t) => (Some(t), true),
                     None => (front(), false),
                 };
+                if let (Some(wanted), Some(place)) = (q.text.as_deref(), q.reveal) {
+                    // It moves the page, so only where Glider may act.
+                    let may = self.cfg.mode == Mode::Drive && !self.stopped && wanted.len() <= MAX_TEXT_QUERY;
+                    let revealed = target
+                        .filter(|_| may && !wanted.trim().is_empty())
+                        .and_then(|t| self.b.ax.reveal_text(t, wanted, place.max(1)).unwrap_or(None));
+                    self.send(
+                        ev::AX_RESULT,
+                        &AxResult {
+                            query_id: q.query_id.clone(),
+                            table: None,
+                            app: None,
+                            elements: Vec::new(),
+                            frame: self.frames.back().map(|(_, m)| m.frame),
+                            spots: None,
+                            selected: None,
+                            revealed,
+                            full_screen: None,
+                            page: None,
+                        },
+                    )?;
+                    return Ok(());
+                }
                 if let Some(wanted) = q.text.as_deref() {
                     // Dropping the selection is the one thing a query may do,
                     // and only where Glider may act.
@@ -976,6 +999,7 @@ impl<T: Transport> Client<T> {
                             frame: mapping.map(|m| m.frame),
                             selected: found.as_ref().map(|f| f.selected),
                             spots: found.map(|f| f.spots),
+                            revealed: None,
                             full_screen: None,
                             page: None,
                         },
@@ -999,6 +1023,7 @@ impl<T: Transport> Client<T> {
                             frame: mapping.map(|m| m.frame),
                             spots: None,
                             selected: None,
+                            revealed: None,
                             full_screen: None,
                             page: None,
                         },
@@ -1057,6 +1082,7 @@ impl<T: Transport> Client<T> {
                         frame,
                         spots: None,
                         selected: None,
+                        revealed: None,
                         full_screen: (q.clickable && self.b.input.full_screen()).then_some(true),
                         page,
                     },
@@ -1306,9 +1332,10 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it. Only drive
+    /// mode starts anything: a new window takes the front, which background
+    /// mode never does.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -1318,7 +1345,14 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        if self.cfg.mode != Mode::Drive {
+            return Err("bad_command: this client cannot open apps or folders yet".into());
+        }
+        Ok(match self.b.input.open(name)? {
+            Opened::App(shown) => json!({ "open": "app", "opened_app": shown }),
+            Opened::Folder => json!({ "open": "folder" }),
+            Opened::Link => json!({ "open": "link" }),
+        })
     }
 
     fn bound_element(&mut self, table_id: &str, n: u32, m: Mapping) -> Result<(TargetBinding, AxElement), String> {

@@ -20,6 +20,7 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod apps;
 pub mod audio_file;
 pub mod background;
 pub mod brain;
@@ -28,6 +29,7 @@ pub mod hooks;
 pub mod ink;
 pub mod kept_safety;
 pub mod keys;
+pub mod near;
 pub mod numbers;
 pub mod pointer;
 pub mod saved_key;

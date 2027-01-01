@@ -291,6 +291,8 @@ pub struct AxResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revealed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_screen: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<[i64; 4]>,

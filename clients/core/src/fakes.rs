@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, TextSpots};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Opened, TextSpots};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -83,9 +83,15 @@ pub struct FakeAccessibility {
     /// The answer to `find_text`, and what it was asked.
     pub text: Rc<RefCell<Option<TextSpots>>>,
     pub text_asked: Rc<RefCell<Vec<(String, bool)>>>,
+    /// What `reveal_text` was asked; "Missing" is nowhere on the page.
+    pub revealed: Rc<RefCell<Vec<(String, u32)>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn reveal_text(&mut self, _target: TargetBinding, wanted: &str, place: u32) -> Result<Option<u32>, String> {
+        self.revealed.borrow_mut().push((wanted.into(), place));
+        Ok(Some(if wanted == "Missing" { 0 } else { place }))
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -126,11 +132,20 @@ pub struct FakeInput {
     pub front: Rc<RefCell<Option<TargetBinding>>>,
     /// It covers the whole display (`Input::full_screen`).
     pub full_screen: Rc<RefCell<bool>>,
+    /// Every name `Input::open` was asked for.
+    pub opened: Rc<RefCell<Vec<String>>>,
 }
 
 impl Input for FakeInput {
     fn name(&self) -> &'static str {
         "fake"
+    }
+    fn open(&mut self, name: &str) -> Result<Opened, String> {
+        self.opened.borrow_mut().push(name.into());
+        match name {
+            "Missing" => Err("open_not_found".into()),
+            n => Ok(Opened::App(n.into())),
+        }
     }
     fn post(
         &mut self,
@@ -206,12 +221,14 @@ pub struct FakeHandles {
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub text: Rc<RefCell<Option<TextSpots>>>,
     pub text_asked: Rc<RefCell<Vec<(String, bool)>>>,
+    pub revealed: Rc<RefCell<Vec<(String, u32)>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub front: Rc<RefCell<Option<TargetBinding>>>,
     pub full_screen: Rc<RefCell<bool>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -238,12 +255,14 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_reads: ax.reads.clone(),
         text: ax.text.clone(),
         text_asked: ax.text_asked.clone(),
+        revealed: ax.revealed.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         front: input.front.clone(),
         full_screen: input.full_screen.clone(),
+        opened: input.opened.clone(),
         alive: probe.alive.clone(),
     };
     (

@@ -99,12 +99,13 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 6] = [
+pub const CAPABILITIES: [&str; 7] = [
     "ax.query",
     "ax.elements",
     "ax.search",
     "ax.controls",
     "ax.text",
+    "ax.reveal",
     "numbers",
 ];
 
@@ -354,6 +355,9 @@ pub struct AxResult {
     /// Whether the page's selection is exactly that text now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
+    /// Answers `reveal`: the place the page was scrolled to, from 1; 0: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revealed: Option<u32>,
     /// Answers `clickable`: the app in front covers its whole display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_screen: Option<bool>,
@@ -473,6 +477,9 @@ pub struct AxQuery {
     /// drag over it selects anew instead of moving what was selected.
     #[serde(default)]
     pub deselect: bool,
+    /// With `text`: scroll the page to this place of it (Drive mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reveal: Option<u32>,
     /// Everything that can be clicked, for "show numbers", and nothing else.
     #[serde(default)]
     pub clickable: bool,

@@ -38,6 +38,8 @@ pub const TASK_SECONDS: u64 = 120;
 pub const MIC_RATE: u32 = 24_000;
 /// 40 ms of audio per media frame, as on macOS.
 pub const CHUNK_BYTES: usize = MIC_RATE as usize * 2 * 40 / 1000;
+/// "1": the microphone's sound before the driver changes it (`win::mic`).
+pub const RAW_MIC_ENV: &str = "GLIDER_RAW_MIC";
 pub const FAST_VOICE_ENV: &str = "GLIDER_FAST_VOICE";
 
 /// A per-user tray preference. Never start a process on login or change

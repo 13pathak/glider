@@ -23,15 +23,15 @@ use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElementArray,
     IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTogglePattern,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
-    TreeScope_Subtree, UIA_AriaRolePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId,
-    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern,
+    IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree, UIA_AriaRolePropertyId,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId,
+    UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
 use windows::core::{BSTR, Interface};
@@ -63,13 +63,22 @@ const MAX_DEPTH: usize = 40;
 /// Bounds of one text lookup: pieces of the page read, places reported.
 const MAX_PIECES: i32 = 3000;
 const MAX_SPOTS: usize = 8;
+/// The same for a whole page, to jump to words on it.
+const MAX_PAGE_PIECES: i32 = 20_000;
+const MAX_PLACES: usize = 200;
+/// Text longer than this may be taller than the screen: its words, not its
+/// middle, are brought into view.
+const LONG_PIECE: usize = 300;
 
 /// (words, element) of each; a link whose own text follows it is left out.
-unsafe fn cache_pieces(all: &IUIAutomationElementArray) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
+unsafe fn cache_pieces(
+    all: &IUIAutomationElementArray,
+    max: i32,
+) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
     let mut out: Vec<(String, IUIAutomationElement)> = Vec::new();
     // SAFETY: cached reads on elements of this thread's UIA client.
     unsafe {
-        for i in 0..all.Length()?.min(MAX_PIECES) {
+        for i in 0..all.Length()?.min(max) {
             let e = all.GetElement(i)?;
             let name = e.CachedName()?.to_string();
             if let Some((link, l)) = out.last()
@@ -253,6 +262,15 @@ impl WinAx {
     /// its element. Chromium's own GetVisibleRanges answers nothing on most
     /// real pages (and takes a second to), so the text elements are read.
     fn shown_text(&self, root: &IUIAutomationElement) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
+        self.page_text(root, false)
+    }
+
+    /// [`shown_text`](Self::shown_text), or the whole page's.
+    fn page_text(
+        &self,
+        root: &IUIAutomationElement,
+        whole: bool,
+    ) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
         // SAFETY: reads through this thread's UIA client.
         unsafe {
             let cache = self.uia.CreateCacheRequest()?;
@@ -264,11 +282,31 @@ impl WinAx {
                 &is(UIA_ControlTypePropertyId, UIA_TextControlTypeId.0.into())?,
                 &is(UIA_ControlTypePropertyId, UIA_HyperlinkControlTypeId.0.into())?,
             )?;
+            if whole {
+                let all = root.FindAllBuildCache(TreeScope_Subtree, &words, &cache)?;
+                return cache_pieces(&all, MAX_PAGE_PIECES);
+            }
             let shown = self
                 .uia
                 .CreateAndCondition(&words, &is(UIA_IsOffscreenPropertyId, false.into())?)?;
             let all = root.FindAllBuildCache(TreeScope_Subtree, &shown, &cache)?;
-            cache_pieces(&all)
+            cache_pieces(&all, MAX_PIECES)
+        }
+    }
+
+    /// The page's headings, on screen or not.
+    fn page_headings(&self, root: &IUIAutomationElement) -> windows::core::Result<Vec<(String, IUIAutomationElement)>> {
+        // SAFETY: reads through this thread's UIA client.
+        unsafe {
+            let cache = self.uia.CreateCacheRequest()?;
+            cache.AddProperty(UIA_NamePropertyId)?;
+            let heading = self
+                .uia
+                .CreatePropertyCondition(UIA_AriaRolePropertyId, &BSTR::from("heading").into())?;
+            let all = root.FindAllBuildCache(TreeScope_Subtree, &heading, &cache)?;
+            (0..all.Length()?.min(MAX_PIECES))
+                .map(|i| all.GetElement(i).and_then(|e| Ok((e.CachedName()?.to_string(), e))))
+                .collect()
         }
     }
 
@@ -536,6 +574,56 @@ impl Accessibility for WinAx {
             }
             Ok(Some(TextSpots { spots, selected }))
         }
+    }
+
+    /// Asks the page itself to scroll: no mouse, no keys, no selection, and
+    /// nothing read is kept or sent.
+    fn reveal_text(&mut self, target: TargetBinding, wanted: &str, place: u32) -> Result<Option<u32>, String> {
+        let Some((_, root, page)) = self.front_text(target) else {
+            return Ok(None);
+        };
+        // SAFETY: a scroll request to an element of this thread's UIA client.
+        let show = |e: &IUIAutomationElement| unsafe {
+            e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+                .and_then(|p| p.ScrollIntoView())
+                .or_else(|_| page.RangeFromChild(e)?.ScrollIntoView(true))
+                .is_ok()
+        };
+        let place = place as usize;
+        let heads = self.page_headings(&root).unwrap_or_default();
+        let names: Vec<String> = heads.iter().map(|h| h.0.clone()).collect();
+        let best = text::headings(&names, wanted);
+        if let Some(i) = best.get(place - 1) {
+            return Ok(show(&heads[*i].1).then_some(place as u32));
+        }
+        let Ok(pieces) = self.page_text(&root, true) else {
+            return Ok(None);
+        };
+        let lines: Vec<String> = pieces.iter().map(|p| p.0.clone()).collect();
+        let spans: Vec<_> = text::find(&lines, wanted, MAX_PLACES)
+            .into_iter()
+            // A heading's own words are the heading, which was there already.
+            .filter(|s| !best.iter().any(|h| text::same(&names[*h], &lines[s.start.0])))
+            .collect();
+        let Some(span) = spans.get(place - 1 - best.len()) else {
+            return match (place, best.is_empty() && spans.is_empty()) {
+                (_, true) => Ok(text::near_heading(&names, wanted)
+                    .filter(|i| show(&heads[*i].1))
+                    .map_or(Some(0), |_| Some(1))),
+                (1, _) => Ok(None),
+                _ => self.reveal_text(target, wanted, 1), // round again
+            };
+        };
+        let (piece, ch) = span.start;
+        let e = &pieces[piece].1;
+        // SAFETY: calls on ranges of this thread's UIA client.
+        let words = || unsafe {
+            let r = page.RangeFromChild(e)?;
+            r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, ch as i32)?;
+            r.ScrollIntoView(true)
+        };
+        let done = (lines[piece].chars().count() > LONG_PIECE && words().is_ok()) || show(e);
+        Ok(done.then_some(place as u32))
     }
 
     /// The control background keys go to (`input::focus_window`: the

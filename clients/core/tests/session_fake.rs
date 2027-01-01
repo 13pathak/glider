@@ -626,6 +626,23 @@ fn a_text_query_answers_with_places_and_only_drive_drops_the_selection() {
 }
 
 #[test]
+fn a_page_is_scrolled_to_words_in_drive_mode_only() {
+    for (mode, acts) in [(Mode::Drive, true), (Mode::DryRun, false), (Mode::Guide, false)] {
+        let (mut c, mut brain, h) = session(mode, false);
+        *h.front.borrow_mut() = Some(APP);
+        for (words, place, answer) in [("refund policy", 2, json!(2)), ("Missing", 1, json!(0))] {
+            brain.say(ev::AX_QUERY, json!({"query_id": "r", "text": words, "reveal": place}));
+            c.pump(T).unwrap();
+            let reply = brain.expect(ev::AX_RESULT);
+            assert_eq!(reply.get("revealed"), acts.then_some(&answer), "{mode:?} {reply}");
+            assert!(reply.get("spots").is_none() && !reply.to_string().contains(words));
+        }
+        assert_eq!(h.revealed.borrow().len(), if acts { 2 } else { 0 });
+        assert!(h.text_asked.borrow().is_empty());
+    }
+}
+
+#[test]
 fn full_screen_queries_read_the_app_in_front_and_never_glider_itself() {
     // Live shares the whole screen and has no bound app: a lookup reads the
     // app in front (what is on the shared screen), as the macOS client does.
@@ -1487,7 +1504,20 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
         r[0]["error"],
         json!("bad_command: this client cannot open apps or folders yet")
     );
-    assert!(h.posted.borrow().is_empty());
+    assert!(h.posted.borrow().is_empty() && h.opened.borrow().is_empty());
+}
+
+#[test]
+fn open_starts_an_app_in_drive_mode_and_says_which() {
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "open \"Notepad\""), cmd("c2", "open \"Missing\"")]),
+    );
+    assert_eq!(r[0]["observed"], json!({"open": "app", "opened_app": "Notepad"}));
+    assert_eq!(r[1]["error"], json!("open_not_found"));
+    assert_eq!(*h.opened.borrow(), ["Notepad", "Missing"]);
 }
 
 #[test]

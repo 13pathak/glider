@@ -209,6 +209,7 @@ fn client_payloads_fit_the_spec() {
             frame: Some([10, 10]),
             spots: Some(vec![vec![[1, 2, 3, 4]]]),
             selected: Some(false),
+            revealed: None,
             full_screen: Some(true),
             page: Some([0, 1, 9, 9]),
         },

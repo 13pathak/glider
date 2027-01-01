@@ -94,6 +94,26 @@ pub fn find(lines: &[String], wanted: &str, max: usize) -> Vec<Span> {
     }
 }
 
+/// The headings to go to for `wanted`, best first: those that are the words,
+/// then those with the words in them, each from the top of the page down.
+pub fn headings(names: &[String], wanted: &str) -> Vec<usize> {
+    let whole = |n: &String| same(n, wanted);
+    let holds = |n: &String| !same(n, wanted) && !find(std::slice::from_ref(n), wanted, 1).is_empty();
+    let which =
+        |fits: &dyn Fn(&String) -> bool| -> Vec<usize> { (0..names.len()).filter(|i| fits(&names[*i])).collect() };
+    let mut out = which(&whole);
+    out.extend(which(&holds));
+    out
+}
+
+/// The only heading `wanted` can be if it was heard a little wrong.
+pub fn near_heading(names: &[String], wanted: &str) -> Option<usize> {
+    let plain = |t: &str| words(t).into_iter().map(|w| w.0).collect::<Vec<_>>();
+    let wanted = plain(wanted);
+    let mut fits = (0..names.len()).filter(|i| crate::near::name(&plain(&names[*i]), &wanted));
+    fits.next().filter(|_| fits.next().is_none())
+}
+
 type Word = (String, usize, usize, usize);
 
 fn places(all: &[Word], len: usize, max: usize, fits: &dyn Fn(&[Word]) -> bool) -> Vec<Span> {
@@ -128,6 +148,21 @@ mod tests {
 
     fn lines(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_heading_that_is_the_words_comes_before_one_with_them_in_it() {
+        let names = lines(&[
+            "Our refund policy",
+            "Shipping",
+            "Refund Policy",
+            "Policy",
+            "Refund policy",
+        ]);
+        assert_eq!(headings(&names, "refund policy"), [2, 4, 0]);
+        assert_eq!(near_heading(&names, "shiping"), Some(1));
+        assert_eq!(near_heading(&names, "refunt policy"), None, "two can be meant");
+        assert!(headings(&names, "returns").is_empty() && headings(&names, " ").is_empty());
     }
 
     fn cut(l: &[String], s: Span) -> String {

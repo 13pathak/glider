@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use glider_client_core::backend::Input;
+use glider_client_core::backend::{Input, Opened};
 use glider_client_core::plan::{Held, PlannedEvent};
 use glider_client_core::privacy::TargetBinding;
 use glider_client_core::protocol::Mode;
@@ -405,6 +405,10 @@ impl WinInput {
 impl Input for WinInput {
     fn name(&self) -> &'static str {
         "win32"
+    }
+
+    fn open(&mut self, name: &str) -> Result<Opened, String> {
+        super::open::open(name)
     }
 
     fn pointer(&self) -> Option<glider_client_core::protocol::Point> {

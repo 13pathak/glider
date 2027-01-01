@@ -75,6 +75,12 @@ pub trait Accessibility {
     ) -> Result<Option<TextSpots>, String> {
         Ok(None)
     }
+    /// Scroll the target's page so that the `place`th place of `wanted` (from
+    /// 1, and round again past the last) shows, wherever on the page it is.
+    /// The place it went to, 0 for none; None when this cannot be told.
+    fn reveal_text(&mut self, _target: TargetBinding, _wanted: &str, _place: u32) -> Result<Option<u32>, String> {
+        Ok(None)
+    }
     /// What Space or Return would press in the target now (`client.state`
     /// `ax_focus`): role and name, never a value. None when it cannot be
     /// named; the safety gate then asks before typing a space or a line break.
@@ -90,6 +96,14 @@ pub trait Accessibility {
     }
 }
 
+/// What `Input::open` started: the app's name as the system shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    App(String),
+    Folder,
+    Link,
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
@@ -101,6 +115,11 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// Open an app or a folder by its name, or a web address (drive mode
+    /// only). Starts nothing unless one app clearly has that name.
+    fn open(&mut self, _name: &str) -> Result<Opened, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.
