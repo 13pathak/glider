@@ -100,7 +100,7 @@ class Ear:
         self.starts = 0  # and how often they have
         self.errors: list[str] = []
         self.gate: VoiceGate | None = None  # tells a voice from a noise, once it is loaded
-        self.load_gate: Callable[[], VoiceGate | None] = lambda: None
+        self.load_gate: Callable[[], VoiceGate | None] | None = None
         self.q: asyncio.Queue[_Said] = asyncio.Queue(maxsize=4)
         self.early_enabled = True
         self._ready = False
@@ -230,8 +230,9 @@ class Ear:
         except Exception as exc:
             self.errors.append(f"local speech: {type(exc).__name__}")
             return
-        self.gate = await asyncio.to_thread(self.load_gate)
-        self.vad.voice = self.gate.voice if self.gate is not None else None
+        if self.load_gate is not None:
+            self.gate = await asyncio.to_thread(self.load_gate)
+            self.vad.voice = self.gate.voice if self.gate is not None else None
         self._ready = True
         try:
             while True:
