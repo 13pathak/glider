@@ -13,6 +13,7 @@ target and this module finds it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import time
 from dataclasses import dataclass, field, replace
@@ -350,6 +351,20 @@ def visible_name(c: dict) -> str:
 
 def name_words(c: dict) -> list[str]:
     return [SYNONYMS.get(w, w) for w in words(visible_name(c))]
+
+
+def page_name(target: str) -> str:
+    """What a control asked for as `target` would be called on the page:
+    "the Subscribe button" is called Subscribe."""
+    t = " ".join(target.split()).strip(" .\"'“”")
+    t = re.sub(r"^(?:the|an?) (?=.)", "", t, flags=re.I)
+    return re.sub(rf"(?<=.) (?:{'|'.join(sorted(ROLE_WORDS.keys() | KIND_WORDS))})$", "", t, flags=re.I).strip("\"'“”")
+
+
+def same_name(c: dict, name: str) -> bool:
+    """Word for word: case, punctuation and hyphens do not count."""
+    plain = lambda t: re.findall(r"\w+", re.sub(r"['’]", "", t.casefold()))  # noqa: E731
+    return plain(visible_name(c)) == plain(name) != []
 
 
 def _searchable(c: dict) -> set[str]:
@@ -780,7 +795,13 @@ class ProviderGrounder:
 
 AxQuery = Callable[[], Awaitable[list[dict] | None]]
 AxSearch = Callable[[list[str]], Awaitable[list[dict] | None]]
+# Scrolls the page to the only control out of view with a name: how many have it.
+Reveal = Callable[[str], Awaitable[int | None]]
 AX_POLL_S = 0.25
+# A page that scrolls to a control: looked at this often until it stands still.
+REACH_S = 1.5
+REACH_LOOK_S = 0.08
+REACH_FRAME_S = 0.5
 # The fallbacks after the AX tree, run side by side. The grounder took 4.5 to
 # 8 s when it found the target; past 7 s the lookup reports a miss so the
 # model can name the target otherwise instead of waiting.
@@ -1022,10 +1043,48 @@ class Resolver:
         x, y = click_point(c, cands)
         return replace(f, x=x, y=y, element=c, peers=frozenset(map(box, same)))
 
-    async def find(self, target: str, *, wait_s: float = 1.5, names_only: bool = False) -> Found | None:
+    async def reach(self, target: str, reveal: Reveal) -> Found | None:
+        """A control further up or down the page: the page scrolls to it, and
+        it counts once it stands still. None with a `kind`: why not; with none,
+        the page has no such control."""
+        t0 = time.perf_counter()
+        name = page_name(target)
+        if not name or len(name) > 200 or web_targets.clean(name) in ("like", "unlike"):
+            return None  # whose Like it is, is asked elsewhere
+        changes = self.ring.changes if self.ring is not None else 0
+        n = await reveal(name)
+        if not n:
+            return None
+        if n > 1:
+            why = f"Nothing in view has that name, but {n} controls further along the page do. Ask which one"
+            return self._miss(target, why, "twins")
+        terms = [t for t in dict.fromkeys(words(name)) if len(t) <= 64][:8]
+        last = None
+        while (spent := time.perf_counter() - t0) < REACH_S:
+            try:
+                rows = await (self.ax_search(terms) if terms and self.ax_search else self.ax_query()) or []
+            except Exception:
+                rows = []
+            here = [c for c in rows if role_of(c) in BUTTON_ROLES | TEXT_ROLES and same_name(c, name)]
+            here = [c for c in here if c.get("w", 0) > 0 and c.get("h", 0) > 0]
+            now = box(here[0]) if len(here) == 1 else None
+            # The picture the safety check sees should show it too, if one comes.
+            pictured = self.ring is None or self.ring.changes != changes or spent > REACH_FRAME_S
+            if now is not None and now == last and pictured:
+                if here[0].get("enabled") is False:
+                    return self._miss(target, "That control is disabled", "disabled")
+                self.stats["ax"] += 1
+                return replace(self._found(here[0], "ax", t0, 1.0, rows), target=target)
+            last = now
+            await asyncio.sleep(REACH_LOOK_S)
+        return self._miss(target, "The page has it further along, but it did not come into view. Scroll to it", "far")
+
+    async def find(
+        self, target: str, *, wait_s: float = 1.5, names_only: bool = False, reveal: Reveal | None = None
+    ) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder. `names_only`: ask no model, for a target that is
-        not worth seconds."""
+        not worth seconds. `reveal`: the page may be scrolled to it."""
         early = _Early()
         if names_only:
             cands = await self._read() or []
@@ -1033,7 +1092,7 @@ class Resolver:
             return self._found(m.el, "ax", time.perf_counter(), m.score, cands) if m and m.score >= WEAK else None
         self.limited, self.kind, self.options, self.likes = False, "", [], []
         try:
-            return await self._find(target, wait_s, early)
+            return await self._find(target, wait_s, early, reveal)
         finally:
             early.cancel()
 
@@ -1053,7 +1112,7 @@ class Resolver:
             early.changes, early.frame = changes, frame
             early.task = asyncio.ensure_future(self._ground(target, frame))
 
-    async def _find(self, target: str, wait_s: float, early: _Early) -> Found | None:
+    async def _find(self, target: str, wait_s: float, early: _Early, reveal: Reveal | None = None) -> Found | None:
         t0 = time.perf_counter()
         request = web_targets.request(target, live=True)
         desktop_request = None
@@ -1153,6 +1212,17 @@ class Resolver:
         if request and request.label == "like":
             # A Like nobody could name is never guessed from the choice or the pixels.
             return await self._like_miss(target, "", cands)
+        if reveal is not None and cands is not None:
+            # Out of view under exactly that name beats a guess at what shows.
+            found = await self.reach(target, reveal)
+            if found is not None and request and not scoped and self.control_query:
+                # Bound by the client where it can be: it checks it again as it presses.
+                with contextlib.suppress(instant.InstantError):
+                    control = await self.control_query(request)
+                    x, y = control.point
+                    return replace(found, x=x, y=y, control=control)
+            if found is not None or self.kind:
+                return found
         # Both fallbacks at once, so a miss costs the slower of them, not
         # their sum (8 to 15 s in a run of 21 Dec 2026): the text-only choice
         # over the AX table answers first and wins when it picks; the

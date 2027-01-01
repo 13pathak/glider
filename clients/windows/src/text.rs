@@ -142,9 +142,44 @@ pub fn same(a: &str, b: &str) -> bool {
     !a.is_empty() && (exact || alike(a.iter().map(|w| w.0.as_str()), b.iter().map(|w| w.0.as_str())))
 }
 
+/// Of the page's controls (name, out of view), those out of view that are
+/// called exactly `wanted`. None while one in view is: that one is meant.
+/// Every word counts and in its order: this is for a click.
+pub fn out_of_view(controls: &[(String, bool)], wanted: &str) -> Vec<usize> {
+    let plain = |t: &str| words(t).into_iter().map(|w| w.0).collect::<Vec<_>>();
+    let wanted = plain(wanted);
+    let called: Vec<usize> = (0..controls.len())
+        .filter(|i| !wanted.is_empty() && plain(&controls[*i].0) == wanted)
+        .collect();
+    if called.iter().all(|i| controls[*i].1) {
+        called
+    } else {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_control_out_of_view_with_exactly_that_name_is_gone_to() {
+        let page = |l: &[(&str, bool)]| l.iter().map(|(n, out)| (n.to_string(), *out)).collect::<Vec<_>>();
+        let p = page(&[
+            ("Sign in", false),
+            ("Subscribe", true),
+            ("Subscribe to Pro", true),
+            ("", true),
+        ]);
+        assert_eq!(out_of_view(&p, "subscribe"), [1]);
+        assert_eq!(out_of_view(&p, "Subscribe to pro!"), [2]);
+        for said in ["sign in", "pro", "subscribed", "pro to subscribe", "", "..."] {
+            assert!(out_of_view(&p, said).is_empty(), "{said}");
+        }
+        // One in view is the one that is meant; two out of view are both told.
+        assert!(out_of_view(&page(&[("Reply", true), ("Reply", false)]), "reply").is_empty());
+        assert_eq!(out_of_view(&page(&[("Reply", true), ("Reply", true)]), "reply"), [0, 1]);
+    }
 
     fn lines(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()

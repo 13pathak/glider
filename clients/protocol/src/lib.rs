@@ -99,13 +99,14 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 7] = [
+pub const CAPABILITIES: [&str; 8] = [
     "ax.query",
     "ax.elements",
     "ax.search",
     "ax.controls",
     "ax.text",
     "ax.reveal",
+    "ax.reveal_control",
     "numbers",
 ];
 
@@ -356,6 +357,7 @@ pub struct AxResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
     /// Answers `reveal`: the place the page was scrolled to, from 1; 0: none.
+    /// Answers `reveal_control`: how many out of view have the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revealed: Option<u32>,
     /// Answers `clickable`: the app in front covers its whole display.
@@ -480,6 +482,10 @@ pub struct AxQuery {
     /// With `text`: scroll the page to this place of it (Drive mode only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reveal: Option<u32>,
+    /// Scroll the page to the only control of this name that is out of view
+    /// (Drive mode only). Nothing is pressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reveal_control: Option<String>,
     /// Everything that can be clicked, for "show numbers", and nothing else.
     #[serde(default)]
     pub clickable: bool,

@@ -150,6 +150,14 @@ it again within a minute for the next place. Nothing is clicked or selected.
 It works where the page tells Windows its text, as Chrome, Edge and Brave do.
 If the words are not on the page, the online model takes over.
 
+### Click a button further down the page
+
+"Click the Subscribe button" also works when the button is out of view. Glider
+scrolls the page to it, waits until the page stands still, then clicks. It does
+this only for a button, link or field with exactly that name, in a web page or
+document on Windows. If several out of view share the name, the page stays
+where it is and Glider asks which one you mean.
+
 ## Numbers: click anything you can see
 
 | Say | What happens |

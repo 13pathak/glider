@@ -246,7 +246,7 @@ def test_a_line_that_cannot_run_is_not_looked_up():
     async def check(s, agent):
         looked = []
 
-        async def find(target, wait_s=None):
+        async def find(target, wait_s=None, reach=False):
             looked.append(target)
 
         agent._find = find

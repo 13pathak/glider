@@ -83,7 +83,8 @@ pub struct FakeAccessibility {
     /// The answer to `find_text`, and what it was asked.
     pub text: Rc<RefCell<Option<TextSpots>>>,
     pub text_asked: Rc<RefCell<Vec<(String, bool)>>>,
-    /// What `reveal_text` was asked; "Missing" is nowhere on the page.
+    /// What `reveal_text` (and `reveal_control`, as place 0) was asked;
+    /// "Missing" is nowhere on the page.
     pub revealed: Rc<RefCell<Vec<(String, u32)>>>,
 }
 
@@ -91,6 +92,10 @@ impl Accessibility for FakeAccessibility {
     fn reveal_text(&mut self, _target: TargetBinding, wanted: &str, place: u32) -> Result<Option<u32>, String> {
         self.revealed.borrow_mut().push((wanted.into(), place));
         Ok(Some(if wanted == "Missing" { 0 } else { place }))
+    }
+    fn reveal_control(&mut self, _target: TargetBinding, name: &str) -> Result<Option<u32>, String> {
+        self.revealed.borrow_mut().push((name.into(), 0));
+        Ok(Some(if name == "Missing" { 0 } else { 1 }))
     }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);

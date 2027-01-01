@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "ax.search", "ax.controls", "ax.text", "ax.reveal", "numbers", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "ax.search", "ax.controls", "ax.text", "ax.reveal", "ax.reveal_control", "numbers", "live", "voice.out", "draw", "draw.visible", "routines"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -359,7 +359,7 @@
         "frame": {"$ref": "#/$defs/Size"},
         "spots": {"type": "array", "maxItems": 8, "description": "Only with ax.text, in answer to `text`: each place it shows, top to bottom, as one rectangle per line of it in frame pixels. Never the text itself. Absent when the app in front cannot be read this way.", "items": {"type": "array", "items": {"$ref": "#/$defs/Rect"}}},
         "selected": {"type": "boolean", "description": "Only with `spots`: the page's selection is exactly the text asked for."},
-        "revealed": {"type": "integer", "minimum": 0, "maximum": 100000, "description": "Only with ax.reveal, in answer to `reveal`: the place the page was scrolled to, counted from 1. 0: the page has no such text. Absent when the app in front cannot be read this way."},
+        "revealed": {"type": "integer", "minimum": 0, "maximum": 100000, "description": "Only with ax.reveal, in answer to `reveal`: the place the page was scrolled to, counted from 1. 0: the page has no such text. In answer to `reveal_control`: how many controls out of view have that name; the page was scrolled only for 1. Absent when the app in front cannot be read this way."},
         "full_screen": {"type": "boolean", "description": "Only in answer to `clickable`: the app in front covers its whole display (a film, a game, a slide show), so numbers nobody asked for stay away. Absent: no."},
         "page": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Only in answer to `clickable`: where the app shows its page or document (x, y, w, h in frame pixels; the largest one). What is outside it is the app's own bar. Absent: it has none."}
       },
@@ -561,10 +561,11 @@
         "text": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Only with ax.text. Find this text in the page or document in front instead of listing controls. The words are compared: case, punctuation and hyphens do not count."},
         "deselect": {"type": "boolean", "description": "Only with `text`, and only in drive mode: drop the page's selection first, so that dragging over the text selects it anew."},
         "reveal": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Only with `text` and ax.reveal, and only in drive mode: scroll the page so that the text shows, wherever on the page it is. Headings with the words come first, then other text, both top to bottom; the number says which, and one past the last is the first again."},
+        "reveal_control": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Only with ax.reveal_control, and only in drive mode: the name of a button, link or other control further up or down the page in front. When exactly one control out of view has that name and none in view does, scroll the page so that it shows. Nothing is pressed. Case, punctuation and hyphens do not count."},
         "clickable": {"type": "boolean", "description": "Only with numbers. Everything in the app that can be clicked, up to 300 elements, instead of the usual table."},
         "areas": {"type": "boolean", "description": "Only with numbers. The pages (role document, with their title) and the posts and list items in them (article, row; no names), on screen or just past it, to scroll by. With `clickable` they come after the controls, else alone."}
       },
-      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "terms": ["save", "draft"]}, {"query_id": "ax_3", "text": "variable-rate mortgages", "deselect": true}, {"query_id": "ax_6", "text": "refund policy", "reveal": 1}, {"query_id": "ax_4", "clickable": true}, {"query_id": "ax_5", "areas": true}]
+      "examples": [{"query_id": "ax_1"}, {"query_id": "ax_2", "terms": ["save", "draft"]}, {"query_id": "ax_3", "text": "variable-rate mortgages", "deselect": true}, {"query_id": "ax_6", "text": "refund policy", "reveal": 1}, {"query_id": "ax_7", "reveal_control": "Subscribe"}, {"query_id": "ax_4", "clickable": true}, {"query_id": "ax_5", "areas": true}]
     }
   }
 }

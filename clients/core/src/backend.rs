@@ -81,6 +81,12 @@ pub trait Accessibility {
     fn reveal_text(&mut self, _target: TargetBinding, _wanted: &str, _place: u32) -> Result<Option<u32>, String> {
         Ok(None)
     }
+    /// Scroll the target's page to the control called `name`, if exactly one
+    /// out of view has that name and none in view. How many out of view do
+    /// (0 when one is in view); None when this cannot be told.
+    fn reveal_control(&mut self, _target: TargetBinding, _name: &str) -> Result<Option<u32>, String> {
+        Ok(None)
+    }
     /// What Space or Return would press in the target now (`client.state`
     /// `ax_focus`): role and name, never a value. None when it cannot be
     /// named; the safety gate then asks before typing a space or a line break.

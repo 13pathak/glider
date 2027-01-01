@@ -21,23 +21,24 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElementArray,
-    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
-    IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern,
-    IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree, UIA_AriaRolePropertyId,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId,
-    UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
+    IUIAutomationElementArray, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
+    UIA_AriaRolePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
+    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
 use windows::core::{BSTR, Interface};
 
 use super::probe;
-use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
+use crate::uia::{self, Patterns, UiaAct, UiaElement, control, property};
 use crate::{text, winlist};
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -310,6 +311,51 @@ impl WinAx {
         }
     }
 
+    /// The page's controls that a click is for, each with its name and
+    /// whether it is out of view.
+    fn page_controls(
+        &self,
+        root: &IUIAutomationElement,
+    ) -> windows::core::Result<Vec<(String, bool, IUIAutomationElement)>> {
+        // SAFETY: reads through this thread's UIA client.
+        unsafe {
+            let cache = self.uia.CreateCacheRequest()?;
+            cache.AddProperty(UIA_NamePropertyId)?;
+            cache.AddProperty(UIA_IsOffscreenPropertyId)?;
+            let mut kinds: Option<IUIAutomationCondition> = None;
+            for kind in [
+                control::BUTTON,
+                control::HYPERLINK,
+                control::SPLIT_BUTTON,
+                control::TAB_ITEM,
+                control::MENU_ITEM,
+                control::CHECK_BOX,
+                control::RADIO_BUTTON,
+                control::COMBO_BOX,
+                control::EDIT,
+            ] {
+                let is = self
+                    .uia
+                    .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.into())?;
+                kinds = Some(match kinds {
+                    Some(k) => self.uia.CreateOrCondition(&k, &is)?,
+                    None => is,
+                });
+            }
+            let Some(kinds) = kinds else {
+                return Ok(Vec::new());
+            };
+            let all = root.FindAllBuildCache(TreeScope_Subtree, &kinds, &cache)?;
+            // All of them, or a second one of the name could go untold.
+            (0..all.Length()?)
+                .map(|i| {
+                    let e = all.GetElement(i)?;
+                    Ok((e.CachedName()?.to_string(), e.CachedIsOffscreen()?.as_bool(), e))
+                })
+                .collect()
+        }
+    }
+
     /// A range's rectangles on screen, one per piece of a line.
     fn range_rects(&self, range: &IUIAutomationTextRange) -> Vec<[i64; 4]> {
         // SAFETY: UIA allocates the array and the RECTs copied out of it;
@@ -369,6 +415,17 @@ impl WinAx {
                     .is_ok_and(|a| !a.is_empty()),
             }
         }
+    }
+}
+
+/// Asks the page to scroll until `e` shows.
+fn scroll_to(page: &IUIAutomationTextPattern, e: &IUIAutomationElement) -> bool {
+    // SAFETY: a scroll request to an element of this thread's UIA client.
+    unsafe {
+        e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+            .and_then(|p| p.ScrollIntoView())
+            .or_else(|_| page.RangeFromChild(e)?.ScrollIntoView(true))
+            .is_ok()
     }
 }
 
@@ -582,13 +639,7 @@ impl Accessibility for WinAx {
         let Some((_, root, page)) = self.front_text(target) else {
             return Ok(None);
         };
-        // SAFETY: a scroll request to an element of this thread's UIA client.
-        let show = |e: &IUIAutomationElement| unsafe {
-            e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
-                .and_then(|p| p.ScrollIntoView())
-                .or_else(|_| page.RangeFromChild(e)?.ScrollIntoView(true))
-                .is_ok()
-        };
+        let show = |e: &IUIAutomationElement| scroll_to(&page, e);
         let place = place as usize;
         let heads = self.page_headings(&root).unwrap_or_default();
         let names: Vec<String> = heads.iter().map(|h| h.0.clone()).collect();
@@ -624,6 +675,25 @@ impl Accessibility for WinAx {
         };
         let done = (lines[piece].chars().count() > LONG_PIECE && words().is_ok()) || show(e);
         Ok(done.then_some(place as u32))
+    }
+
+    /// The page scrolls itself, as in `reveal_text`. Pressing the control is
+    /// for a later command, which finds it again and passes the safety check.
+    fn reveal_control(&mut self, target: TargetBinding, name: &str) -> Result<Option<u32>, String> {
+        let Some((_, root, page)) = self.front_text(target) else {
+            return Ok(None);
+        };
+        let Ok(controls) = self.page_controls(&root) else {
+            return Ok(None);
+        };
+        let names: Vec<(String, bool)> = controls.iter().map(|c| (c.0.clone(), c.1)).collect();
+        let called = text::out_of_view(&names, name);
+        if let [only] = called[..]
+            && !scroll_to(&page, &controls[only].2)
+        {
+            return Ok(None);
+        }
+        Ok(Some(called.len() as u32))
     }
 
     /// The control background keys go to (`input::focus_window`: the

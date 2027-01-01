@@ -1809,6 +1809,19 @@ class Session:
         at = reply.get("revealed") if reply else None
         return at if type(at) is int else None
 
+    def reaches_controls(self) -> bool:
+        """Whether a page can be scrolled to a control that is out of view."""
+        return self.mode == "drive" and not self.local and "ax.reveal_control" in self.capabilities
+
+    async def reveal_control(self, name: str) -> int | None:
+        """Scroll the page in front to the only control out of view called
+        `name`. How many out of view have that name: it scrolls only for 1,
+        and 0 also means that one is in view; None: it cannot be read."""
+        key = "ax_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 5.0, query_id=key, reveal_control=name)
+        n = reply.get("revealed") if reply else None
+        return n if type(n) is int else None
+
     def shows_numbers(self) -> bool:
         """Whether the client can put numbers on screen ("show numbers")."""
         return "numbers" in self.capabilities and not self.local

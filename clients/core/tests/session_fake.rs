@@ -638,6 +638,15 @@ fn a_page_is_scrolled_to_words_in_drive_mode_only() {
             assert!(reply.get("spots").is_none() && !reply.to_string().contains(words));
         }
         assert_eq!(h.revealed.borrow().len(), if acts { 2 } else { 0 });
+        h.revealed.borrow_mut().clear();
+        for (name, answer) in [("Subscribe", json!(1)), ("Missing", json!(0))] {
+            brain.say(ev::AX_QUERY, json!({"query_id": "c", "reveal_control": name}));
+            c.pump(T).unwrap();
+            let reply = brain.expect(ev::AX_RESULT);
+            assert_eq!(reply.get("revealed"), acts.then_some(&answer), "{mode:?} {reply}");
+            assert!(reply["elements"] == json!([]) && !reply.to_string().contains(name));
+        }
+        assert_eq!(h.revealed.borrow().len(), if acts { 2 } else { 0 });
         assert!(h.text_asked.borrow().is_empty());
     }
 }

@@ -104,6 +104,7 @@ Apps, pages and waiting, as lines of act:
     switch to "Word"    (a window or browser tab that is open already, by its program or title)
     jump "refund policy"    (the page scrolls to those words, wherever on it they are; the same line again goes to the next place)
     wait for "Upload complete" 600    wait gone "Processing" 600    (words as they will stand on the screen, and the seconds to wait at most)
+  A button or link the user names may be further down the page, out of view: click @"its name" as usual and Glider scrolls to it by itself.
   Put what comes after a wait in the same act: ["wait for \\"Upload complete\\" 600", "click @\\"Publish\\""]. Glider then waits by itself and goes on without you, so end your turn. Only when the user asks for something to happen later. They end it with "scratch that", or you with: stop waiting
 """
     if sys.platform == "win32"
@@ -1375,10 +1376,27 @@ class LiveAgent:
             return FIND_WAIT_S
         return 0.0
 
-    async def _find(self, target: str, wait_s: float | None = None) -> Found | None:
+    def _reach(self):
+        """How a click gets to a control further along the page, if it can."""
+        can = getattr(self.s, "reaches_controls", None)
+        return self._scroll_to if can is not None and can() is True else None
+
+    async def _scroll_to(self, name: str) -> int | None:
+        """The caller holds the acting turn: this moves the page."""
+        s = self.s
+        if s.frame_hold() is not None:
+            return None
+        n = await s.reveal_control(name)
+        if n == 1:
+            await self.hide_numbers()  # they were for the place it left
+            self.last_act_t = self._moved_t = s.clock.now()
+        return n
+
+    async def _find(self, target: str, wait_s: float | None = None, reach: bool = False) -> Found | None:
         t0 = time.perf_counter()
         wait = self._find_wait() if wait_s is None else min(wait_s, self._find_wait())
-        f = await self.resolver.find(target, wait_s=wait)
+        reveal = self._reach() if reach else None
+        f = await self.resolver.find(target, wait_s=wait, **({"reveal": reveal} if reveal else {}))
         if f is not None and not f.target:
             f.target = target
         finds = _FINDS.get()
@@ -2570,12 +2588,11 @@ class LiveAgent:
 
     def _overtaken(self, started: float) -> bool:
         """A browser lookup can finish after another action or new speech."""
-        return (
-            self.closed
-            or self.heard_stop
-            or (self.last_act_t is not None and self.last_act_t >= started)
-            or (self.ear is not None and self.ear.started_t > started)
-        )
+        acted = self.last_act_t is not None and self.last_act_t >= started
+        return acted or self._spoken_over(started)
+
+    def _spoken_over(self, started: float) -> bool:
+        return self.closed or self.heard_stop or (self.ear is not None and self.ear.started_t > started)
 
     def _drop_preview(self) -> None:
         if self._preview is not None:
@@ -2667,10 +2684,16 @@ class LiveAgent:
         try:
             async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
                 target = await self._prepared(req, started) or await self._control_named(req)
-        except (instant.InstantError, TimeoutError):
+        except (web_targets.NoDocument, TimeoutError):
             return False
-        el = target.table.elements[target.number]
-        if el.get("dialog") or el.get("layer") or unsaid(el, "") is not None:
+        except instant.InstantError:
+            target = None  # not in view: further along the page, perhaps
+            if self._reach() is None:
+                return False
+        holds = lambda t: (  # noqa: E731
+            (el := t.table.elements[t.number]).get("dialog") or el.get("layer") or unsaid(el, "") is not None
+        )
+        if target is not None and holds(target):
             return False
         s = self.s
         async with self.act_lock:
@@ -2679,6 +2702,14 @@ class LiveAgent:
             with s.live_turn() as held:
                 if not held:
                     return False
+                if target is None:
+                    asked = f"{req.label} {req.role}"
+                    if await self.resolver.find(asked, names_only=True) is not None:
+                        return False  # "Subscribe now" is in view: the model sees if it is meant
+                    f = await self.resolver.reach(asked, self._scroll_to)
+                    target = f and await self._bound(req)
+                    if target is None or holds(target) or self._spoken_over(started):
+                        return False  # the model sees the page as it is now
                 self._ear_did = s.clock.now()
                 out = await s.live_act([target.line], control=target)
             status = out[-1] if out else "no result"
@@ -2690,6 +2721,11 @@ class LiveAgent:
         if act_failed(status):
             await s.emit("say", text=ear_says(status))
         return True
+
+    async def _bound(self, req: web_targets.Request) -> web_targets.Target | None:
+        with contextlib.suppress(instant.InstantError):
+            return await self.resolver.control_query(req)
+        return None
 
     async def _control_named(self, req: web_targets.Request) -> web_targets.Target:
         """The control of that name, or the only one it can be if the name
@@ -3334,7 +3370,7 @@ class LiveAgent:
                     # The model sometimes drops a qualifier ("the second post")
                     # or supplies its own: then the user's words count.
                     asked = self.user_text if spoken and verb == "click" else desc
-                    f = await self._find(asked)
+                    f = await self._find(asked, reach=verb in CLICK_VERBS)
                     if f is None and asked != desc and spoken.label != "like":
                         f = await self._find_named(asked, desc, spoken)
                     if f is None:

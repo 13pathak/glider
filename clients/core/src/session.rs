@@ -951,12 +951,18 @@ impl<T: Transport> Client<T> {
                     Some(t) => (Some(t), true),
                     None => (front(), false),
                 };
-                if let (Some(wanted), Some(place)) = (q.text.as_deref(), q.reveal) {
+                let to_control = q.reveal_control.as_deref();
+                if let (Some(wanted), Some(place)) =
+                    (to_control.or(q.text.as_deref()), to_control.map(|_| 1).or(q.reveal))
+                {
                     // It moves the page, so only where Glider may act.
                     let may = self.cfg.mode == Mode::Drive && !self.stopped && wanted.len() <= MAX_TEXT_QUERY;
                     let revealed = target
                         .filter(|_| may && !wanted.trim().is_empty())
-                        .and_then(|t| self.b.ax.reveal_text(t, wanted, place.max(1)).unwrap_or(None));
+                        .and_then(|t| match to_control {
+                            Some(name) => self.b.ax.reveal_control(t, name).unwrap_or(None),
+                            None => self.b.ax.reveal_text(t, wanted, place.max(1)).unwrap_or(None),
+                        });
                     self.send(
                         ev::AX_RESULT,
                         &AxResult {
