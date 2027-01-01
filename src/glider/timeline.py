@@ -65,6 +65,7 @@ FIELDS: dict[str, frozenset[str]] = {
         "live_tab": _HERE,
         "live_everyday": _HERE,
         "live_jump": _HERE,
+        "live_window": _HERE,
         "live_wait": _HERE,
         "live_click": _HERE,
         "live_cursor": _HERE,

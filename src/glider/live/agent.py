@@ -37,11 +37,27 @@ from ..decide.local import risky
 from ..timeline import NOTED, says_wrong
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import cursor, desktops, everyday, glide, grid, jump, later, learned, misheard, numbers, scroll, shot, snap, tabs
+from . import (
+    cursor,
+    desktops,
+    everyday,
+    glide,
+    grid,
+    jump,
+    later,
+    learned,
+    misheard,
+    numbers,
+    scroll,
+    shot,
+    snap,
+    tabs,
+    windows,
+)
 from .ear import Ear, names_control, short_command
 from .early import Early
 from .later import Later
-from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, role_of, visible_name
+from .resolve import BUTTON_ROLES, STOP, Found, Resolver, looks_like_browser, outside_page, role_of, visible_name
 from .resolve import _inside as on_control
 from .resolve import click_point, describe
 from .resolve import words as resolve_words
@@ -85,6 +101,7 @@ LATER_HELP = (
     """
 Apps, pages and waiting, as lines of act:
     open "Notepad"    (an installed app, a folder or a web address, and it comes to the front)
+    switch to "Word"    (a window or browser tab that is open already, by its program or title)
     jump "refund policy"    (the page scrolls to those words, wherever on it they are; the same line again goes to the next place)
     wait for "Upload complete" 600    wait gone "Processing" 600    (words as they will stand on the screen, and the seconds to wait at most)
   Put what comes after a wait in the same act: ["wait for \\"Upload complete\\" 600", "click @\\"Publish\\""]. Glider then waits by itself and goes on without you, so end your turn. Only when the user asks for something to happen later. They end it with "scratch that", or you with: stop waiting
@@ -235,6 +252,7 @@ EAR_DID = "Already done: Glider heard the user itself and did it. End your turn 
 # waited for this many tenths of a second.
 SAID_S = 20.0
 WORDS_WAIT = 10
+WINDOW = "window"  # in a status: its title is not for the log or the model
 # "Right" and "a bit more" go on moving the mouse this long after a move.
 CURSOR_ON_S = 20.0
 # Words with which the user can mean "take the numbers away", or "show them anew".
@@ -732,6 +750,8 @@ class LiveAgent:
         self.board: numbers.Board | None = None  # the numbers on screen now
         self._board_task: asyncio.Task | None = None
         self.hand: everyday.Hand | None = None  # for tests; Windows itself otherwise
+        self.window_hand: windows.Hand | None = None  # the same
+        self._which: windows.Which | None = None  # asked which window or tab is meant
         self.later = Later(self)  # what waits for something else to happen first
         self._jumped: tuple[float, str, int] | None = None  # the last jump: when, the words, which place
         self.tags = Tags(self)  # the numbers that stay, by the user's setting
@@ -2332,6 +2352,13 @@ class LiveAgent:
         s = self.s
         if (ask := self._glide_ask(text)) is not None:
             return "glide", ask
+        asked = self._which
+        if (
+            asked is not None
+            and s.clock.now() - asked.when < windows.ASK_S
+            and (n := windows.choice(text, len(asked.of)))
+        ):
+            return "window", replace(asked.ask, pick=n)
         board = self.board
         tags = board is None and self.tags.shown
         cmd = numbers.command(
@@ -2361,6 +2388,8 @@ class LiveAgent:
         if s.platform == "windows" and (ask := everyday.command(text)) is not None:
             if s.takes_shots() or not (ask.by_window or ask.by_media):
                 return "everyday", ask
+        if shots and (ask := windows.command(text)) is not None:
+            return "window", ask
         return None
 
     def _knows(self, text: str) -> bool:
@@ -2408,6 +2437,12 @@ class LiveAgent:
         kind, ask = self._asked(text) or ("", None)
         if kind == "tab" and not (await self._prepared(ask, started) or await self._in_browser()):
             kind = ""
+        named, asked = [], self._which
+        if not early:
+            self._which = None  # the question is for the next words only
+        if kind == "window":
+            named = await self._named(ask, asked)
+            kind = "window" if named or ask.pick else ""
         if report is not None:
             report.heard(text, "pc", started, known=bool(kind))
         if kind == "glide":
@@ -2426,6 +2461,8 @@ class LiveAgent:
             return await self._everyday_heard(ask, started)
         if kind == "jump":
             return await self._jump_heard(ask, started)
+        if kind == "window":
+            return await self._window_heard(ask, named, started)
         if kind == "shot":
             async with self.act_lock:
                 if self._last_shot > started:
@@ -2738,6 +2775,123 @@ class LiveAgent:
         except OSError:
             return f"{ask.kind} (error: Windows did not take it)"
         return f"{ask.kind} (ok)"
+
+    async def _tabs(self) -> list[windows.Open]:
+        """The tabs of the browser in front, not those a page has."""
+        query = getattr(self.resolver, "ax_query", None)
+        rows: list[dict] = []
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(web_targets.SHORTCUT_TIMEOUT_S):
+                rows = (await query() or []) if query is not None else []
+        if not looks_like_browser(rows):
+            return []
+        own = outside_page(rows, [])
+        return [
+            windows.Open(visible_name(r), row=r, at=click_point(r, rows))
+            for r in rows
+            if id(r) in own and role_of(r) == "AXTab" and visible_name(r)
+        ]
+
+    async def _named(self, ask: windows.Ask, asked: windows.Which | None = None) -> list[windows.Open]:
+        """The windows and tabs `ask` can mean. An answer to "which one?" gets
+        that one, if they are all still there."""
+        if ask.pick:
+            if asked is None:
+                return []
+            now = await self._named(asked.ask)
+            same = [(o.handle, o.title) for o in now] == [(o.handle, o.title) for o in asked.of]
+            return [now[ask.pick - 1]] if same else []
+        hand = self.window_hand or windows.hand()
+        listed: list[windows.Open] = []
+        if hand is not None and not (ask.close and ask.what == "tab"):
+            with contextlib.suppress(OSError):
+                listed = await asyncio.to_thread(hand.windows)
+        found = windows.find(ask, listed, [] if ask.what == "window" else await self._tabs())
+        if found and not (ask.what or ask.close) and not any(windows.fits(ask.name, o.program) for o in found):
+            if found[0].row is None and await self._shows(ask.name):
+                return []  # a button of that name: the model sees which is meant
+        return found
+
+    async def _window_heard(self, ask: windows.Ask, found: list[windows.Open], started: float) -> None:
+        s = self.s
+        async with self.act_lock:
+            if self._overtaken(started):
+                return
+            self._ear_did = s.clock.now()
+            await self.hide_numbers()
+            if len(found) > 1:
+                if len(found) <= windows.MOST:
+                    self._which = windows.Which(s.clock.now(), ask, found)
+                self._log_here("live_window", True, "ear", started, kind="asked")
+                return await s.emit("say", text=windows.question(ask, found))
+            with s.live_turn() as held:
+                if not held:
+                    status = "busy: another action is running"
+                elif not found:
+                    status = f"{WINDOW} (error: those windows have changed, say the name again)"
+                else:
+                    status = await self._window(ask, found[0])
+            self._ear_did = self.last_act_t = self._moved_t = s.clock.now()
+        ok = not act_failed(status)
+        self._log_here("live_window", ok, "ear", started, kind="close" if ask.close else "switch")
+        if not ok:
+            await s.emit("say", text=ear_says(status))
+
+    async def _window(self, ask: windows.Ask, to: windows.Open) -> str:
+        """Go to a window or tab, or close it. The caller holds the acting
+        turn. Closing follows the safety check: with Never ask it is done at
+        once, otherwise the shortcut that closes asks first (safety/gate.py),
+        with what it closes in front."""
+        s, direct = self.s, self._never_asks()
+        if (why := s.frame_hold()) is not None:
+            return f"{WINDOW} (error: {why})"
+        if to.row is not None:
+            at = f"click {to.at[0]} {to.at[1]}"
+            lines = [at] if not ask.close else [f"{at} middle"] if direct else [at, "press ctrl+w"]
+            before = [t.title for t in await self._tabs()].count(to.title) if ask.close else 0
+            for line in lines:
+                out = await s.live_act([line])
+                if not out or act_failed(out[-1]):
+                    return out[-1] if out else "no result"
+            self._leaves_mouse()
+            for _ in range(8 if ask.close else 0):
+                if [t.title for t in await self._tabs()].count(to.title) < before:
+                    break
+                await asyncio.sleep(0.15)
+            else:
+                if ask.close:
+                    return f"{WINDOW} (error: that tab is still open, it may be asking you something)"
+            return f"{WINDOW} (ok)"
+        hand = self.window_hand or windows.hand()
+        if hand is None:
+            return f"{WINDOW} (error: this works on Windows only)"
+        try:
+            if not await asyncio.to_thread(hand.show, to.handle):
+                return f"{WINDOW} (error: Windows kept another window in front)"
+            if not ask.close:
+                return f"{WINDOW} (ok)"
+            if direct:
+                await asyncio.to_thread(hand.close, to.handle)
+            else:
+                out = await s.live_act(["press alt+f4"])
+                if not out or act_failed(out[-1]):
+                    return out[-1] if out else "no result"
+            if not await asyncio.to_thread(hand.closed, to.handle):
+                return f"{WINDOW} (error: that window is still open, it may be asking you something)"
+        except OSError:
+            return f"{WINDOW} (error: Windows did not take it)"
+        return f"{WINDOW} (ok)"
+
+    async def _window_line(self, ask: windows.Ask) -> str:
+        """The model's line. It is not told the titles of what is behind."""
+        found = await self._named(ask)
+        if len(found) != 1:
+            why = f"{len(found)} open ones fit; ask the user which" if found else "nothing open has that name"
+            return f"switch to {quote(ask.name)} (error: {why})"
+        await self.hide_numbers()
+        status = await self._window(ask, found[0])
+        self.last_act_t = self._moved_t = self.s.clock.now()
+        return status.replace(WINDOW, f"switch to {quote(ask.name)}", 1)
 
     async def _jump_heard(self, ask: jump.Ask, started: float) -> None:
         s = self.s
@@ -3270,7 +3424,7 @@ class LiveAgent:
         def own(line: str) -> bool:
             if learned.command(line) == "learn" or cursor.click(line):
                 return True
-            return any(m.line(line) for m in (numbers, desktops, shot, cursor))
+            return any(m.line(line) for m in (numbers, desktops, shot, cursor, windows))
 
         if (out := await self._later_lines(lines)) is not None:
             return out
@@ -3336,6 +3490,13 @@ class LiveAgent:
                         status = await self._jump(to)
                         done.append(status)
                         self._log_here("live_jump", not act_failed(status), "model", None)
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                        continue
+                    if (to := windows.line(line)) and self.s.takes_shots():
+                        status = await self._window_line(to)
+                        done.append(status)
+                        self._log_here("live_window", not act_failed(status), "model", None, kind="switch")
                         if act_failed(status):
                             return {"ok": False, "done": done, "error": status}
                         continue

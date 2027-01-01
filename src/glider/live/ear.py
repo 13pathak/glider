@@ -24,7 +24,7 @@ from ..audio import local_speech
 from ..audio.utterance import SILENCE_DBFS, is_stop
 from ..audio.vad import EnergyVAD, rms_dbfs
 from ..audio.voice_gate import VoiceGate
-from . import cursor, desktops, everyday, fast, glide, learned, numbers, scroll, shot, tabs
+from . import cursor, desktops, everyday, fast, glide, learned, numbers, scroll, shot, tabs, windows
 
 # A command is short. Longer speech is for the model and is not transcribed.
 MAX_S = 6.0
@@ -54,6 +54,7 @@ def short_command(text: str) -> bool:
         or desktops.command(text)
         or tabs.command(text)
         or everyday.command(text)
+        or windows.command(text)
     ):
         return True
     return names_control(text)

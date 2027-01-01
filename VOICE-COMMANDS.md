@@ -238,6 +238,8 @@ others once a letter follows.
 | "New tab" | Opens one. |
 | "Next tab", "previous tab", "tab three" | Goes to that tab. |
 | "Close this tab" | Closes the tab you see. With Never ask on, it does so at once. |
+| "Go to the Gmail tab" | That tab, by words of its name. From another program, the browser window that shows it comes to the front. |
+| "Close the YouTube tab" | The same, and you stay on the tab you were on with Never ask on. Otherwise Glider goes to it and asks first. |
 | "Reopen the last tab" | Brings back the one you closed. |
 | "Go back", "go forward", "reload" | Navigates the current tab. |
 | "Open the find bar", "find on this page" | Opens the browser's find bar. |
@@ -276,7 +278,13 @@ With a speech model on your PC these are done there, without the online model.
 | "Mute", "unmute" | Presses the mute key, so either word turns the sound off or on again. |
 | "Pause the music", "next song", "previous song" | Presses the media keys, for what plays in any app. Pause and resume are one key. |
 | "Minimize", "maximize this window" | The window in front. |
+| "Switch to Word", "go to the report window" | A window that is open, by its program or its title. |
+| "Close Notepad" | Closes its window. Glider asks first, unless Never ask is on. A program may still ask to save. |
 | "Show desktop", "press escape" | As the keys do. |
+
+If two windows or tabs have that name, Glider lists them with numbers: say
+"two" or "the second one". It never picks one itself. With no such window on
+this desktop, the online model looks at what you said.
 
 ## Later: wait, and one thing after another
 

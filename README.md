@@ -158,6 +158,7 @@ Say **"stop"** or press **Esc twice**.
 |---|---|
 | "New tab", "close this tab" | Opens or closes a tab. |
 | "Next tab", "previous tab", "tab three" | Goes to that tab. |
+| "Go to the Gmail tab", "close the YouTube tab" | That tab, by words of its name. |
 | "Reopen the last tab" | Brings back the one you closed. |
 | "Go back", "go forward", "reload" | Navigates the current browser tab. |
 | "Open the find bar", "find on this page" | Opens the browser's find bar. |
@@ -178,7 +179,11 @@ from here to", then the last few words you want.
 | "Mute", "unmute" | Turns the sound off, or on again. |
 | "Pause the music", "next song", "previous song" | For what plays, in any app. |
 | "Minimize", "maximize this window" | The window in front. |
+| "Switch to Word", "go to the report window" | A window that is open, by its program or its title. |
+| "Close Notepad" | Closes its window. Glider asks first, unless Never ask is on. |
 | "Show desktop", "press escape" | As the keys do. |
+
+If two windows or tabs have that name, Glider lists them: say the number.
 
 ### Later: wait, and one thing after another
 
